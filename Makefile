@@ -1,4 +1,4 @@
-.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser test-race bench coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check generate docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy release-patch release-minor release-major
+.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser test-race bench coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy release-patch release-minor release-major
 
 BINARY := vedetta
 BUILD_DIR := ./build
@@ -21,6 +21,8 @@ CODESIGN_IDENTIFIER ?= UNSET
 DEPLOY_HOST ?= UNSET
 GOLANGCI_LINT_VERSION := v2.15.0
 GOVULNCHECK_VERSION := v1.7.0
+OAPI_CODEGEN_VERSION := v2.9.0
+OAPI_CODEGEN := go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION) --config oapi-codegen.yaml openapi.yaml
 PYTHON_VERSION := 3.15
 COREML_PYTHON_VERSION := 3.14
 ONNXRUNTIME_VERSION := 1.32.0
@@ -200,7 +202,16 @@ fmt:
 	gofmt -w .
 
 generate:
-	cd internal/api && oapi-codegen --config oapi-codegen.yaml openapi.yaml
+	cd internal/api && $(OAPI_CODEGEN)
+
+# Compare against the pinned generator without rewriting the checkout.
+check-generated:
+	@set -eu; \
+	tmp=$$(mktemp -d); \
+	trap 'rm -f "$$tmp/openapi.yaml" "$$tmp/oapi-codegen.yaml" "$$tmp/generated.go" "$$tmp/go.mod" "$$tmp/go.sum"; rmdir "$$tmp"' EXIT; \
+	cp go.mod go.sum internal/api/openapi.yaml internal/api/oapi-codegen.yaml "$$tmp/"; \
+	(cd "$$tmp" && $(OAPI_CODEGEN)); \
+	cmp internal/api/generated.go "$$tmp/generated.go"
 
 # The local pre-push gate. Deliberately excludes vulncheck: every target here
 # runs offline against the code in the working tree, so the gate answers "is my

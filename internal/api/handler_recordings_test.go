@@ -10,6 +10,33 @@ import (
 	"github.com/rvben/vedetta/internal/camera"
 )
 
+func TestRecordingRoutesRejectEmptyRequiredTimestamps(t *testing.T) {
+	srv, _ := newTestServer(t)
+	for _, tc := range []struct {
+		name string
+		url  string
+		arg  string
+	}{
+		{"playback start", "/api/cameras/test/playback.m3u8?start=", "start"},
+		{"thumbnail timestamp", "/api/cameras/test/thumbnail?t=", "t"},
+		{"export start", "/api/recordings/export/test?start=&end=2026-01-01T01:00:00Z", "start"},
+		{"export end", "/api/recordings/export/test?start=2026-01-01T00:00:00Z&end=", "end"},
+		{"first start value empty", "/api/cameras/test/playback.m3u8?start=&start=2026-01-01T00:00:00Z", "start"},
+		{"playback start before invalid duration", "/api/cameras/test/playback.m3u8?start=&duration=bad", "start"},
+		{"export start before invalid end", "/api/recordings/export/test?start=&end=bad", "start"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+			rec := httptest.NewRecorder()
+			srv.mux.ServeHTTP(rec, req)
+			want := "Query argument " + tc.arg + " is required, but not found\n"
+			if rec.Code != http.StatusBadRequest || rec.Body.String() != want || rec.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+				t.Fatalf("got %d %q %q, want 400 text/plain %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String(), want)
+			}
+		})
+	}
+}
+
 // timelineSegments fetches the timeline endpoint and returns the segments array.
 func timelineSegments(t *testing.T, srv *Server, url string) []map[string]any {
 	t.Helper()

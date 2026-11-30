@@ -247,12 +247,50 @@ func NewSetupMode(cfg config.APIConfig, db *storage.DB, configPath string, setup
 // Compile-time check: *Server must implement the generated ServerInterface.
 var _ ServerInterface = (*Server)(nil)
 
+type recordingTimestampMux struct {
+	*http.ServeMux
+}
+
+// Required empty timestamps are equivalent to missing timestamps. The
+// generated binder accepts an empty date-time as the zero time, so normalize
+// the query before it binds parameters and reports errors in declaration order.
+func (m recordingTimestampMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	var required []string
+	switch pattern {
+	case "GET /api/cameras/{name}/playback.m3u8":
+		required = []string{"start"}
+	case "GET /api/cameras/{name}/thumbnail":
+		required = []string{"t"}
+	case "GET /api/recordings/export/{camera}":
+		required = []string{"start", "end"}
+	default:
+		m.ServeMux.HandleFunc(pattern, handler)
+		return
+	}
+
+	m.ServeMux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		changed := false
+		for _, name := range required {
+			if query.Has(name) && query.Get(name) == "" {
+				query.Del(name)
+				changed = true
+			}
+		}
+		if changed {
+			r = r.Clone(r.Context())
+			r.URL.RawQuery = query.Encode()
+		}
+		handler(w, r)
+	})
+}
+
 // registerRoutes registers all application routes on s.mux.
 // Called from New() and TransitionToFull().
 func (s *Server) registerRoutes() {
 	// Generated API route wiring — registers all OpenAPI-defined endpoints.
 	// Path param extraction and query param parsing are handled by generated wrappers.
-	HandlerFromMux(s, s.mux)
+	HandlerFromMux(s, recordingTimestampMux{s.mux})
 
 	// Zone snapshot reuses camera snapshot handler (not in OpenAPI spec)
 	s.mux.HandleFunc("GET /api/cameras/{name}/zones/snapshot", func(w http.ResponseWriter, r *http.Request) {

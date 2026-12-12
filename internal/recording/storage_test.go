@@ -98,8 +98,8 @@ func TestDeleteStorage_Clips_NoWindow(t *testing.T) {
 }
 
 func TestDeleteStorage_FreeBytes_OldestFirst(t *testing.T) {
-	tmp := t.TempDir()
-	db := openTestStorageDB(t)
+	r, db := newTestRecorder(t)
+	tmp := r.config.Path
 	old := time.Now().UTC().AddDate(0, 0, -10)
 	mid := time.Now().UTC().AddDate(0, 0, -5)
 	oldF := writeDummySegment(t, tmp, "cam-a", old, 1000)
@@ -107,7 +107,6 @@ func TestDeleteStorage_FreeBytes_OldestFirst(t *testing.T) {
 	mustSaveSegmentRecord(t, db, "cam-a", oldF, old, 1000)
 	mustSaveSegmentRecord(t, db, "cam-a", midF, mid, 2000)
 
-	r := &Recorder{db: db, segments: &SegmentRecorder{db: db}, config: newTestRecConfig(tmp)}
 	res, err := r.DeleteStorage(DeleteRequest{Target: DeleteFreeBytes, FreeBytesTarget: 1500})
 	if err != nil {
 		t.Fatal(err)
@@ -121,8 +120,8 @@ func TestDeleteStorage_FreeBytes_OldestFirst(t *testing.T) {
 }
 
 func TestDeleteStorage_Segments_OlderThanDays(t *testing.T) {
-	tmp := t.TempDir()
-	db := openTestStorageDB(t)
+	r, db := newTestRecorder(t)
+	tmp := r.config.Path
 	old := time.Now().UTC().AddDate(0, 0, -10)
 	recent := time.Now().UTC().AddDate(0, 0, -1)
 	oldFile := writeDummySegment(t, tmp, "cam-a", old, 1024)
@@ -130,7 +129,6 @@ func TestDeleteStorage_Segments_OlderThanDays(t *testing.T) {
 	mustSaveSegmentRecord(t, db, "cam-a", oldFile, old, 1024)
 	mustSaveSegmentRecord(t, db, "cam-a", recentFile, recent, 2048)
 
-	r := &Recorder{db: db, segments: &SegmentRecorder{}, config: newTestRecConfig(tmp)}
 
 	result, err := r.DeleteStorage(DeleteRequest{
 		Target:        DeleteSegments,
@@ -152,13 +150,12 @@ func TestDeleteStorage_Segments_OlderThanDays(t *testing.T) {
 }
 
 func TestDeleteStorage_DryRun_NoFilesystemChanges(t *testing.T) {
-	tmp := t.TempDir()
-	db := openTestStorageDB(t)
+	r, db := newTestRecorder(t)
+	tmp := r.config.Path
 	old := time.Now().UTC().AddDate(0, 0, -10)
 	oldFile := writeDummySegment(t, tmp, "cam-a", old, 1024)
 	mustSaveSegmentRecord(t, db, "cam-a", oldFile, old, 1024)
 
-	r := &Recorder{db: db, segments: &SegmentRecorder{}, config: newTestRecConfig(tmp)}
 	result, err := r.DeleteStorage(DeleteRequest{
 		Target: DeleteSegments, Camera: "cam-a", OlderThanDays: 7, DryRun: true,
 	})
@@ -241,8 +238,8 @@ func TestStorageBreakdown_RecompressionStateNotCached(t *testing.T) {
 }
 
 func TestDeleteStorage_All_PropagatesOpenSegmentProtection(t *testing.T) {
-	tmp := t.TempDir()
-	db := openTestStorageDB(t)
+	r, db := newTestRecorder(t)
+	tmp := r.config.Path
 
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	old := today.AddDate(0, 0, -5)
@@ -261,11 +258,6 @@ func TestDeleteStorage_All_PropagatesOpenSegmentProtection(t *testing.T) {
 	os.WriteFile(clipFile, []byte("clip"), 0o644)
 	mustInsertEvent(t, db, "cam-a", today, today.Add(time.Minute), clipFile, "")
 
-	r := &Recorder{
-		db:       db,
-		segments: &SegmentRecorder{db: db},
-		config:   newTestRecConfig(tmp),
-	}
 	// Register the open consumer so openFile appears in CurrentSegmentPaths.
 	r.RegisterFakeOpenConsumer("cam-a", openFile)
 

@@ -154,7 +154,7 @@ func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []conf
 			return media.ConcatMP4(inputs, outputPath, start, duration)
 		},
 	}
-	r.recompressor = NewRecompressor(cfg.TieredStorage, cameras, db, &r.segmentOpMu)
+	r.recompressor = NewRecompressor(cfg.TieredStorage, cameras, r.segments, &r.segmentOpMu)
 	return r
 }
 

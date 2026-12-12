@@ -1,0 +1,217 @@
+package recording
+
+import (
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/rvben/vedetta/internal/media"
+	"github.com/rvben/vedetta/internal/storage"
+)
+
+var errVolumeUnavailable = errors.New("recording volume unavailable")
+
+const volumeKey = "recording.volume"
+const markerPrefix = ".vedetta-volume-"
+
+// A mount point can be an ordinary writable directory during startup.
+// Pair a unique filename on the recording volume with the index. Never
+// recreate a known marker when the disk is unavailable.
+func recordingMarker(dir string, db *storage.DB) (string, error) {
+	marker, found, err := db.GetKV(volumeKey)
+	if err != nil {
+		return "", err
+	}
+	if found {
+		var pending bool
+		marker, pending = strings.CutPrefix(marker, "pending:")
+		if !strings.HasPrefix(marker, markerPrefix) || filepath.Base(marker) != marker {
+			return "", errors.New("invalid recording volume marker")
+		}
+		if !pending {
+			return marker, nil
+		}
+	} else {
+		marker = markerPrefix + rand.Text()
+		if err := db.SetKV(volumeKey, "pending:"+marker); err != nil {
+			return "", err
+		}
+	}
+	samples, err := db.RecordingVolumeSamples(0)
+	if err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	// A pending marker can also be restored by an operator who has
+	// verified a replacement disk or after a crash during initial pairing.
+	if info, err := root.Lstat(marker); errors.Is(err, os.ErrNotExist) {
+		for len(samples) > 0 && !containsRecording(root, samples) {
+			samples, err = db.RecordingVolumeSamples(samples[len(samples)-1].ID)
+			if err != nil {
+				return "", err
+			}
+			if len(samples) == 0 {
+				return "", fmt.Errorf("no indexed recording matches this volume, expected marker %q", marker)
+			}
+		}
+		if err := createVolumeMarker(root, marker); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	} else if !info.Mode().IsRegular() {
+		return "", errors.New("recording volume marker must be a regular file")
+	}
+	if err := db.SetKV(volumeKey, marker); err != nil {
+		return "", err
+	}
+	return marker, nil
+}
+
+func createVolumeMarker(root *os.Root, marker string) error {
+	f, err := root.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	parent, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return parent.Sync()
+}
+
+func containsRecording(root *os.Root, samples []storage.SegmentRecord) bool {
+	for _, sample := range samples {
+		rel, err := filepath.Rel(root.Name(), sample.Path)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		info, err := root.Lstat(rel)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			continue
+		}
+		if info.Size() == sample.SizeBytes {
+			return true
+		}
+		// An interrupted writer may leave playable fragments behind its
+		// initial zero-byte registration.
+		if sample.SizeBytes == 0 {
+			if duration, err := probeSegment(root, rel); err == nil && duration > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func probeSegment(root *os.Root, rel string) (time.Duration, error) {
+	file, err := root.Open(rel)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	return media.ProbeDurationReader(file)
+}
+
+// A legacy index can start before its volume is mounted. Retry pairing on
+// demand without holding the recording session lock during disk I/O.
+func (sr *SegmentRecorder) volumeMarker() (string, error) {
+	sr.volumeMu.Lock()
+	defer sr.volumeMu.Unlock()
+	if sr.marker == "" {
+		marker, err := recordingMarker(sr.baseDir, sr.db)
+		if err != nil {
+			return "", err
+		}
+		sr.marker = marker
+	}
+	return sr.marker, nil
+}
+
+// Open and verify the same directory handle used for the file operation.
+// A remount between the two cannot redirect a removal to a different disk.
+func (sr *SegmentRecorder) openVolume() (*os.Root, error) {
+	marker, err := sr.volumeMarker()
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(sr.baseDir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Lstat(marker)
+	if err != nil {
+		root.Close()
+		return nil, fmt.Errorf("verify recording volume at %q: %w", sr.baseDir, err)
+	}
+	if !info.Mode().IsRegular() {
+		root.Close()
+		return nil, fmt.Errorf("invalid volume marker at %q", sr.baseDir)
+	}
+	return root, nil
+}
+
+func (sr *SegmentRecorder) prepareSegmentDir(dir string) error {
+	root, err := sr.openVolume()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rel, err := filepath.Rel(sr.baseDir, dir)
+	if err != nil {
+		return err
+	}
+	return root.MkdirAll(rel, 0o755)
+}
+
+func (sr *SegmentRecorder) removeSegmentFile(path string) error {
+	root, err := sr.openVolume()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+	}
+	defer root.Close()
+	rel, err := filepath.Rel(sr.baseDir, path)
+	if err != nil {
+		return err
+	}
+	if err := root.Remove(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Directory listings can predate a newly opened segment. Confirm absence
+// on the verified disk and delete only the row observed by the caller.
+func (sr *SegmentRecorder) reconcileSegment(root *os.Root, seg storage.SegmentRecord) (bool, error) {
+	rel, err := filepath.Rel(sr.baseDir, seg.Path)
+	if err != nil {
+		return false, err
+	}
+	info, err := root.Lstat(rel)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, sr.db.DeleteSegmentByID(seg.ID)
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("segment %q is not a regular file", seg.Path)
+	}
+	return true, nil
+}

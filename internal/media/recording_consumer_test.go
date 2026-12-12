@@ -46,7 +46,7 @@ func TestRecordingConsumer_StalledSegmentCreate_PausesNotWedges(t *testing.T) {
 	// Set before any packet is sent: processLoop is parked on the packet
 	// channel and only reads newWriter after receiving a packet, so the
 	// channel send/receive establishes happens-before (no data race).
-	rc.newWriter = func(string, *rtsp.TrackInfo, *rtsp.TrackInfo) (*SegmentWriter, error) {
+	rc.newWriter = func(*os.Root, string, *rtsp.TrackInfo, *rtsp.TrackInfo) (*SegmentWriter, error) {
 		<-block // simulate a stalled volume: creation never returns
 		return nil, nil
 	}

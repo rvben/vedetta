@@ -52,7 +52,7 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 	// Storage check — from background-refreshed cache, never blocks
 	storageStats := s.recorder.StorageStats()
 
-	if storageStats.DiskLow {
+	if storageStats.DiskLow || storageStats.RecordingPaused {
 		status = "degraded"
 	}
 	// Storage projection can also trip degraded state before disk_low fires —
@@ -265,7 +265,7 @@ func (s *Server) GetMetrics(w http.ResponseWriter, _ *http.Request) {
 	writePromScalar(&b, "gauge", "vedetta_segments", "Current number of segment rows (decreases as retention prunes).", int64(segmentCount))
 	writePromScalar(&b, "gauge", "vedetta_storage_bytes", "Total bytes used by recorded segments.", storageStats.TotalBytes)
 	writePromScalar(&b, "gauge", "vedetta_disk_available_bytes", "Bytes available on the recording disk.", int64(storageStats.DiskAvailable))
-	writePromScalar(&b, "gauge", "vedetta_recording_paused", "Whether recording is paused due to low disk space (1) or not (0).", int64(boolMetric(storageStats.RecordingPaused)))
+	writePromScalar(&b, "gauge", "vedetta_recording_paused", "Whether any recording is paused (1) or not (0).", int64(boolMetric(storageStats.RecordingPaused)))
 	writePromScalar(&b, "gauge", "vedetta_disk_low", "Whether disk space is below the low-water threshold (1) or not (0).", int64(boolMetric(storageStats.DiskLow)))
 
 	// Per-camera labeled families — each emitted as a contiguous block.

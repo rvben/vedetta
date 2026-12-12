@@ -144,6 +144,10 @@ func NewSegmentWriter(path string, video, audio *rtsp.TrackInfo) (*SegmentWriter
 		return nil, fmt.Errorf("create segment file: %w", err)
 	}
 
+	return newSegmentWriter(f, path, video, audio)
+}
+
+func newSegmentWriter(f *os.File, path string, video, audio *rtsp.TrackInfo) (*SegmentWriter, error) {
 	sw := &SegmentWriter{
 		path:           path,
 		f:              f,

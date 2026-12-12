@@ -534,6 +534,43 @@ func (d *DB) DeleteSegmentByID(id int64) error {
 	return err
 }
 
+// RelocateSegment preserves timing and recompression metadata when the
+// recording directory moves to another path.
+func (d *DB) RelocateSegment(id int64, path string) error {
+	_, err := d.db.Exec("UPDATE segments SET path = ? WHERE id = ?", path, id)
+	return err
+}
+
+// RecordingVolumeSamples pages through the index as it stood on the
+// first upgrade. Later writes cannot identify a temporarily empty mount
+// point as the original volume. Segment IDs are AUTOINCREMENT.
+func (d *DB) RecordingVolumeSamples(afterID int64) ([]SegmentRecord, error) {
+	if afterID == 0 {
+		if _, err := d.db.Exec(`
+			INSERT OR IGNORE INTO kv_store (key, value)
+			SELECT 'recording.volume.last_id', COALESCE(MAX(id), 0) FROM segments`); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := d.db.Query(`
+		SELECT id, path, size_bytes FROM segments
+		WHERE id > ? AND id <= (SELECT value FROM kv_store WHERE key = 'recording.volume.last_id')
+		ORDER BY id LIMIT 256`, afterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var samples []SegmentRecord
+	for rows.Next() {
+		var seg SegmentRecord
+		if err := rows.Scan(&seg.ID, &seg.Path, &seg.SizeBytes); err != nil {
+			return nil, err
+		}
+		samples = append(samples, seg)
+	}
+	return samples, rows.Err()
+}
+
 // GetAllSegments returns all segment records for a given camera.
 func (d *DB) GetAllSegments(cameraName string) ([]SegmentRecord, error) {
 	rows, err := d.db.Query(`

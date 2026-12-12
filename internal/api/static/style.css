@@ -6670,6 +6670,7 @@ kbd {
 #storage-page .mono { font-family: var(--font-mono); }
 
 .storage-paused { margin-bottom: 1.25rem; }
+.disk-warning.recording-paused ~ .storage-paused { display: none; }
 
 .storage-roots {
   margin: -0.75rem 0 1.25rem;

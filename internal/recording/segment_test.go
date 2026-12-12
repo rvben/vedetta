@@ -21,7 +21,7 @@ func newTestSegmentRecorder(t *testing.T) *SegmentRecorder {
 		t.Fatalf("failed to create test database: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return NewSegmentRecorder(config.RecordingConfig{}, db, nil)
+	return NewSegmentRecorder(config.RecordingConfig{Path: t.TempDir()}, db, nil)
 }
 
 func seedSegments(t *testing.T, sr *SegmentRecorder, segments []storage.SegmentRecord) {
@@ -164,17 +164,17 @@ func TestSegmentRecorder_RemoveSegment(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 
 	seedSegments(t, sr, []storage.SegmentRecord{
-		{Camera: "cam1", Path: "/seg1.mp4", StartTime: now.Add(-20 * time.Minute), EndTime: now.Add(-10 * time.Minute)},
-		{Camera: "cam1", Path: "/seg2.mp4", StartTime: now.Add(-10 * time.Minute), EndTime: now},
+		{Camera: "cam1", Path: filepath.Join(sr.baseDir, "seg1.mp4"), StartTime: now.Add(-20 * time.Minute), EndTime: now.Add(-10 * time.Minute)},
+		{Camera: "cam1", Path: filepath.Join(sr.baseDir, "seg2.mp4"), StartTime: now.Add(-10 * time.Minute), EndTime: now},
 	})
 
-	_ = sr.RemoveSegment("cam1", "/seg1.mp4")
+	_ = sr.RemoveSegment("cam1", filepath.Join(sr.baseDir, "seg1.mp4"))
 
 	segs := sr.AllSegments("cam1")
 	if len(segs) != 1 {
 		t.Errorf("expected 1 segment after removal, got %d", len(segs))
 	}
-	if segs[0].Path != "/seg2.mp4" {
+	if segs[0].Path != filepath.Join(sr.baseDir, "seg2.mp4") {
 		t.Errorf("expected remaining segment /seg2.mp4, got %s", segs[0].Path)
 	}
 }

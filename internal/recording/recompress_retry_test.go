@@ -11,18 +11,17 @@ import (
 
 	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/media"
-	"github.com/rvben/vedetta/internal/storage"
 )
 
 // newClipRecompressor builds a recompressor that prefers clips, so processOne
 // picks the seeded clip rather than a segment.
-func newClipRecompressor(t *testing.T, db *storage.DB) *Recompressor {
+func newClipRecompressor(t *testing.T, sr *SegmentRecorder) *Recompressor {
 	t.Helper()
 	cfg := config.TieredStorageConfig{
 		Enabled: true, AfterDays: 1, Schedule: "00:00-23:59",
 		Interval: time.Second, Priority: "largest", TargetWidth: 640, TargetHeight: 360,
 	}
-	return NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, db, &sync.Mutex{})
+	return NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, sr, &sync.Mutex{})
 }
 
 // TestPermanentFailureKindsAreExactlyTheNonRetryableOnes keeps the list handed
@@ -58,7 +57,7 @@ func TestPermanentFailureKindsAreExactlyTheNonRetryableOnes(t *testing.T) {
 // the fix has to distinguish them rather than remove it.
 func TestRecompressor_PermanentFailureSurvivesTheStartupReset(t *testing.T) {
 	r, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	dir := r.segments.baseDir
 	path := filepath.Join(dir, "undecodable.mp4")
 	if err := os.WriteFile(path, []byte("recording"), 0o600); err != nil {
 		t.Fatal(err)
@@ -108,7 +107,7 @@ func TestRecompressor_PermanentFailureSurvivesTheStartupReset(t *testing.T) {
 // every segment it touched while broken.
 func TestRecompressor_TransientFailureIsRetriedAfterRestart(t *testing.T) {
 	r, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	dir := r.segments.baseDir
 	path := filepath.Join(dir, "fine.mp4")
 	if err := os.WriteFile(path, []byte("recording"), 0o600); err != nil {
 		t.Fatal(err)
@@ -145,7 +144,7 @@ func TestRecompressor_TransientFailureIsRetriedAfterRestart(t *testing.T) {
 // parent. They must keep the behaviour they have today.
 func TestRecompressor_UnclassifiedFailureIsRetriedAfterRestart(t *testing.T) {
 	r, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	dir := r.segments.baseDir
 	path := filepath.Join(dir, "mystery.mp4")
 	if err := os.WriteFile(path, []byte("recording"), 0o600); err != nil {
 		t.Fatal(err)
@@ -175,11 +174,11 @@ func TestRecompressor_UnclassifiedFailureIsRetriedAfterRestart(t *testing.T) {
 // for clips. Clips and segments carry separate counters in separate tables, so
 // fixing one leaves the other looping.
 func TestRecompressor_ClipPermanentFailureSurvivesTheStartupReset(t *testing.T) {
-	_, db := newTestRecompressor(t)
+	fixture, db := newTestRecompressor(t)
 	dir := t.TempDir()
 	seedClip(t, db, dir, "clipU", "cam1", 47*time.Hour, 500)
 
-	r := newClipRecompressor(t, db)
+	r := newClipRecompressor(t, fixture.segments)
 	r.transcodeFn = func(string, int, int) (media.TranscodeResult, error) {
 		return media.TranscodeResult{}, &transcodeWorkerError{
 			kind: transcodeFailureSourceNotFragmented,

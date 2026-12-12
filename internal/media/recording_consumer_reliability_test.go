@@ -258,7 +258,7 @@ func TestRecordingConsumer_StalledCreate_SingleOutstandingAttempt(t *testing.T) 
 	// Set before any packet is sent: processLoop only reads these after
 	// receiving a packet, so the channel send establishes happens-before.
 	rc.createTimeout = 100 * time.Millisecond
-	rc.newWriter = func(string, *rtsp.TrackInfo, *rtsp.TrackInfo) (*SegmentWriter, error) {
+	rc.newWriter = func(*os.Root, string, *rtsp.TrackInfo, *rtsp.TrackInfo) (*SegmentWriter, error) {
 		calls.Add(1)
 		<-block // a stalled volume: creation never returns
 		return nil, nil
@@ -303,9 +303,9 @@ func TestRecordingConsumer_SustainedDrops_DoNotThrashSegments(t *testing.T) {
 	// receive, so the channel send establishes happens-before.
 	var writers atomic.Int64
 	realWriter := rc.newWriter
-	rc.newWriter = func(path string, video, audio *rtsp.TrackInfo) (*SegmentWriter, error) {
+	rc.newWriter = func(dir *os.Root, path string, video, audio *rtsp.TrackInfo) (*SegmentWriter, error) {
 		writers.Add(1)
-		return realWriter(path, video, audio)
+		return realWriter(dir, path, video, audio)
 	}
 
 	// Packets are dispatched inline rather than queued: a drop has to land

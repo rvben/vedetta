@@ -2,6 +2,7 @@ package recording
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -154,6 +155,9 @@ func (r *Recorder) enforceStorageCap() {
 			)
 			if err := r.segments.RemoveSegment(seg.Camera, seg.Path); err != nil {
 				slog.Error("failed to remove segment", "path", seg.Path, "error", err)
+				if errors.Is(err, errVolumeUnavailable) {
+					return
+				}
 				continue
 			}
 			totalBytes -= seg.SizeBytes
@@ -240,6 +244,9 @@ func (r *Recorder) cleanSegments() {
 		)
 		if err := r.segments.RemoveSegment(seg.Camera, seg.Path); err != nil {
 			slog.Error("failed to remove segment", "path", seg.Path, "error", err)
+			if errors.Is(err, errVolumeUnavailable) {
+				return
+			}
 		}
 	}
 }

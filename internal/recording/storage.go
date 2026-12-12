@@ -436,11 +436,15 @@ func (r *Recorder) deleteSegmentsScoped(req DeleteRequest, openPaths map[string]
 			res.Bytes += s.SizeBytes
 			continue
 		}
-		if err := r.removeSegmentFile(s.Path); err == nil {
-			if err := r.db.DeleteSegmentByID(s.ID); err == nil {
-				res.Segments++
-				res.Bytes += s.SizeBytes
+		if err := r.segments.removeSegmentFile(s.Path); err != nil {
+			if errors.Is(err, errVolumeUnavailable) {
+				return res, err
 			}
+			continue
+		}
+		if err := r.db.DeleteSegmentByID(s.ID); err == nil {
+			res.Segments++
+			res.Bytes += s.SizeBytes
 		}
 	}
 	if len(protected) > 0 && !req.DryRun {
@@ -490,13 +494,6 @@ func clearSnapshotRef(db clipRefClearer, eventID string) error {
 		db.UpdateEventSnapshotPath(eventID, ""),
 		db.UpdateEventSnapshotAvailability(eventID, false),
 	)
-}
-
-func (r *Recorder) removeSegmentFile(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
 }
 
 func (r *Recorder) deleteClipsScoped(req DeleteRequest, _ map[string]struct{}) (*DeleteResult, error) {
@@ -621,12 +618,16 @@ func (r *Recorder) deleteFreeBytes(req DeleteRequest, openPaths map[string]struc
 			cameras[s.Camera] = struct{}{}
 			continue
 		}
-		if err := r.removeSegmentFile(s.Path); err == nil {
-			if err := r.db.DeleteSegmentByID(s.ID); err == nil {
-				res.Segments++
-				res.Bytes += s.SizeBytes
-				cameras[s.Camera] = struct{}{}
+		if err := r.segments.removeSegmentFile(s.Path); err != nil {
+			if errors.Is(err, errVolumeUnavailable) {
+				return res, err
 			}
+			continue
+		}
+		if err := r.db.DeleteSegmentByID(s.ID); err == nil {
+			res.Segments++
+			res.Bytes += s.SizeBytes
+			cameras[s.Camera] = struct{}{}
 		}
 	}
 	for c := range cameras {

@@ -137,6 +137,24 @@ See [`config.example.yml`](config.example.yml) for every setting. Use
 `vedetta discover -probe-rtsp` to discover ONVIF cameras and probe likely RTSP
 streams, then `vedetta streams` to inspect configured stream roles.
 
+### Recording drive recovery
+
+Mount the intended drive before the first start. Vedetta pairs the recording
+directory with its SQLite index using a hidden `.vedetta-volume-*` file.
+Include that file when backing up or moving the directory. An upgrade from
+an older index needs at least one matching recording to pair automatically.
+
+If the marker is missing, segment recording waits and retries. The health
+check reports a pause and segment cleanup preserves the index. Remount the
+original drive or restore the complete directory, including its marker.
+
+For a permanent disk replacement, stop Vedetta and back up the index and
+any recoverable footage first. Verify the new mount and restore the footage
+before pairing. If the original marker is lost, create an empty file in
+`recording.path` with the exact `.vedetta-volume-*` filename from the
+recording error log, then restart Vedetta. This authorizes cleanup of index
+entries for missing files. Never do this during a temporary outage.
+
 ### Detection and decode
 
 ```yaml

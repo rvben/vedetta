@@ -156,7 +156,7 @@ func TestGetOldestSegments_Empty(t *testing.T) {
 
 func TestScanExistingSegments_FindsNewFiles(t *testing.T) {
 	sr := newTestSegmentRecorder(t)
-	segDir := filepath.Join(t.TempDir(), "cam1", "segments")
+	segDir := filepath.Join(sr.baseDir, "cam1", "segments")
 	if err := os.MkdirAll(segDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestScanExistingSegments_FindsNewFiles(t *testing.T) {
 
 func TestScanExistingSegments_RemovesOrphanedRecords(t *testing.T) {
 	sr := newTestSegmentRecorder(t)
-	segDir := filepath.Join(t.TempDir(), "cam1", "segments")
+	segDir := filepath.Join(sr.baseDir, "cam1", "segments")
 	if err := os.MkdirAll(segDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestScanExistingSegments_RemovesOrphanedRecords(t *testing.T) {
 
 func TestScanExistingSegments_SkipsAlreadyKnown(t *testing.T) {
 	sr := newTestSegmentRecorder(t)
-	segDir := filepath.Join(t.TempDir(), "cam1", "segments")
+	segDir := filepath.Join(sr.baseDir, "cam1", "segments")
 	if err := os.MkdirAll(segDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -45,6 +45,12 @@ func ProbeDuration(path string) (time.Duration, error) {
 	}
 	defer f.Close()
 
+	return ProbeDurationReader(f)
+}
+
+// ProbeDurationReader reads an MP4 duration from a file opened at offset zero.
+// The caller owns the file and can keep it on a verified volume.
+func ProbeDurationReader(f io.ReadSeeker) (time.Duration, error) {
 	// Try moov-based duration first (standard MP4)
 	dur, err := probeMoovDuration(f)
 	if err == nil && dur > 0 {

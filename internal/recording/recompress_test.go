@@ -36,7 +36,8 @@ func newTestRecompressor(t *testing.T) (*Recompressor, *storage.DB) {
 	cameras := []config.CameraConfig{
 		{Name: "cam1"},
 	}
-	r := NewRecompressor(cfg, cameras, db, &sync.Mutex{})
+	sr := NewSegmentRecorder(config.RecordingConfig{Path: dir}, db, nil)
+	r := NewRecompressor(cfg, cameras, sr, &sync.Mutex{})
 	return r, db
 }
 
@@ -100,12 +101,12 @@ func saveSegmentForTest(t *testing.T, db *storage.DB, path string) int64 {
 // every startup, so a missing file would otherwise retry indefinitely).
 func TestRevalidateSegment_DeletesOrphanRowWhenFileMissing(t *testing.T) {
 	r, db := newTestRecompressor(t)
-	id := saveSegmentForTest(t, db, "/does/not/exist/seg.mp4")
-	r.statFn = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	path := filepath.Join(r.segments.baseDir, "seg.mp4")
+	id := saveSegmentForTest(t, db, path)
 
-	target := &recompressTarget{kind: kindSegment, segID: id, camera: "cam1", path: "/does/not/exist/seg.mp4"}
-	if r.revalidate(target) {
-		t.Fatal("revalidate must return false for a segment whose file is missing")
+	target := &recompressTarget{kind: kindSegment, segID: id, camera: "cam1", path: path}
+	if ok, err := r.revalidate(target); ok || err != nil {
+		t.Fatalf("missing segment: eligible %v, error %v", ok, err)
 	}
 	seg, err := db.GetSegmentByID(id)
 	if err != nil {
@@ -121,11 +122,14 @@ func TestRevalidateSegment_DeletesOrphanRowWhenFileMissing(t *testing.T) {
 // its metadata, so a transient I/O blip can never destroy recording records.
 func TestRevalidateSegment_KeepsRowOnTransientStatError(t *testing.T) {
 	r, db := newTestRecompressor(t)
-	id := saveSegmentForTest(t, db, "/mnt/ssd/seg.mp4")
-	r.statFn = func(string) (os.FileInfo, error) { return nil, errors.New("input/output error") }
-
-	target := &recompressTarget{kind: kindSegment, segID: id, camera: "cam1", path: "/mnt/ssd/seg.mp4"}
-	if r.revalidate(target) {
+	obstruction := filepath.Join(r.segments.baseDir, "blocked")
+	if err := os.WriteFile(obstruction, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(obstruction, "seg.mp4")
+	id := saveSegmentForTest(t, db, path)
+	target := &recompressTarget{kind: kindSegment, segID: id, camera: "cam1", path: path}
+	if ok, err := r.revalidate(target); ok || err == nil {
 		t.Fatal("revalidate must return false (skip) on a stat error")
 	}
 	seg, err := db.GetSegmentByID(id)
@@ -141,7 +145,7 @@ func TestRevalidateSegment_KeepsRowOnTransientStatError(t *testing.T) {
 // file exists revalidates true and is left intact (no regression).
 func TestRevalidateSegment_KeepsRowWhenFilePresent(t *testing.T) {
 	r, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	dir := r.segments.baseDir
 	path := filepath.Join(dir, "present.mp4")
 	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -149,7 +153,7 @@ func TestRevalidateSegment_KeepsRowWhenFilePresent(t *testing.T) {
 	id := saveSegmentForTest(t, db, path)
 
 	target := &recompressTarget{kind: kindSegment, segID: id, camera: "cam1", path: path}
-	if !r.revalidate(target) {
+	if ok, err := r.revalidate(target); !ok || err != nil {
 		t.Fatal("revalidate must return true for an eligible segment whose file exists")
 	}
 	seg, err := db.GetSegmentByID(id)
@@ -176,7 +180,7 @@ func TestRecompressionJob_RespectsScheduleWindow(t *testing.T) {
 }
 
 func TestRecompressionJob_SkipsDisabledCamera(t *testing.T) {
-	_, db := newTestRecompressor(t)
+	fixture, _ := newTestRecompressor(t)
 
 	// Global tiered storage is enabled, but cam_disabled has enabled: false override.
 	cfg := config.TieredStorageConfig{Enabled: true, AfterDays: 1, Schedule: "02:00-05:00"}
@@ -185,7 +189,7 @@ func TestRecompressionJob_SkipsDisabledCamera(t *testing.T) {
 		{Name: "cam_enabled"},
 		{Name: "cam_disabled", TieredStorage: config.CameraTieredStorageConfig{Enabled: &disabled}},
 	}
-	r := NewRecompressor(cfg, cameras, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, cameras, fixture.segments, &sync.Mutex{})
 	eligible := r.eligibleCameras()
 
 	if _, ok := eligible["cam_disabled"]; ok {
@@ -197,8 +201,8 @@ func TestRecompressionJob_SkipsDisabledCamera(t *testing.T) {
 }
 
 func TestRecompressionJob_PerCameraAfterDaysOverride(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 	now := time.Now()
 
 	if err := db.SaveSegment(storage.SegmentRecord{
@@ -220,7 +224,7 @@ func TestRecompressionJob_PerCameraAfterDaysOverride(t *testing.T) {
 		{Name: "cam_short"},
 		{Name: "cam_long", TieredStorage: config.CameraTieredStorageConfig{AfterDays: &afterLong}},
 	}
-	r := NewRecompressor(global, cameras, db, &sync.Mutex{})
+	r := NewRecompressor(global, cameras, fixture.segments, &sync.Mutex{})
 
 	segsShort, _ := db.GetSegmentsForRecompression("cam_short", now.Add(-time.Duration(1)*24*time.Hour))
 	if len(segsShort) == 0 {
@@ -270,7 +274,7 @@ func TestRecompressionJob_RetriesAfterFailure(t *testing.T) {
 
 func TestRecompressionJob_PanicRecovery(t *testing.T) {
 	r, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	dir := r.segments.baseDir
 
 	segPath := filepath.Join(dir, "panic.mp4")
 	if err := os.WriteFile(segPath, make([]byte, 100), 0o644); err != nil {
@@ -307,8 +311,8 @@ func TestRecompressionJob_PanicRecovery(t *testing.T) {
 }
 
 func TestRecompressorPicksLargestFirst(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 	now := time.Now()
 	old := now.Add(-4 * 24 * time.Hour)
 
@@ -347,7 +351,7 @@ func TestRecompressorPicksLargestFirst(t *testing.T) {
 		TargetWidth: 640, TargetHeight: 360,
 	}
 	cams := []config.CameraConfig{{Name: "cam_a"}, {Name: "cam_b"}}
-	r := NewRecompressor(cfg, cams, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, cams, fixture.segments, &sync.Mutex{})
 
 	var transcoded []string
 	r.transcodeFn = func(path string, w, h int) (media.TranscodeResult, error) {
@@ -364,8 +368,8 @@ func TestRecompressorPicksLargestFirst(t *testing.T) {
 }
 
 func TestRecompressorPicksOldestWhenConfigured(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 	now := time.Now()
 	old := now.Add(-4 * 24 * time.Hour)
 
@@ -397,7 +401,7 @@ func TestRecompressorPicksOldestWhenConfigured(t *testing.T) {
 		TargetWidth: 640, TargetHeight: 360,
 	}
 	cams := []config.CameraConfig{{Name: "cam_a"}, {Name: "cam_b"}}
-	r := NewRecompressor(cfg, cams, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, cams, fixture.segments, &sync.Mutex{})
 
 	var transcoded []string
 	r.transcodeFn = func(path string, w, h int) (media.TranscodeResult, error) {
@@ -468,8 +472,8 @@ func seedClip(t *testing.T, db *storage.DB, dir, id, cam string, age time.Durati
 }
 
 func TestRecompressor_PicksLargestClipOverSmallerSegment(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 
 	segPath := filepath.Join(dir, "seg.mp4")
 	if err := os.WriteFile(segPath, make([]byte, 100), 0o644); err != nil {
@@ -488,7 +492,7 @@ func TestRecompressor_PicksLargestClipOverSmallerSegment(t *testing.T) {
 		Enabled: true, AfterDays: 1, Schedule: "00:00-23:59",
 		Interval: time.Second, Priority: "largest", TargetWidth: 640, TargetHeight: 360,
 	}
-	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, fixture.segments, &sync.Mutex{})
 
 	var transcoded []string
 	r.transcodeFn = func(path string, w, h int) (media.TranscodeResult, error) {
@@ -509,8 +513,8 @@ func TestRecompressor_PicksLargestClipOverSmallerSegment(t *testing.T) {
 }
 
 func TestRecompressor_HistoricalClipRepairTakesPriorityOverSegments(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 	now := time.Now()
 
 	segPath := filepath.Join(dir, "large-segment.mp4")
@@ -532,7 +536,7 @@ func TestRecompressor_HistoricalClipRepairTakesPriorityOverSegments(t *testing.T
 		Interval: time.Second, Priority: "largest", TargetWidth: 640, TargetHeight: 360,
 		RepairClipsBefore: now.Add(-time.Hour),
 	}
-	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, fixture.segments, &sync.Mutex{})
 
 	var transcoded []string
 	r.transcodeFn = func(path string, w, h int) (media.TranscodeResult, error) {
@@ -564,15 +568,15 @@ func TestRecompressor_HistoricalClipRepairTakesPriorityOverSegments(t *testing.T
 }
 
 func TestRecompressor_ClipTranscodeFailureIncrementsClipFailures(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 	seedClip(t, db, dir, "clipF", "cam1", 47*time.Hour, 500)
 
 	cfg := config.TieredStorageConfig{
 		Enabled: true, AfterDays: 1, Schedule: "00:00-23:59",
 		Interval: time.Second, Priority: "largest", TargetWidth: 640, TargetHeight: 360,
 	}
-	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, fixture.segments, &sync.Mutex{})
 	r.transcodeFn = func(string, int, int) (media.TranscodeResult, error) {
 		return media.TranscodeResult{}, errAlwaysFail
 	}
@@ -592,7 +596,7 @@ func TestRecompressor_ClipTranscodeFailureIncrementsClipFailures(t *testing.T) {
 
 func TestRecompressor_RecordsWorkerTimeout(t *testing.T) {
 	r, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	dir := r.segments.baseDir
 	path := filepath.Join(dir, "segment.mp4")
 	if err := os.WriteFile(path, []byte("recording"), 0o600); err != nil {
 		t.Fatal(err)
@@ -615,15 +619,15 @@ func TestRecompressor_RecordsWorkerTimeout(t *testing.T) {
 }
 
 func TestRecompressor_RevalidateSkipsMissingClipFile(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 	clipPath := seedClip(t, db, dir, "clipG", "cam1", 47*time.Hour, 500)
 
 	cfg := config.TieredStorageConfig{
 		Enabled: true, AfterDays: 1, Schedule: "00:00-23:59",
 		Interval: time.Second, Priority: "oldest", TargetWidth: 640, TargetHeight: 360,
 	}
-	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, fixture.segments, &sync.Mutex{})
 
 	transcodeCalled := false
 	r.transcodeFn = func(string, int, int) (media.TranscodeResult, error) {
@@ -651,8 +655,8 @@ func TestRecompressor_RevalidateSkipsMissingClipFile(t *testing.T) {
 }
 
 func TestRecompressor_RunNowDrainsSegmentsAndClips(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 
 	segPath := filepath.Join(dir, "seg.mp4")
 	if err := os.WriteFile(segPath, make([]byte, 100), 0o644); err != nil {
@@ -672,7 +676,7 @@ func TestRecompressor_RunNowDrainsSegmentsAndClips(t *testing.T) {
 		Enabled: true, AfterDays: 1, Schedule: "00:00-23:59",
 		Interval: time.Second, Priority: "largest", TargetWidth: 640, TargetHeight: 360,
 	}
-	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, fixture.segments, &sync.Mutex{})
 	r.transcodeFn = func(string, int, int) (media.TranscodeResult, error) {
 		return media.TranscodeResult{OriginalSize: 300, NewSize: 30}, nil
 	}
@@ -695,8 +699,8 @@ func TestRecompressor_RunNowDrainsSegmentsAndClips(t *testing.T) {
 // largest eligible segment is HLS-in-use, processOne picks the next-largest
 // non-in-use segment rather than skipping the camera entirely.
 func TestRecompressor_LargestInUseSkipsToSmallerSegment(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 
 	bigPath := filepath.Join(dir, "big.mp4")
 	smallPath := filepath.Join(dir, "small.mp4")
@@ -727,7 +731,7 @@ func TestRecompressor_LargestInUseSkipsToSmallerSegment(t *testing.T) {
 		Enabled: true, AfterDays: 1, Schedule: "00:00-23:59",
 		Interval: time.Second, Priority: "largest", TargetWidth: 640, TargetHeight: 360,
 	}
-	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, fixture.segments, &sync.Mutex{})
 
 	// Report bigPath as HLS-in-use so processOne must skip it.
 	r.inUseFn = func(p string) bool { return p == bigPath }
@@ -769,8 +773,8 @@ func TestRecompressionStats_HasClipsField(t *testing.T) {
 }
 
 func TestRecompressor_ConcurrentWithCleanup(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 	lock := &sync.Mutex{}
 
 	for i := 0; i < 20; i++ {
@@ -781,7 +785,7 @@ func TestRecompressor_ConcurrentWithCleanup(t *testing.T) {
 		Enabled: true, AfterDays: 1, Schedule: "00:00-23:59",
 		Interval: time.Second, Priority: "largest", TargetWidth: 640, TargetHeight: 360,
 	}
-	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, db, lock)
+	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, fixture.segments, lock)
 	r.transcodeFn = func(string, int, int) (media.TranscodeResult, error) {
 		return media.TranscodeResult{OriginalSize: 100, NewSize: 10}, nil
 	}
@@ -826,8 +830,8 @@ func TestRecompressor_ConcurrentWithCleanup(t *testing.T) {
 }
 
 func TestRecompressor_PreservesClipModTimeAcrossRecompression(t *testing.T) {
-	_, db := newTestRecompressor(t)
-	dir := t.TempDir()
+	fixture, db := newTestRecompressor(t)
+	dir := fixture.segments.baseDir
 
 	clipPath := seedClip(t, db, dir, "clipM", "cam1", 47*time.Hour, 500)
 
@@ -843,7 +847,7 @@ func TestRecompressor_PreservesClipModTimeAcrossRecompression(t *testing.T) {
 		Enabled: true, AfterDays: 1, Schedule: "00:00-23:59",
 		Interval: time.Second, Priority: "largest", TargetWidth: 640, TargetHeight: 360,
 	}
-	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, db, &sync.Mutex{})
+	r := NewRecompressor(cfg, []config.CameraConfig{{Name: "cam1"}}, fixture.segments, &sync.Mutex{})
 
 	// Fake transcode rewrites the file (mimicking the real temp+rename mtime bump)
 	// and returns a smaller size.

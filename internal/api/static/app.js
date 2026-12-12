@@ -4618,7 +4618,7 @@ function buildHealthIssueList(data) {
   var storage = checks.storage || {};
   if (checks.mqtt === 'disconnected') issues.push('MQTT is disconnected.');
   if (storage.disk_low) issues.push('Disk space critically low (' + (storage.disk_available || 'unknown') + ' free).');
-  if (storage.recording_paused) issues.push('Recording has been paused because the disk is full.');
+  if (storage.recording_paused) issues.push('Recording paused. Check the recording drive.');
   if (storage.projection) {
     var proj = storage.projection;
     if (proj.status === 'insufficient' || proj.status === 'critical') {
@@ -4773,7 +4773,7 @@ function updateConnectionHealth(data) {
   var storage = checks.storage || {};
   if (checks.mqtt === 'disconnected') issues.push('MQTT disconnected');
   if (storage.disk_low) issues.push('Disk space critically low');
-  if (storage.recording_paused) issues.push('Recording paused — disk full');
+  if (storage.recording_paused) issues.push('Recording paused');
   if (storage.projection) {
     var proj = storage.projection;
     if (proj.status === 'insufficient' || proj.status === 'critical') {
@@ -6751,11 +6751,17 @@ function showDiskWarning(storage) {
     if (page) page.insertBefore(banner, page.firstChild);
   }
 
-  var msg = storage.recording_paused
-    ? 'Recording paused — disk space critically low (' + storage.disk_available + ' free)'
-    : 'Disk space low (' + storage.disk_available + ' free) — recording may stop soon';
+  var msg = 'Recording paused. Check the recording drive and its connection.';
+  if (storage.disk_low) {
+    var free = storage.disk_available ? ' (' + storage.disk_available + ' free)' : '';
+    msg = storage.recording_paused
+      ? 'Recording paused. Disk space is critically low' + free + '.'
+      : 'Disk space low' + free + '. Recording may stop soon.';
+  }
 
-  banner.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>' + msg;
+  banner.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+  banner.appendChild(document.createTextNode(msg));
+  banner.classList.toggle('recording-paused', !!storage.recording_paused);
   banner.style.display = '';
   healthWarningVisible = true;
 }
@@ -6763,7 +6769,10 @@ function showDiskWarning(storage) {
 function hideDiskWarning() {
   if (!healthWarningVisible) return;
   var banner = document.getElementById('disk-warning');
-  if (banner) banner.style.display = 'none';
+  if (banner) {
+    banner.style.display = 'none';
+    banner.classList.remove('recording-paused');
+  }
   healthWarningVisible = false;
 }
 

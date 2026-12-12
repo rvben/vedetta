@@ -2,6 +2,7 @@ package recording
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -59,6 +60,9 @@ func (r *Recorder) emergencyDeleteLocked(ctx context.Context, cfg config.UrgentC
 			"size_mb", seg.SizeBytes/(1024*1024),
 		)
 		if err := r.segments.RemoveSegment(seg.Camera, seg.Path); err != nil {
+			if errors.Is(err, errVolumeUnavailable) {
+				return deleted, err
+			}
 			slog.Error("emergency cleanup: remove failed", "path", seg.Path, "error", err)
 		} else {
 			deleted++

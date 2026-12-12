@@ -100,3 +100,30 @@ test('a selected recording date loads even when calendar lookup fails', async ({
   await page.locator('#recordings-date').dispatchEvent('change');
   await expect(page.locator('#day-summary')).toContainText('August 14, 2026');
 });
+
+test('a recording pause with free space does not report a full disk', async ({ page }) => {
+  let low = false;
+  await page.route('**/api/health', route => route.fulfill({ json: {
+    status: 'degraded', checks: { storage: { recording_paused: true, disk_low: low, disk_available: low ? '10 MB' : '50 GB' } },
+  } }));
+  await page.route('**/api/storage', route => route.fulfill({ json: {
+    recording_paused: true, recording: { root: '/recordings', disk_available: 50000000000 }, cameras: [],
+  } }));
+  await page.goto('/storage.html');
+  const global = page.locator('#disk-warning');
+  const local = page.locator('#recording-paused-banner');
+  await expect(global).toContainText('Recording paused');
+  await expect(global).not.toContainText(/disk full|critically low/i);
+  await expect(local).toBeHidden();
+  low = true;
+  await page.reload();
+  await expect(global).toContainText('critically low (10 MB free)');
+  await expect(local).toBeHidden();
+
+  // The storage response can arrive without a matching health check.
+  await page.route('**/api/health', route => route.fulfill({ json: { checks: {} } }));
+  await page.reload();
+  await expect(local).toBeVisible();
+  await expect(local).toContainText('Recording paused');
+  await expect(local).not.toContainText(/disk full|critically low/i);
+});

@@ -23,7 +23,7 @@ func captureRecompressionFailure(t *testing.T, transcodeErr error) map[string]an
 	t.Cleanup(func() { slog.SetDefault(orig) })
 
 	r, db := newTestRecompressor(t)
-	path := filepath.Join(t.TempDir(), "seg.mp4")
+	path := filepath.Join(r.segments.baseDir, "seg.mp4")
 	if err := os.WriteFile(path, []byte("recording"), 0o600); err != nil {
 		t.Fatal(err)
 	}

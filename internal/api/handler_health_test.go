@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rvben/vedetta/internal/camera"
+	"github.com/rvben/vedetta/internal/media"
 )
 
 func TestGetHealth_RecompressionStats(t *testing.T) {
@@ -143,4 +146,41 @@ func TestGetMetricsStreamClients(t *testing.T) {
 		t.Fatalf("missing hls stream_clients series:\n%s", body)
 	}
 	assertSingleTypeBeforeSamples(t, body, "vedetta_stream_clients", "gauge")
+}
+
+func TestHealthDegradedWhileWaitingForRecordingVolume(t *testing.T) {
+	withOpenH264APITestHooks(t, func() media.OpenH264Status {
+		return media.OpenH264Status{Available: true, Supported: true}
+	}, nil)
+	srv, _ := newTestServer(t)
+	root := srv.recorder.Path()
+	if err := os.Rename(root, root+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srv.recorder.StartTemporaryRecording(t.Context(), "front", "rtsp://camera.invalid/front")
+	defer srv.recorder.StopCameraRecording("front")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		srv.recorder.RefreshStats()
+		if srv.recorder.StorageStats().RecordingPaused {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("recorder never reported a pause")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	w := httptest.NewRecorder()
+	srv.mux.ServeHTTP(w, req)
+	var body struct{ Status string }
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Status != "degraded" {
+		t.Fatalf("health while recording paused: %s", body.Status)
+	}
 }

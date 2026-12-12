@@ -22,9 +22,10 @@ const segmentCandidateBatch = 16
 
 // Recompressor runs scheduled overnight transcoding of old segments and event clips.
 type Recompressor struct {
-	cfg     config.TieredStorageConfig
-	cameras []config.CameraConfig
-	db      *storage.DB
+	cfg      config.TieredStorageConfig
+	cameras  []config.CameraConfig
+	db       *storage.DB
+	segments *SegmentRecorder
 
 	// transcodeFn performs the actual transcoding. Defaults to
 	// outOfProcessTranscode, which runs the OpenH264 encode path in an isolated
@@ -34,11 +35,6 @@ type Recompressor struct {
 	// inUseFn reports whether a segment file is currently HLS-served and must
 	// not be recompressed. Defaults to media.HLSPathInUse.
 	inUseFn func(path string) bool
-
-	// statFn reports a path's existence during revalidation. Defaults to
-	// os.Stat; injectable so tests can exercise the missing-file and transient
-	// stat-error branches deterministically.
-	statFn func(path string) (os.FileInfo, error)
 
 	// lock is the shared segment-operation mutex from the owning Recorder.
 	// processOne holds it across the transcode+DB-update pair so that
@@ -59,8 +55,8 @@ type Recompressor struct {
 
 // NewRecompressor creates a Recompressor with the given config and camera list.
 // lock is the shared segmentOpMu from the owning Recorder and must not be nil.
-func NewRecompressor(cfg config.TieredStorageConfig, cameras []config.CameraConfig, db *storage.DB, lock *sync.Mutex) *Recompressor {
-	return &Recompressor{cfg: cfg, cameras: cameras, db: db, lock: lock, transcodeFn: outOfProcessTranscode, inUseFn: media.HLSPathInUse, statFn: os.Stat}
+func NewRecompressor(cfg config.TieredStorageConfig, cameras []config.CameraConfig, segments *SegmentRecorder, lock *sync.Mutex) *Recompressor {
+	return &Recompressor{cfg: cfg, cameras: cameras, db: segments.db, segments: segments, lock: lock, transcodeFn: outOfProcessTranscode, inUseFn: media.HLSPathInUse}
 }
 
 // RecompressorStats holds runtime counters for the recompression job.
@@ -393,7 +389,13 @@ func (r *Recompressor) processTarget(best *recompressTarget) bool {
 	// Revalidate under the lock: candidate selection happened before we held
 	// the lock, so cleanup / delete / re-extract may have changed DB or
 	// filesystem state.
-	if !r.revalidate(best) {
+	ok, err := r.revalidate(best)
+	if err != nil {
+		// Retrying an unchanged candidate would spin in the manual pass.
+		slog.Warn("recompression: cannot verify candidate", "path", best.path, "error", err)
+		return false
+	}
+	if !ok {
 		return true
 	}
 
@@ -487,45 +489,30 @@ func (r *Recompressor) recordTranscodeFailure(err error) {
 
 // revalidate re-reads the target's row under the lock and returns true only if
 // the artifact is still eligible to transcode.
-func (r *Recompressor) revalidate(t *recompressTarget) bool {
+func (r *Recompressor) revalidate(t *recompressTarget) (bool, error) {
 	switch t.kind {
 	case kindSegment:
 		seg, err := r.db.GetSegmentByID(t.segID)
 		if err != nil {
-			slog.Warn("recompression: revalidate segment failed", "id", t.segID, "error", err)
-			return false
+			return false, err
 		}
 		if seg == nil || seg.Recompressed {
-			return false
+			return false, nil
 		}
-		// Missing-file check: retention or a manual delete may have removed the
-		// file after selection, leaving an orphaned row. Without this the segment
-		// is reselected every cycle, fails transcode with ENOENT, and - because
-		// the failure cap is reset on every startup - retries forever. Delete the
-		// dead row so it stops being a candidate. Act only on a definitive
-		// does-not-exist error, so a transient mount / I/O blip never destroys
-		// metadata whose file is still there.
-		if _, statErr := r.statFn(seg.Path); statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				if derr := r.db.DeleteSegmentByID(seg.ID); derr != nil {
-					slog.Warn("recompression: failed to delete orphaned segment row", "id", seg.ID, "path", seg.Path, "error", derr)
-				} else {
-					slog.Info("recompression: deleted orphaned segment row (file missing)", "id", seg.ID, "path", seg.Path)
-				}
-			} else {
-				slog.Warn("recompression: segment stat failed, skipping", "id", seg.ID, "path", seg.Path, "error", statErr)
-			}
-			return false
+		root, err := r.segments.openVolume()
+		if err != nil {
+			return false, err
 		}
-		return true
+		defer root.Close()
+		return r.segments.reconcileSegment(root, *seg)
 	case kindClip:
 		st, ok, err := r.db.GetClipRecompressState(t.eventID)
 		if err != nil {
 			slog.Warn("recompression: revalidate clip failed", "id", t.eventID, "error", err)
-			return false
+			return false, nil
 		}
 		if !ok || !st.ClipAvailable || st.Recompressed || st.ClipPath != t.path {
-			return false
+			return false, nil
 		}
 		// Missing-file check: cleanup may have deleted the file after
 		// selection, or a legacy row may carry a stale clip_available. Flip
@@ -536,11 +523,11 @@ func (r *Recompressor) revalidate(t *recompressTarget) bool {
 			if uerr := r.db.UpdateEventClipAvailability(t.eventID, false); uerr != nil {
 				slog.Warn("recompression: clear stale clip availability", "id", t.eventID, "error", uerr)
 			}
-			return false
+			return false, nil
 		}
-		return true
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
 func (r *Recompressor) markRecompressed(t *recompressTarget, newSize int64) error {

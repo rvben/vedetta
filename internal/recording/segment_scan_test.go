@@ -55,7 +55,7 @@ func TestSegmentRecorder_UnreadableDurationIsNotImportedAsZero(t *testing.T) {
 	defer cancel()
 	rig := newSessionTestRig(t, ctx)
 
-	segDir := filepath.Join(t.TempDir(), "front_door")
+	segDir := filepath.Join(rig.sr.baseDir, "front_door", "segments")
 	if err := os.MkdirAll(segDir, 0o755); err != nil {
 		t.Fatalf("create segment dir: %v", err)
 	}

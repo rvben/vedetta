@@ -8,6 +8,7 @@ import (
 
 	"github.com/pion/rtp"
 	"github.com/rvben/vedetta/internal/config"
+	"github.com/rvben/vedetta/internal/media"
 	"github.com/rvben/vedetta/internal/rtsp"
 	"github.com/rvben/vedetta/internal/storage"
 )
@@ -86,7 +87,7 @@ func TestSegmentRecorderKeepsLearnedParametersAcrossGap(t *testing.T) {
 		t.Fatalf("got %d indexed segments, want both sides of the gap", len(files))
 	}
 	for _, f := range files {
-		if d, err := probeDuration(f.Path); err != nil || d <= 0 {
+		if d, err := media.ProbeDuration(f.Path); err != nil || d <= 0 {
 			t.Errorf("segment %s has duration %s, error %v", f.Path, d, err)
 		}
 	}

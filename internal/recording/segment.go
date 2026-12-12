@@ -30,7 +30,9 @@ type Segment struct {
 type SegmentRecorder struct {
 	config    config.RecordingConfig
 	baseDir   string
-	baseInfo  os.FileInfo
+	volumeMu  sync.Mutex
+	marker    string
+	waiting   int // sessions waiting for the recording directory, guarded by mu
 	db        *storage.DB
 	hub       *rtsp.Hub
 	disk      *media.DiskSpace
@@ -65,14 +67,14 @@ func NewSegmentRecorder(cfg config.RecordingConfig, db *storage.DB, hub *rtsp.Hu
 	}
 	disk := media.NewDiskSpace(baseDir)
 	disk.SetThreshold(uint64(cfg.MinDiskFreeBytes()), db.GetLargestSegmentSizeSince)
-	baseInfo, err := os.Stat(baseDir)
+	marker, err := recordingMarker(baseDir, db)
 	if err != nil {
 		slog.Warn("cannot identify recording root, preserving missing segment entries", "path", baseDir, "error", err)
 	}
 	return &SegmentRecorder{
 		config:   cfg,
 		baseDir:  baseDir,
-		baseInfo: baseInfo,
+		marker:   marker,
 		db:       db,
 		hub:      hub,
 		disk:     disk,
@@ -215,10 +217,13 @@ func (sr *SegmentRecorder) Disk() *media.DiskSpace {
 	return sr.disk
 }
 
-// AnyPaused returns true if any recording consumer is paused due to low disk space.
+// AnyPaused includes cameras waiting for the recording volume before attachment.
 func (sr *SegmentRecorder) AnyPaused() bool {
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
+	if sr.waiting > 0 {
+		return true
+	}
 	for _, c := range sr.consumers {
 		if c.Paused() {
 			return true
@@ -259,13 +264,21 @@ func (sr *SegmentRecorder) ensureSegmentDir(ctx context.Context, cameraName, seg
 	const retryInterval = 5 * time.Second
 	loggedFailure := false
 	for {
-		if err := os.MkdirAll(segDir, 0o755); err == nil {
+		if err := sr.prepareSegmentDir(segDir); err == nil {
 			if loggedFailure {
 				slog.Info("segment directory created, recording resuming", "camera", cameraName)
 			}
 			return true
 		} else if !loggedFailure {
-			slog.Error("failed to create segment directory, will retry",
+			sr.mu.Lock()
+			sr.waiting++
+			sr.mu.Unlock()
+			defer func() {
+				sr.mu.Lock()
+				sr.waiting--
+				sr.mu.Unlock()
+			}()
+			slog.Error("recording paused, retrying segment directory",
 				"camera", cameraName, "error", err)
 			loggedFailure = true
 		}
@@ -330,6 +343,14 @@ func (sr *SegmentRecorder) recordLoop(ctx context.Context, cameraName, rtspURL, 
 		if rc == nil {
 			return nil, false
 		}
+		rc.SetSegmentDirectory(func() (*os.Root, error) {
+			root, err := sr.openVolume()
+			if err != nil {
+				return nil, err
+			}
+			defer root.Close()
+			return root.OpenRoot(filepath.Join(cameraName, "segments"))
+		})
 		// The row above is written as soon as the file is created, so the
 		// consumer has to be able to retract it when it deletes that file again.
 		rc.SetSegmentRemovedHook(func(path string) {
@@ -443,21 +464,9 @@ func (sr *SegmentRecorder) FindSegments(cameraName string, from, to time.Time) [
 
 // RemoveSegment deletes a segment file and removes it from the database.
 func (sr *SegmentRecorder) RemoveSegment(cameraName string, segPath string) error {
-	if err := os.Remove(segPath); err != nil {
-		if !os.IsNotExist(err) {
-			return err
-		}
-		// A missing file is an orphan only on the original recording
-		// volume. An unmount can leave an empty directory at the same path.
-		current, statErr := os.Stat(sr.baseDir)
-		if statErr != nil {
-			return fmt.Errorf("check recording root: %w", statErr)
-		}
-		if sr.baseInfo == nil || !os.SameFile(sr.baseInfo, current) {
-			return fmt.Errorf("cannot verify original recording root %q: %w", sr.baseDir, err)
-		}
+	if err := sr.removeSegmentFile(segPath); err != nil {
+		return err
 	}
-
 	if err := sr.db.DeleteSegment(segPath); err != nil {
 		return fmt.Errorf("delete segment from database: %w", err)
 	}
@@ -488,29 +497,38 @@ func (sr *SegmentRecorder) AllSegments(cameraName string) []Segment {
 func (sr *SegmentRecorder) ScanExistingSegments(cameraName, segDir string) {
 	slog.Info("scanning existing segments", "camera", cameraName, "dir", segDir)
 
-	// Clean up stale temp files
-	tempEntries, _ := os.ReadDir(segDir)
-	for _, entry := range tempEntries {
-		name := entry.Name()
-		if strings.HasSuffix(name, ".remux.mp4") || strings.HasSuffix(name, ".mp4.tmp") {
-			tmpPath := filepath.Join(segDir, name)
-			slog.Warn("removing stale temp file", "path", tmpPath)
-			_ = os.Remove(tmpPath)
-		}
+	root, err := sr.openVolume()
+	if err != nil {
+		slog.Warn("skipping segment scan", "camera", cameraName, "error", err)
+		return
 	}
-
-	// Build set of files on disk
-	diskFiles := make(map[string]os.FileInfo)
-	entries, err := os.ReadDir(segDir)
+	defer root.Close()
+	rel, err := filepath.Rel(sr.baseDir, segDir)
+	if err != nil {
+		slog.Error("invalid segment directory", "dir", segDir, "error", err)
+		return
+	}
+	dir, err := root.Open(rel)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			slog.Error("failed to read segment directory", "dir", segDir, "error", err)
+			slog.Error("failed to open segment directory", "dir", segDir, "error", err)
 		}
 		return
 	}
-
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		slog.Error("failed to read segment directory", "dir", segDir, "error", err)
+		return
+	}
+	diskFiles := make(map[string]os.FileInfo)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".mp4") {
+		name := entry.Name()
+		if strings.HasSuffix(name, ".remux.mp4") || strings.HasSuffix(name, ".mp4.tmp") {
+			_ = root.Remove(filepath.Join(rel, name))
+			continue
+		}
+		if entry.IsDir() || !strings.HasSuffix(name, ".mp4") {
 			continue
 		}
 		fullPath := filepath.Join(segDir, entry.Name())
@@ -531,11 +549,23 @@ func (sr *SegmentRecorder) ScanExistingSegments(cameraName, segDir string) {
 	dbPaths := make(map[string]bool, len(dbRecords))
 	for _, rec := range dbRecords {
 		dbPaths[rec.Path] = true
-		if _, exists := diskFiles[rec.Path]; !exists {
-			slog.Warn("removing orphaned segment record", "camera", cameraName, "path", rec.Path)
-			if err := sr.db.DeleteSegment(rec.Path); err != nil {
-				slog.Error("failed to delete orphaned segment", "path", rec.Path, "error", err)
+		if _, exists := diskFiles[rec.Path]; exists {
+			continue
+		}
+		// Moving a marked directory preserves the camera layout. Reuse
+		// the original row so cap enforcement counts the file only once.
+		if filepath.Dir(rec.Path) != segDir {
+			moved := filepath.Join(segDir, filepath.Base(rec.Path))
+			if info, ok := diskFiles[moved]; ok && info.Size() == rec.SizeBytes {
+				dbPaths[moved] = true
+				if err := sr.db.RelocateSegment(rec.ID, moved); err != nil {
+					slog.Error("failed to relocate segment", "path", moved, "error", err)
+				}
 			}
+			continue
+		}
+		if _, err := sr.reconcileSegment(root, rec); err != nil {
+			slog.Error("failed to verify segment", "path", rec.Path, "error", err)
 		}
 	}
 
@@ -545,7 +575,7 @@ func (sr *SegmentRecorder) ScanExistingSegments(cameraName, segDir string) {
 			continue
 		}
 
-		duration, err := probeDuration(path)
+		duration, err := probeSegment(root, filepath.Join(rel, info.Name()))
 		if err != nil {
 			// A duration that cannot be read is not a duration of zero.
 			// Importing it as zero writes StartTime == EndTime, which is
@@ -580,14 +610,6 @@ func (sr *SegmentRecorder) ScanExistingSegments(cameraName, segDir string) {
 			slog.Error("failed to import segment", "path", path, "error", err)
 		}
 	}
-}
-
-// probeDuration uses pure Go MP4 parsing to determine the duration of a video
-// file. The error is returned rather than folded into a zero duration: the
-// caller has to be able to tell "this file is unreadable" from "this file holds
-// no video".
-func probeDuration(path string) (time.Duration, error) {
-	return media.ProbeDuration(path)
 }
 
 // AudioErrors reports current codec failures without waiting on recording I/O.

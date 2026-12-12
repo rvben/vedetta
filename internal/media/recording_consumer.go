@@ -119,10 +119,11 @@ type RecordingConsumer struct {
 	done    chan struct{}
 	closed  atomic.Bool
 
-	// newWriter creates the segment writer; indirected so a stalled-volume
-	// hang in file creation can be bounded and tested. Defaults to
-	// NewSegmentWriter.
-	newWriter func(path string, video, audio *rtsp.TrackInfo) (*SegmentWriter, error)
+	// The directory stays open until finalization so a changed mount
+	// cannot redirect the writer's stat or removal to an unrelated file.
+	openDir   func() (*os.Root, error)
+	writerDir *os.Root
+	newWriter func(*os.Root, string, *rtsp.TrackInfo, *rtsp.TrackInfo) (*SegmentWriter, error)
 	// keyframeGrace is how long past its length a segment waits for a
 	// keyframe to end on.
 	keyframeGrace time.Duration
@@ -174,18 +175,25 @@ func NewRecordingConsumer(segDir, camera string, segLen time.Duration, source *r
 	}
 
 	rc := &RecordingConsumer{
-		camera:        camera,
-		segLen:        segLen,
-		source:        source,
-		hasVideo:      source.VideoTrack() != nil,
-		onSegment:     onSegment,
-		segDir:        segDir,
-		disk:          disk,
-		pktCh:         make(chan rtpMsg, recordingQueueDepth),
-		wake:          make(chan struct{}, 1),
-		stop:          make(chan struct{}),
-		done:          make(chan struct{}),
-		newWriter:     NewSegmentWriter,
+		camera:    camera,
+		segLen:    segLen,
+		source:    source,
+		hasVideo:  source.VideoTrack() != nil,
+		onSegment: onSegment,
+		segDir:    segDir,
+		disk:      disk,
+		pktCh:     make(chan rtpMsg, recordingQueueDepth),
+		wake:      make(chan struct{}, 1),
+		stop:      make(chan struct{}),
+		done:      make(chan struct{}),
+		openDir:   func() (*os.Root, error) { return os.OpenRoot(segDir) },
+		newWriter: func(dir *os.Root, path string, video, audio *rtsp.TrackInfo) (*SegmentWriter, error) {
+			f, err := dir.Create(filepath.Base(path))
+			if err != nil {
+				return nil, err
+			}
+			return newSegmentWriter(f, path, video, audio)
+		},
 		keyframeGrace: rotationKeyframeGrace,
 
 		createTimeout: segmentWriterCreateTimeout,
@@ -200,6 +208,15 @@ func NewRecordingConsumer(segDir, camera string, segLen time.Duration, source *r
 // Uses an atomic load to avoid blocking on the processing mutex.
 func (rc *RecordingConsumer) Paused() bool {
 	return rc.pausedAtomic.Load()
+}
+
+// SetSegmentDirectory supplies the verified directory for each new file.
+// Set it before attaching the consumer to its source. Opening the directory
+// shares the writer's timeout and limit of one outstanding create.
+func (rc *RecordingConsumer) SetSegmentDirectory(open func() (*os.Root, error)) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	rc.openDir = open
 }
 
 // SetSegmentRemovedHook registers a callback invoked with the path of a segment
@@ -450,6 +467,7 @@ func (rc *RecordingConsumer) discardWriterAfterPanic() {
 	if rc.writer == nil {
 		return
 	}
+	defer rc.writerDir.Close()
 	_, _ = rc.writer.Close()
 	rc.removeSegment()
 	rc.writer = nil
@@ -466,9 +484,10 @@ func (rc *RecordingConsumer) removeSegment() {
 	if rc.segPath == "" {
 		return
 	}
-	if err := os.Remove(rc.segPath); err != nil && !os.IsNotExist(err) {
+	if err := rc.writerDir.Remove(filepath.Base(rc.segPath)); err != nil && !os.IsNotExist(err) {
 		slog.Warn("failed to remove segment file",
 			"camera", rc.camera, "path", rc.segPath, "error", err)
+		return
 	}
 	if rc.onSegmentRemoved != nil {
 		rc.onSegmentRemoved(rc.segPath)
@@ -716,6 +735,7 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 	rc.segPath = filepath.Join(rc.segDir, base+".mp4")
 
 	type writerResult struct {
+		dir *os.Root
 		w   *SegmentWriter
 		err error
 	}
@@ -725,9 +745,23 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 	// A writer can open long after attachment, across a reconnect or a
 	// timestamp gap. Include parameters learned since the previous file.
 	video, audio := rc.source.Tracks()
+	openDir := rc.openDir
 	go func() {
-		w, err := rc.newWriter(path, video, audio)
-		resultCh <- writerResult{w, err}
+		dir, err := openDir()
+		if err != nil {
+			resultCh <- writerResult{err: err}
+			return
+		}
+		w, err := rc.newWriter(dir, path, video, audio)
+		if err != nil || w == nil {
+			dir.Close()
+			if err == nil {
+				err = errors.New("no segment writer")
+			}
+			resultCh <- writerResult{err: err}
+			return
+		}
+		resultCh <- writerResult{dir: dir, w: w}
 	}()
 
 	select {
@@ -736,6 +770,7 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 		if res.err != nil {
 			return fmt.Errorf("create segment writer: %w", res.err)
 		}
+		rc.writerDir = res.dir
 		rc.writer = res.w
 		rc.updateAudioError()
 	case <-time.After(rc.createTimeout):
@@ -751,7 +786,8 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 			rc.createPending.Store(false)
 			if res.err == nil && res.w != nil {
 				_, _ = res.w.Close()
-				_ = os.Remove(path)
+				_ = res.dir.Remove(filepath.Base(path))
+				res.dir.Close()
 			}
 		}()
 		return fmt.Errorf("segment writer creation timed out after %s (stalled volume)", rc.createTimeout)
@@ -814,6 +850,7 @@ func (rc *RecordingConsumer) closeCurrentSegment() (wroteMedia bool) {
 		return false
 	}
 
+	defer rc.writerDir.Close()
 	duration, closeErr := rc.writer.Close()
 	rc.updateAudioError()
 	// Honest times: the writer's first sample (the keyframe that opened the
@@ -835,8 +872,10 @@ func (rc *RecordingConsumer) closeCurrentSegment() (wroteMedia bool) {
 		duration = durable
 	}
 
-	info, statErr := os.Stat(rc.segPath)
+	info, statErr := rc.writerDir.Stat(filepath.Base(rc.segPath))
 	switch {
+	case statErr != nil && !errors.Is(statErr, os.ErrNotExist):
+		slog.Warn("cannot verify closed segment", "camera", rc.camera, "path", rc.segPath, "error", statErr)
 	case statErr != nil || info.Size() == 0:
 		rc.removeSegment()
 	case closeErr != nil && duration == 0:

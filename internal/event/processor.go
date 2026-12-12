@@ -37,9 +37,10 @@ const (
 	maxSettledEvents = 1024
 )
 
-// Inputs contains the event streams consumed by a Processor. EventEnds is
-// bidirectional because the processor also schedules synthetic ends for
-// point-in-time doorbell events.
+// Inputs contains the event streams consumed by a Processor. Each camera
+// queues an event before sending its face results. The processor is the
+// only reader of Events. EventEnds is bidirectional because the processor
+// also schedules synthetic ends for point-in-time doorbell events.
 type Inputs struct {
 	Events         <-chan camera.Event
 	EventEnds      chan camera.EventEnd
@@ -82,6 +83,10 @@ type Processor struct {
 	// load the end can be serviced first.
 	pendingEnds map[string]pendingEnd
 
+	// A face batch can win the select before its parent event. Leave later
+	// batches in the bounded input channel until this one is resolved.
+	pendingFaces *pendingFaces
+
 	// settled holds events the processor closed or declined itself: ended at
 	// MaxEventDuration, suppressed by the cooldown, or not persisted. The
 	// camera still reports the end of the track behind each one, possibly much
@@ -100,6 +105,11 @@ type Processor struct {
 type pendingEnd struct {
 	endTime  time.Time
 	parkedAt time.Time
+}
+
+type pendingFaces struct {
+	batch     camera.FaceEvent
+	remaining int
 }
 
 type activeEvent struct {
@@ -148,6 +158,8 @@ func NewProcessor(options Options) (*Processor, error) {
 // can wait for it before closing the subsystems those goroutines use.
 func (p *Processor) Run(ctx context.Context) {
 	defer p.background.Wait()
+	defer p.stopActiveTimers()
+	defer func() { p.pendingFaces = nil }()
 	if p.mqttDispatcher != nil {
 		p.goBackground(func() { p.mqttDispatcher.run(ctx) })
 	}
@@ -155,22 +167,23 @@ func (p *Processor) Run(ctx context.Context) {
 	defer activityTicker.Stop()
 	p.finalizeActivities(time.Now())
 	for {
+		faces := p.options.Inputs.FaceEvents
+		if p.pendingFaces != nil {
+			faces = nil
+		}
 		select {
 		case <-ctx.Done():
-			p.stopActiveTimers()
 			return
 		case now := <-activityTicker.C:
 			p.finalizeActivities(now)
 			p.expirePendingEnds(now)
 		case submitted, ok := <-p.options.Inputs.Events:
 			if !ok {
-				p.stopActiveTimers()
 				return
 			}
 			p.acceptEvent(ctx, submitted)
 		case end, ok := <-p.options.Inputs.EventEnds:
 			if !ok {
-				p.stopActiveTimers()
 				return
 			}
 			p.handleEnd(ctx, end)
@@ -178,19 +191,16 @@ func (p *Processor) Run(ctx context.Context) {
 			p.handleTimeout(ctx, eventID)
 		case presence, ok := <-p.options.Inputs.PresenceEvents:
 			if !ok {
-				p.stopActiveTimers()
 				return
 			}
 			p.handlePresence(ctx, presence)
-		case face, ok := <-p.options.Inputs.FaceEvents:
+		case face, ok := <-faces:
 			if !ok {
-				p.stopActiveTimers()
 				return
 			}
 			p.handleFaces(face)
 		case activity, ok := <-p.options.Inputs.MotionActivity:
 			if !ok {
-				p.stopActiveTimers()
 				return
 			}
 			if err := p.options.DB.SaveMotionActivity(activity.CameraName, activity.Bucket, activity.Score); err != nil {
@@ -198,7 +208,6 @@ func (p *Processor) Run(ctx context.Context) {
 			}
 		case detection, ok := <-p.options.Inputs.Detections:
 			if !ok {
-				p.stopActiveTimers()
 				return
 			}
 			if p.options.Server != nil {
@@ -265,6 +274,8 @@ func (p *Processor) settle(eventID string) {
 }
 
 func (p *Processor) acceptEvent(ctx context.Context, submitted camera.Event) {
+	// Count every dequeued event, including suppressed and failed inserts.
+	faces := p.takePendingFaces(submitted.ID)
 	if submitted.Kind != camera.EventKindDoorbell && submitted.Kind != camera.EventKindCry {
 		if until, exists := p.cooldowns[cooldownKey(submitted)]; exists &&
 			time.Since(until) < time.Duration(p.options.Config.Events.CooldownSeconds)*time.Second {
@@ -351,6 +362,9 @@ func (p *Processor) acceptEvent(ctx context.Context, submitted camera.Event) {
 		rootSpanCtx: rootSpanCtx, emitDone: emitDone,
 	}
 	p.active[eventID] = active
+	if faces != nil {
+		p.saveFaces(*faces)
+	}
 
 	// The end may already have been serviced ahead of this begin. Adopting it
 	// here is what keeps the stored end time, the MQTT end publish and the clip
@@ -699,6 +713,44 @@ func (p *Processor) handlePresence(ctx context.Context, presence camera.Presence
 }
 
 func (p *Processor) handleFaces(faceEvent camera.FaceEvent) {
+	if faceEvent.EventID != "" && p.active[faceEvent.EventID] == nil {
+		// Recognition can finish after the event has closed. A stored parent
+		// is enough even when it no longer has a live timer.
+		parent, err := p.options.DB.GetEventByID(faceEvent.EventID)
+		if err != nil {
+			slog.Error("failed to look up event for faces", "event", faceEvent.EventID, "error", err)
+			return
+		}
+		if parent == nil {
+			// The camera has already sent the parent. Since Run is the only
+			// reader, it must be in this queue prefix or was declined. New
+			// arrivals cannot extend the wait.
+			if n := len(p.options.Inputs.Events); n > 0 {
+				p.pendingFaces = &pendingFaces{batch: faceEvent, remaining: n}
+			}
+			return
+		}
+	}
+	p.saveFaces(faceEvent)
+}
+
+func (p *Processor) takePendingFaces(eventID string) *camera.FaceEvent {
+	pending := p.pendingFaces
+	if pending == nil {
+		return nil
+	}
+	if pending.batch.EventID == eventID {
+		p.pendingFaces = nil
+		return &pending.batch
+	}
+	pending.remaining--
+	if pending.remaining == 0 {
+		p.pendingFaces = nil
+	}
+	return nil
+}
+
+func (p *Processor) saveFaces(faceEvent camera.FaceEvent) {
 	for _, result := range faceEvent.Results {
 		personID, similarity := matchFaceToPerson(p.options.DB, result.Embedding, p.options.FaceRecognizer)
 		face := storage.Face{

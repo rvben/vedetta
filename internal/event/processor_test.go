@@ -2,6 +2,7 @@ package event_test
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"path/filepath"
 	"sync"
@@ -552,6 +553,61 @@ func TestProcessorEnrichesEventWhenFaceMatchesKnownPerson(t *testing.T) {
 	waitForStoredEvent(t, fixture.db, "face-event", func(got *camera.Event) bool {
 		return got.SubLabel == "Alice"
 	})
+}
+
+func TestProcessorKeepsFaceMatchesAcrossBackloggedChannels(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Recording.MaxEventDuration = time.Minute
+	events := make(chan camera.Event, 100)
+	faces := make(chan camera.FaceEvent, 100)
+	ring := func(id string) {
+		events <- camera.Event{ID: id, CameraName: "entry", Kind: camera.EventKindDoorbell,
+			Label: "doorbell", Timestamp: time.Now(), Category: camera.CategoryAlert}
+	}
+	match := func(id string) {
+		faces <- camera.FaceEvent{EventID: id, Camera: "entry", Kind: camera.EventKindDoorbell,
+			Results: []detect.FaceResult{{Embedding: []float32{1, 0}, Confidence: 0.98}}}
+	}
+
+	// Each producer queues the ring before the result, but both channels
+	// are ready when the processor starts serving this backlog.
+	want := make(map[string]bool)
+	for i := range 20 {
+		id := fmt.Sprintf("ring-%02d", i)
+		want[id] = true
+		ring(id)
+		match(id)
+	}
+	ring("last")
+	var personID int64
+	fixture := newRunningProcessor(t, cfg, func(o *eventprocessor.Options) {
+		o.Inputs.Events, o.Inputs.FaceEvents = events, faces
+		o.FaceRecognizer = thresholdRecognizer(0.5)
+		id, err := o.DB.SavePerson("visitor", false, detect.Float32ToBytes([]float32{1, 0}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		personID = id
+	})
+	// This match is sent after the last ring is stored. Its label confirms
+	// the processor has serviced both queues through the end of the backlog.
+	waitForStoredEvent(t, fixture.db, "last", func(*camera.Event) bool { return true })
+	want["last"] = true
+	match("last")
+	waitForStoredEvent(t, fixture.db, "last", func(ev *camera.Event) bool { return ev.SubLabel == "visitor" })
+	rows, err := fixture.db.ListFacesByPerson(personID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if !want[row.EventID] {
+			t.Errorf("duplicate or unexpected face for %q", row.EventID)
+		}
+		delete(want, row.EventID)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing face matches for %v", want)
+	}
 }
 
 func TestProcessorEnrichesEventWhenObjectMatchesKnownObject(t *testing.T) {

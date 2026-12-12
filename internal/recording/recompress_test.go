@@ -465,7 +465,7 @@ func seedClip(t *testing.T, db *storage.DB, dir, id, cam string, age time.Durati
 	if err := db.SaveEvent(ev); err != nil {
 		t.Fatalf("SaveEvent: %v", err)
 	}
-	if err := db.SetEventClip(id, path, int64(size)); err != nil {
+	if _, err := db.SetEventClip(id, path, int64(size)); err != nil {
 		t.Fatalf("SetEventClip: %v", err)
 	}
 	return path

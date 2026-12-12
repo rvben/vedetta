@@ -102,7 +102,7 @@ func firstFragmentIsSync(t *testing.T, path string) bool {
 // that starts inside a GOP produces a clip whose first frames reference a
 // keyframe that is not in the file: the event thumbnail and the opening second,
 // the part of the clip anyone actually looks at, are unrenderable.
-func TestTrimMP4_StartsOnAKeyframe(t *testing.T) {
+func TestWriteClip_Trim_StartsOnAKeyframe(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.mp4")
 	out := filepath.Join(dir, "out.mp4")
@@ -115,8 +115,8 @@ func TestTrimMP4_StartsOnAKeyframe(t *testing.T) {
 	}
 
 	// The window opens two seconds in, inside the first GOP.
-	if err := TrimMP4(in, out, 2*time.Second, 2*time.Second); err != nil {
-		t.Fatalf("TrimMP4: %v", err)
+	if err := writeTestClip(t, out, ClipInput{Path: in, Start: 2 * time.Second, End: 4 * time.Second}); err != nil {
+		t.Fatalf("WriteClip: %v", err)
 	}
 	if !firstFragmentIsSync(t, out) {
 		t.Error("the trimmed clip opens on a non-sync sample, so its first frames cannot be decoded")
@@ -150,7 +150,7 @@ func TestTrimMP4ToWriter_StartsOnAKeyframe(t *testing.T) {
 
 // Backing up to a keyframe must not throw away a clip that already starts on
 // one: an aligned request has to copy exactly the fragments it asked for.
-func TestTrimMP4_AlignedStartKeepsTheRequestedWindow(t *testing.T) {
+func TestWriteClip_Trim_AlignedStartKeepsTheRequestedWindow(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.mp4")
 	out := filepath.Join(dir, "out.mp4")
@@ -158,8 +158,8 @@ func TestTrimMP4_AlignedStartKeepsTheRequestedWindow(t *testing.T) {
 	const frameDuration = 90000
 	writeGOPFMP4(t, in, 8, frameDuration, map[int]bool{0: true, 4: true})
 
-	if err := TrimMP4(in, out, 4*time.Second, 2*time.Second); err != nil {
-		t.Fatalf("TrimMP4: %v", err)
+	if err := writeTestClip(t, out, ClipInput{Path: in, Start: 4 * time.Second, End: 6 * time.Second}); err != nil {
+		t.Fatalf("WriteClip: %v", err)
 	}
 
 	f, err := os.Open(out)
@@ -185,7 +185,7 @@ func TestTrimMP4_AlignedStartKeepsTheRequestedWindow(t *testing.T) {
 // force-flushed partial GOPs for the whole segment. SegmentWriter will not open
 // a file on a non-keyframe, so a fragment 0 that is not a sync sample means the
 // file was written by something else or was truncated ahead of its first GOP.
-func TestTrimMP4_NoKeyframeAnywhereKeepsTheRequestedWindow(t *testing.T) {
+func TestWriteClip_Trim_NoKeyframeAnywhereKeepsTheRequestedWindow(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.mp4")
 	out := filepath.Join(dir, "out.mp4")
@@ -197,8 +197,8 @@ func TestTrimMP4_NoKeyframeAnywhereKeepsTheRequestedWindow(t *testing.T) {
 		t.Fatal("fixture is wrong: this test needs a source with no keyframe at all")
 	}
 
-	if err := TrimMP4(in, out, 6*time.Second, 2*time.Second); err != nil {
-		t.Fatalf("TrimMP4: %v", err)
+	if err := writeTestClip(t, out, ClipInput{Path: in, Start: 6 * time.Second, End: 8 * time.Second}); err != nil {
+		t.Fatalf("WriteClip: %v", err)
 	}
 
 	f, err := os.Open(out)

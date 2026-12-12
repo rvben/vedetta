@@ -451,7 +451,7 @@ func (s *Server) ExportRecording(w http.ResponseWriter, r *http.Request, camera 
 				"end", end.Format(time.RFC3339),
 				"error", err,
 			)
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no export available for the requested interval"})
 		}
 		return
 	}

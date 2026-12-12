@@ -253,10 +253,11 @@ func probeFMP4Duration(r io.ReadSeeker) (time.Duration, error) {
 
 // trafEntry is the per-track timing inside a moof.
 type trafEntry struct {
-	trackID    uint32
-	decodeTime uint64
-	duration   uint32
-	isSync     bool // true if the first sample in this traf is a sync sample (keyframe)
+	trackID      uint32
+	decodeTime   uint64
+	duration     uint32
+	payloadBytes uint64
+	isSync       bool // true if the first sample in this traf is a sync sample (keyframe)
 }
 
 // fragment represents a single moof+mdat pair on disk. A moof contains one or
@@ -267,6 +268,7 @@ type fragment struct {
 	moofSize   int64
 	mdatOffset int64
 	mdatSize   int64
+	mdatHeader int64
 	trafs      []trafEntry
 }
 
@@ -284,77 +286,6 @@ func (f *fragment) traf(trackID uint32) *trafEntry {
 type boxLoc struct {
 	offset int64
 	size   int64
-}
-
-// TrimMP4 copies fragments from an fMP4 file that fall within [start, start+duration].
-func TrimMP4(inputPath, outputPath string, start, duration time.Duration) error {
-	in, err := os.Open(inputPath)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	out, err := os.Create(outputPath)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	if _, err := in.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-
-	// Index all box locations (includes per-track timescales)
-	initBoxes, fragments, trackTimeScales, err := indexFile(in)
-	if err != nil {
-		return fmt.Errorf("index file: %w", err)
-	}
-
-	// Copy init segment boxes
-	for _, loc := range initBoxes {
-		if _, err := in.Seek(loc.offset, io.SeekStart); err != nil {
-			return err
-		}
-		if _, err := io.CopyN(out, in, loc.size); err != nil {
-			return err
-		}
-	}
-
-	videoTrackID := findVideoTrack(fragments, trackTimeScales)
-
-	// Copy matching fragments, adjusting timestamps. Window matching uses the
-	// video traf since the requested [start, start+duration) is in wall time
-	// and the video timeline is the canonical clock.
-	var newSeqNum uint32 = 1
-	firstIdx := firstFragmentForStart(fragments, videoTrackID, trackTimeScales, start)
-	origin, originTS := trimTimelineOrigin(fragments, firstIdx, videoTrackID, trackTimeScales)
-	for i, frag := range fragments {
-		// The lower bound is an index, not a timestamp: it is the overlapping
-		// fragment backed up to the last one that opens on a keyframe.
-		if i < firstIdx {
-			continue
-		}
-		refTraf := refTrafForWindow(&frag, videoTrackID)
-		if refTraf == nil {
-			continue
-		}
-		ts := trackTimeScales[refTraf.trackID]
-		if ts == 0 {
-			ts = 90000
-		}
-		endTick := uint64(start.Seconds()*float64(ts)) + uint64(duration.Seconds()*float64(ts))
-
-		if refTraf.decodeTime >= endTick {
-			continue
-		}
-
-		if err := copyFragmentAdjusted(in, out, frag, newSeqNum, adjustedFragmentTimes(frag, trackTimeScales, origin, originTS, 0)); err != nil {
-			return fmt.Errorf("copy fragment: %w", err)
-		}
-		newSeqNum++
-	}
-
-	return nil
 }
 
 // refTrafForWindow picks the traf a fragment's position on the timeline is read
@@ -465,100 +396,6 @@ func TrimMP4ToWriter(inputPath string, w io.Writer, start time.Duration) error {
 			return fmt.Errorf("copy fragment: %w", err)
 		}
 		newSeqNum++
-	}
-
-	return nil
-}
-
-// ConcatMP4 concatenates multiple fMP4 files with continuous timing.
-func ConcatMP4(inputs []string, outputPath string, start, duration time.Duration) error {
-	if len(inputs) == 0 {
-		return fmt.Errorf("no inputs")
-	}
-
-	out, err := os.Create(outputPath)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	var globalSeqNum uint32 = 1
-	globalBaseTimes := make(map[uint32]uint64)
-	var videoTimeScale uint32
-	var videoTrackID uint32
-	initWritten := false
-
-	for _, path := range inputs {
-		in, err := os.Open(path)
-		if err != nil {
-			return fmt.Errorf("open %s: %w", path, err)
-		}
-
-		initBoxes, fragments, trackTimeScales, err := indexFile(in)
-		if err != nil {
-			in.Close()
-			return fmt.Errorf("index %s: %w", path, err)
-		}
-
-		if videoTrackID == 0 {
-			videoTrackID = findVideoTrack(fragments, trackTimeScales)
-			videoTimeScale = trackTimeScales[videoTrackID]
-			for trackID := range trackTimeScales {
-				if _, ok := globalBaseTimes[trackID]; !ok {
-					globalBaseTimes[trackID] = 0
-				}
-			}
-		}
-
-		if !initWritten {
-			for _, loc := range initBoxes {
-				if _, err := in.Seek(loc.offset, io.SeekStart); err != nil {
-					in.Close()
-					return err
-				}
-				if _, err := io.CopyN(out, in, loc.size); err != nil {
-					in.Close()
-					return err
-				}
-			}
-			initWritten = true
-		}
-
-		fileStart := globalBaseTimes[videoTrackID]
-		origin, originTS := trimTimelineOrigin(fragments, 0, videoTrackID, trackTimeScales)
-		for _, frag := range fragments {
-			bases := adjustedFragmentTimes(frag, trackTimeScales, origin, originTS, fileStart)
-			if err := copyFragmentAdjusted(in, out, frag, globalSeqNum, bases); err != nil {
-				in.Close()
-				return fmt.Errorf("copy fragment from %s: %w", path, err)
-			}
-			globalSeqNum++
-			for _, tr := range frag.trafs {
-				if end := bases[tr.trackID] + uint64(tr.duration); end > globalBaseTimes[tr.trackID] {
-					globalBaseTimes[tr.trackID] = end
-				}
-			}
-		}
-
-		in.Close()
-	}
-
-	// Apply start/duration trimming if requested
-	if start > 0 || duration > 0 {
-		if videoTimeScale == 0 {
-			videoTimeScale = 90000
-		}
-		totalDur := time.Duration(float64(globalBaseTimes[videoTrackID]) / float64(videoTimeScale) * float64(time.Second))
-		if start > 0 || (duration > 0 && duration < totalDur) {
-			// Close output before rename so TrimMP4 can rewrite it
-			out.Close()
-			tmpPath := outputPath + ".tmp"
-			if err := os.Rename(outputPath, tmpPath); err != nil {
-				return err
-			}
-			defer os.Remove(tmpPath)
-			return TrimMP4(tmpPath, outputPath, start, duration)
-		}
 	}
 
 	return nil
@@ -683,6 +520,7 @@ func (ix *fmp4Index) noteTrun(h *gomp4.ReadHandle) error {
 	var totalDur uint32
 	for _, e := range trun.Entries {
 		totalDur += e.SampleDuration
+		ix.currentTraf.payloadBytes += uint64(e.SampleSize)
 	}
 	ix.currentTraf.duration += totalDur
 
@@ -703,6 +541,7 @@ func (ix *fmp4Index) endFragment(h *gomp4.ReadHandle) {
 	}
 	ix.currentFrag.mdatOffset = int64(h.BoxInfo.Offset)
 	ix.currentFrag.mdatSize = int64(h.BoxInfo.Size)
+	ix.currentFrag.mdatHeader = int64(h.BoxInfo.HeaderSize)
 	ix.fragments = append(ix.fragments, *ix.currentFrag)
 	ix.currentFrag = nil
 	ix.currentTraf = nil
@@ -875,9 +714,8 @@ type hlsPlaylistSegment struct {
 	ref       HLSSegmentRef
 }
 
-// errNoUsableFragments reports that a file contributes nothing to the playlist
-// and is passed over. It is distinct from a read failure, which stops playlist
-// generation instead of skipping one file.
+// A growing file may have no complete fragments yet. Skip it when other
+// inputs contribute video, and let the event processor retry an empty clip.
 var errNoUsableFragments = errors.New("no usable fragments")
 
 // validateHLSInputs rejects argument lists the playlist cannot be built from,

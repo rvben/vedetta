@@ -12,7 +12,7 @@ import (
 // satisfies it in production.
 type eventMediaStore interface {
 	EventMediaRefs() ([]storage.EventMediaRef, error)
-	UpdateEventMediaAvailability(id string, snapshotAvailable, clipAvailable bool) error
+	UpdateEventMediaAvailability(ref storage.EventMediaRef, snapshotAvailable, clipAvailable bool) error
 }
 
 // ReconcileEventMediaAvailability brings each event's snapshot/clip availability
@@ -28,20 +28,20 @@ func ReconcileEventMediaAvailability(store eventMediaStore) {
 	}
 
 	for _, ref := range refs {
-		snapshotAvailable := ref.SnapshotPath != "" && fileExists(ref.SnapshotPath)
-		clipAvailable := ref.ClipPath != "" && fileExists(ref.ClipPath)
+		snapshotAvailable := ref.SnapshotPath != "" && nonemptyMediaFile(ref.SnapshotPath)
+		clipAvailable := ref.ClipPath != "" && nonemptyMediaFile(ref.ClipPath)
 
 		if snapshotAvailable == ref.SnapshotAvailable && clipAvailable == ref.ClipAvailable {
 			continue // nothing changed; avoid a needless row write
 		}
 
-		if err := store.UpdateEventMediaAvailability(ref.ID, snapshotAvailable, clipAvailable); err != nil {
+		if err := store.UpdateEventMediaAvailability(ref, snapshotAvailable, clipAvailable); err != nil {
 			slog.Error("failed to update media availability", "id", ref.ID, "error", err)
 		}
 	}
 }
 
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
+func nonemptyMediaFile(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular() && fi.Size() > 0
 }

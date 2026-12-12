@@ -2,9 +2,10 @@ package recording
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/rvben/vedetta/internal/camera"
@@ -17,7 +18,7 @@ import (
 // the clip.extract span can explain its latency: a many-segment concat or a
 // long window costs more than a single short trim.
 type ClipStats struct {
-	SegmentCount int           // segments stitched into the clip
+	SegmentCount int           // candidate segments examined for the clip
 	ClipDuration time.Duration // pre+event+post window length
 	OutputBytes  int64         // size of the written clip; 0 unless extraction succeeded
 }
@@ -38,13 +39,6 @@ func (r *Recorder) ExtractClip(ctx context.Context, event camera.Event) (string,
 	if err := os.MkdirAll(clipDir, 0o755); err != nil {
 		return "", stats, fmt.Errorf("create clip dir: %w", err)
 	}
-
-	filename := fmt.Sprintf("%s_%s_%s.mp4",
-		event.Timestamp.Format("15-04-05"),
-		safepath.FileComponent(event.Label),
-		safepath.FileComponent(event.ID),
-	)
-	clipPath := filepath.Join(clipDir, filename)
 
 	from := event.Timestamp.Add(-r.config.PreCapture)
 	endTime := event.EndTime
@@ -74,37 +68,54 @@ func (r *Recorder) ExtractClip(ctx context.Context, event camera.Event) (string,
 	}
 	stats.SegmentCount = len(segments)
 
-	startOffset := from.Sub(segments[0].StartTime)
-	if startOffset < 0 {
-		startOffset = 0
-	}
-	duration := stats.ClipDuration
-
 	// Abort before the expensive trim/concat if shutdown began while we were
 	// resolving segments.
 	if err := ctx.Err(); err != nil {
 		return "", stats, err
 	}
 
-	if len(segments) == 1 {
-		if err := media.TrimMP4(segments[0].Path, clipPath, startOffset, duration); err != nil {
-			return "", stats, fmt.Errorf("trim segment: %w", err)
-		}
-	} else {
-		// Multiple segments — concat then trim
-		inputs := make([]string, len(segments))
-		for i, seg := range segments {
-			inputs[i] = seg.Path
-		}
-		if err := media.ConcatMP4(inputs, clipPath, startOffset, duration); err != nil {
-			return "", stats, fmt.Errorf("concat and trim: %w", err)
-		}
+	// The event row is the publication point. A separate path keeps the
+	// previous download intact until both writing and publication succeed.
+	pattern := fmt.Sprintf("%s_%s_%s_*.mp4", event.Timestamp.Format("15-04-05"),
+		safepath.FileComponent(event.Label), safepath.FileComponent(event.ID))
+	file, err := os.CreateTemp(clipDir, pattern)
+	if err != nil {
+		return "", stats, fmt.Errorf("create clip: %w", err)
 	}
-
-	if fi, err := os.Stat(clipPath); err == nil {
-		stats.OutputBytes = fi.Size()
+	clipPath := file.Name()
+	err = media.WriteClip(ctx, file, clipInputs(segments, from, to))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
+	if err != nil {
+		removeClipFile(clipPath)
+		return "", stats, fmt.Errorf("write clip: %w", err)
+	}
+	fi, err := os.Stat(clipPath)
+	if err != nil {
+		removeClipFile(clipPath)
+		return "", stats, fmt.Errorf("stat clip: %w", err)
+	}
+	stats.OutputBytes = fi.Size()
 	return clipPath, stats, nil
+}
+
+func clipInputs(segments []Segment, from, to time.Time) []media.ClipInput {
+	inputs := make([]media.ClipInput, 0, len(segments))
+	for _, seg := range segments {
+		start := max(0, from.Sub(seg.StartTime))
+		end := to.Sub(seg.StartTime)
+		if end > start {
+			inputs = append(inputs, media.ClipInput{Path: seg.Path, Start: start, End: end})
+		}
+	}
+	return inputs
+}
+
+func removeClipFile(path string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("remove clip", "path", path, "error", err)
+	}
 }
 
 func formatDuration(d time.Duration) string {

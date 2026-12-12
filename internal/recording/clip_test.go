@@ -1,208 +1,77 @@
 package recording
 
 import (
-	"context"
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/rvben/vedetta/internal/camera"
-	"github.com/rvben/vedetta/internal/config"
+	"github.com/rvben/vedetta/internal/media"
 	"github.com/rvben/vedetta/internal/storage"
 )
 
-func TestExtractClip_DynamicWindow_WithEndTime(t *testing.T) {
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.db")
-	db, err := storage.New(dbPath)
+func TestExtractClip_FailedTrimReportsWorkAndLeavesNoFile(t *testing.T) {
+	rec, db := newTestRecorder(t)
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	event := camera.Event{ID: "bad", CameraName: "front", Timestamp: start}
+	path := fragmentlessFixture(t)
+	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	cfg := config.RecordingConfig{
-		Path:        filepath.Join(tmpDir, "recordings"),
-		PreCapture:  5 * time.Second,
-		PostCapture: 10 * time.Second,
+	mustSaveSegmentRecord(t, db, event.CameraName, path, start, fi.Size())
+	out, stats, err := rec.ExtractClip(t.Context(), event)
+	if err == nil || out != "" || stats != (ClipStats{SegmentCount: 1, ClipDuration: 15 * time.Second}) {
+		t.Fatalf("invalid input: path %q, stats %+v, error %v", out, stats, err)
 	}
-	rec := New(cfg, config.EventConfig{RetainDays: 90}, nil, db, nil, "", "", nil)
-
-	segDir := filepath.Join(cfg.Path, "cam1", "segments")
-	if err := os.MkdirAll(segDir, 0o755); err != nil {
+	files, err := os.ReadDir(filepath.Join(rec.config.Path, "front", "clips", "2026-01-01"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-
-	now := time.Now()
-	segPath := filepath.Join(segDir, "seg.mp4")
-	if err := os.WriteFile(segPath, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	db.SaveSegment(storage.SegmentRecord{
-		Camera:    "cam1",
-		Path:      segPath,
-		StartTime: now.Add(-10 * time.Minute),
-		EndTime:   now.Add(5 * time.Minute),
-		SizeBytes: 4,
-	})
-
-	// Event with EndTime 90 seconds after start.
-	// Clip should span: (Timestamp - 5s) to (EndTime + 10s) = 105 second window.
-	event := camera.Event{
-		ID:         "clip-dyn",
-		CameraName: "cam1",
-		Label:      "person",
-		Timestamp:  now.Add(-2 * time.Minute),
-		EndTime:    now.Add(-2*time.Minute + 90*time.Second),
-	}
-
-	// ExtractClip will fail on trim (not valid MP4), but verify it finds segments
-	_, _, err = rec.ExtractClip(context.TODO(), event)
-	if err != nil && err.Error() == `no segments available for camera "cam1"` {
-		t.Error("dynamic window should find segments")
+	if len(files) != 0 {
+		t.Fatalf("leftover files %v", files)
 	}
 }
 
-func TestExtractClip_ZeroEndTime_UsesTimestampOnly(t *testing.T) {
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.db")
-	db, err := storage.New(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	cfg := config.RecordingConfig{
-		Path:        filepath.Join(tmpDir, "recordings"),
-		PreCapture:  5 * time.Second,
-		PostCapture: 10 * time.Second,
-	}
-	rec := New(cfg, config.EventConfig{RetainDays: 90}, nil, db, nil, "", "", nil)
-
-	segDir := filepath.Join(cfg.Path, "cam1", "segments")
-	if err := os.MkdirAll(segDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	now := time.Now()
-	segPath := filepath.Join(segDir, "seg.mp4")
-	if err := os.WriteFile(segPath, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	db.SaveSegment(storage.SegmentRecord{
-		Camera:    "cam1",
-		Path:      segPath,
-		StartTime: now.Add(-5 * time.Minute),
-		EndTime:   now,
-		SizeBytes: 4,
-	})
-
-	// Zero EndTime — should use Timestamp as EndTime fallback
-	event := camera.Event{
-		ID:         "clip-zero",
-		CameraName: "cam1",
-		Label:      "car",
-		Timestamp:  now.Add(-1 * time.Minute),
-	}
-
-	_, _, err = rec.ExtractClip(context.TODO(), event)
-	if err != nil && err.Error() == `no segments available for camera "cam1"` {
-		t.Error("zero EndTime fallback should still find segments")
-	}
-}
-
-// ExtractClip reports how much work the extraction represented (segment count
-// and clip window) so the clip.extract span can explain its latency. Stats are
-// populated up to the point reached, so even a trim failure still reports the
-// segment count that was resolved.
-func TestExtractClip_ReportsStats(t *testing.T) {
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.db")
-	db, err := storage.New(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
-	cfg := config.RecordingConfig{
-		Path:        filepath.Join(tmpDir, "recordings"),
-		PreCapture:  5 * time.Second,
-		PostCapture: 10 * time.Second,
-	}
-	rec := New(cfg, config.EventConfig{RetainDays: 90}, nil, db, nil, "", "", nil)
-
-	segDir := filepath.Join(cfg.Path, "cam1", "segments")
-	if err := os.MkdirAll(segDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	segPath := filepath.Join(segDir, "seg.mp4")
-	if err := os.WriteFile(segPath, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	db.SaveSegment(storage.SegmentRecord{
-		Camera:    "cam1",
-		Path:      segPath,
-		StartTime: now.Add(-5 * time.Minute),
-		EndTime:   now,
-		SizeBytes: 4,
-	})
-
-	// Window = (Timestamp - PreCapture) to (Timestamp + PostCapture) = 15s.
-	event := camera.Event{
-		ID:         "clip-stats",
-		CameraName: "cam1",
-		Label:      "person",
-		Timestamp:  now.Add(-1 * time.Minute),
-	}
-
-	// Segment count and clip window are resolved before the trim, so they are
-	// reported deterministically whether or not the trim of this dummy file
-	// succeeds.
-	_, stats, _ := rec.ExtractClip(context.TODO(), event)
-	if stats.SegmentCount != 1 {
-		t.Errorf("SegmentCount = %d, want 1", stats.SegmentCount)
-	}
-	wantDur := cfg.PreCapture + cfg.PostCapture // 15s window for a zero-length event
-	if stats.ClipDuration != wantDur {
-		t.Errorf("ClipDuration = %v, want %v", stats.ClipDuration, wantDur)
-	}
-}
-
-// When no segments cover the event window, ExtractClip reports zero segments
-// alongside the error so the span can distinguish "no footage" from "trim
-// failed".
 func TestExtractClip_NoSegments_ReportsZeroStats(t *testing.T) {
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "test.db")
-	db, err := storage.New(dbPath)
+	rec, _ := newTestRecorder(t)
+	event := camera.Event{ID: "missing", CameraName: "front", Timestamp: time.Now()}
+	_, stats, err := rec.ExtractClip(t.Context(), event)
+	if err == nil || stats.SegmentCount != 0 || stats.OutputBytes != 0 {
+		t.Fatalf("missing segment: stats %+v, error %v", stats, err)
+	}
+}
+
+func TestClipWindowDoesNotExtendPastMissingPreCapture(t *testing.T) {
+	rec, db := newTestRecorder(t)
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	event := camera.Event{ID: "late", CameraName: "front", Timestamp: start}
+	path := filepath.Join("..", "media", "testdata", "sample_segment.mp4")
+	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	mustSaveSegmentRecord(t, db, event.CameraName, path, start, fi.Size())
 
-	cfg := config.RecordingConfig{
-		Path:        filepath.Join(tmpDir, "recordings"),
-		PreCapture:  5 * time.Second,
-		PostCapture: 10 * time.Second,
+	// No pre-roll was recorded. The ten seconds after the event may
+	// include one final GOP, but must not include five extra seconds.
+	clip, _, err := rec.ExtractClip(t.Context(), event)
+	if err != nil {
+		t.Fatal(err)
 	}
-	rec := New(cfg, config.EventConfig{RetainDays: 90}, nil, db, nil, "", "", nil)
-
-	event := camera.Event{
-		ID:         "clip-none",
-		CameraName: "cam1",
-		Label:      "person",
-		Timestamp:  time.Now(),
+	if dur, err := media.ProbeDuration(clip); err != nil || dur < 10*time.Second || dur > 13*time.Second {
+		t.Errorf("event clip duration %v, %v", dur, err)
 	}
-
-	_, stats, err := rec.ExtractClip(context.TODO(), event)
-	if err == nil {
-		t.Fatal("expected error with no segments, got nil")
+	export, err := rec.PrepareExport(t.Context(), event.CameraName, start.Add(-5*time.Second), start.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if stats.SegmentCount != 0 {
-		t.Errorf("SegmentCount = %d, want 0", stats.SegmentCount)
+	defer export.Close()
+	if dur, err := media.ProbeDurationReader(export.File); err != nil || dur < 10*time.Second || dur > 13*time.Second {
+		t.Errorf("export duration %v, %v", dur, err)
 	}
 }
 
@@ -223,5 +92,54 @@ func TestFormatDuration(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("formatDuration(%v) = %q, want %q", tt.d, got, tt.want)
 		}
+	}
+}
+
+func TestClipWindowAccountsForGapBetweenSegments(t *testing.T) {
+	rec, db := newTestRecorder(t)
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	event := camera.Event{ID: "gap", CameraName: "front", Timestamp: start.Add(5 * time.Second)}
+	// Only the first GOP survives in the first file. The next recording
+	// starts at +10s, so at most 5s plus its final GOP fit before +15s.
+	first := filepath.Join(t.TempDir(), "short.mp4")
+	second := filepath.Join("..", "media", "testdata", "sample_segment.mp4")
+	data, err := os.ReadFile(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstMoof := bytes.Index(data, []byte("moof"))
+	if firstMoof < 4 {
+		t.Fatal("missing first fragment")
+	}
+	next := bytes.Index(data[firstMoof+4:], []byte("moof"))
+	if next < 4 {
+		t.Fatal("missing second fragment")
+	}
+	if err := os.WriteFile(first, data[:firstMoof+next], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	firstDur, err := media.ProbeDuration(first)
+	if err != nil || firstDur <= 0 || firstDur > 3*time.Second {
+		t.Fatalf("first GOP: %v, %v", firstDur, err)
+	}
+	for path, ts := range map[string]time.Time{first: start, second: start.Add(10 * time.Second)} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dur, err := media.ProbeDuration(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SaveSegment(storage.SegmentRecord{Camera: event.CameraName, Path: path, StartTime: ts, EndTime: ts.Add(dur), SizeBytes: info.Size()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clip, stats, err := rec.ExtractClip(t.Context(), event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dur, err := media.ProbeDuration(clip); err != nil || stats.SegmentCount != 2 || dur < firstDur+5*time.Second || dur > firstDur+8*time.Second {
+		t.Errorf("joined clip duration %v, stats %+v, error %v", dur, stats, err)
 	}
 }

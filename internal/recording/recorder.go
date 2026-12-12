@@ -2,8 +2,8 @@ package recording
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -111,7 +111,7 @@ type Recorder struct {
 	snapshotPath         string
 	snapshotFallbackPath string
 	snapshotSaver        *snapshot.Saver
-	exportProcess        func(inputs []string, outputPath string, start, duration time.Duration) error
+	exportProcess        func(context.Context, io.Writer, []media.ClipInput) error
 
 	// segmentOpMu serializes every operation that creates, renames, or
 	// deletes a segment, clip, or snapshot file. Callers that perform
@@ -147,12 +147,7 @@ func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []conf
 		snapshotPath:         snapshotPath,
 		snapshotFallbackPath: snapshotFallbackPath,
 		snapshotSaver:        snapshotSaver,
-		exportProcess: func(inputs []string, outputPath string, start, duration time.Duration) error {
-			if len(inputs) == 1 {
-				return media.TrimMP4(inputs[0], outputPath, start, duration)
-			}
-			return media.ConcatMP4(inputs, outputPath, start, duration)
-		},
+		exportProcess:        media.WriteClip,
 	}
 	r.recompressor = NewRecompressor(cfg.TieredStorage, cameras, r.segments, &r.segmentOpMu)
 	return r
@@ -235,17 +230,22 @@ func (r *Recorder) StartContinuousRecording(ctx context.Context, stoppedCameras 
 func (r *Recorder) SaveClip(ctx context.Context, event camera.Event) (ClipStats, error) {
 	r.segmentOpMu.Lock()
 	defer r.segmentOpMu.Unlock()
-	return r.saveClipLocked(ctx, event)
-}
 
-func (r *Recorder) saveClipLocked(ctx context.Context, event camera.Event) (ClipStats, error) {
 	clipPath, stats, err := r.ExtractClip(ctx, event)
 	if err != nil {
 		return stats, fmt.Errorf("extract clip: %w", err)
 	}
 
-	if err := r.db.SetEventClip(event.ID, clipPath, stats.OutputBytes); err != nil {
-		slog.Error("failed to record event clip", "error", err)
+	previous, err := r.db.SetEventClip(event.ID, clipPath, stats.OutputBytes)
+	if err != nil {
+		removeClipFile(clipPath)
+		return stats, fmt.Errorf("record event clip: %w", err)
+	}
+	// A retry loaded from SQLite uses UTC and can land in a different
+	// date directory. Only retire MP4s under this camera's clips directory.
+	if previous != clipPath && filepath.Ext(previous) == ".mp4" &&
+		filepath.Dir(filepath.Dir(previous)) == filepath.Dir(filepath.Dir(clipPath)) {
+		removeClipFile(previous)
 	}
 
 	slog.Info("clip saved",
@@ -499,11 +499,7 @@ func (r *Recorder) PrepareExport(ctx context.Context, cameraName string, from, t
 		return nil, fmt.Errorf("segments deleted before export for camera %q", cameraName)
 	}
 
-	startOffset := from.Sub(segments[0].StartTime)
-	if startOffset < 0 {
-		startOffset = 0
-	}
-	duration := to.Sub(from)
+	inputs := clipInputs(segments, from, to)
 
 	exportDir := filepath.Join(r.config.Path, ".exports")
 	if err := os.MkdirAll(exportDir, 0o755); err != nil {
@@ -514,59 +510,32 @@ func (r *Recorder) PrepareExport(ctx context.Context, cameraName string, from, t
 		return nil, fmt.Errorf("create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
-	tmpFile.Close()
-
-	inputs := make([]string, len(segments))
-	for i, seg := range segments {
-		inputs[i] = seg.Path
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
 	// Run trim/concat with a timeout to prevent hanging on corrupt segments.
 	// Generous limit: 2 minutes per input segment.
 	timeout := time.Duration(len(inputs)) * 2 * time.Minute
-	type processResult struct {
-		err error
-	}
-	resultCh := make(chan processResult, 1)
-	abandoned := make(chan struct{})
+	workCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resultCh := make(chan error, 1)
 	go func() {
-		err := r.exportProcess(inputs, tmpPath, startOffset, duration)
-		// Check abandoned first: if the caller already gave up, clean up
-		// the output file rather than sending a result nobody will read.
-		// A non-blocking check avoids the random select between two ready
-		// channels (resultCh is buffered, so both branches would be ready).
-		select {
-		case <-abandoned:
-			_ = os.Remove(tmpPath)
-			return
-		default:
+		err := r.exportProcess(workCtx, tmpFile, inputs)
+		if closeErr := tmpFile.Close(); err == nil {
+			err = closeErr
 		}
-		select {
-		case resultCh <- processResult{err: err}:
-		case <-abandoned:
-			_ = os.Remove(tmpPath)
-		}
+		resultCh <- err
 	}()
 
-	var cancel <-chan struct{}
-	if ctx != nil {
-		cancel = ctx.Done()
-	}
-
 	select {
-	case result := <-resultCh:
-		if result.err != nil {
+	case err := <-resultCh:
+		if err != nil {
 			os.Remove(tmpPath)
-			return nil, fmt.Errorf("process segments: %w", result.err)
+			return nil, fmt.Errorf("process segments: %w", err)
 		}
-	case <-time.After(timeout):
-		close(abandoned)
+	case <-workCtx.Done():
 		os.Remove(tmpPath)
-		return nil, fmt.Errorf("export timed out after %s (possible corrupt segment)", timeout)
-	case <-cancel:
-		close(abandoned)
-		os.Remove(tmpPath)
-		return nil, context.Canceled
+		return nil, workCtx.Err()
 	}
 
 	info, err := os.Stat(tmpPath)
@@ -614,26 +583,6 @@ func buildCameraRetention(cams []config.CameraConfig) map[string]int {
 		}
 	}
 	return m
-}
-
-// ReextractClip removes the old clip file (if any), clears its
-// availability flag, then re-extracts. The entire sequence runs under
-// a single segmentOpMu acquisition so a concurrent manual delete pass
-// cannot observe a half-renamed state.
-func (r *Recorder) ReextractClip(ctx context.Context, event camera.Event) error {
-	r.segmentOpMu.Lock()
-	defer r.segmentOpMu.Unlock()
-
-	if event.ClipPath != "" {
-		if err := os.Remove(event.ClipPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("re-extract: remove old clip", "path", event.ClipPath, "error", err)
-		}
-		if err := r.db.UpdateEventClipAvailability(event.ID, false); err != nil {
-			return fmt.Errorf("clear clip availability: %w", err)
-		}
-	}
-	_, err := r.saveClipLocked(ctx, event)
-	return err
 }
 
 // AudioErrors reports cameras whose recording audio is unavailable.

@@ -168,20 +168,35 @@ func (d *DB) UpdateEventClipAvailability(eventID string, available bool) error {
 	return err
 }
 
-// SetEventClip records a freshly written clip on its event row: it stores the
-// clip path, marks the clip available, records its on-disk size, and RESETS the
-// recompression state. The reset is what makes re-extraction correct: a fresh
-// full-resolution clip must start un-recompressed even if the prior clip on
-// this row had been recompressed.
-func (d *DB) SetEventClip(eventID, clipPath string, sizeBytes int64) error {
-	_, err := d.db.Exec(`
+// SetEventClip publishes a fresh clip and resets its recompression state.
+// Return the path actually replaced so a queued retry can retire the right
+// file even if its event was read before another extraction completed.
+func (d *DB) SetEventClip(eventID, clipPath string, sizeBytes int64) (string, error) {
+	// Guard the update with the observed path. A deferred transaction
+	// that reads first can fail to upgrade to a writer when an unrelated
+	// event commits between the two statements.
+	var previous sql.NullString
+	if err := d.db.QueryRow("SELECT clip_path FROM events WHERE id = ?", eventID).Scan(&previous); err != nil {
+		return "", err
+	}
+	result, err := d.db.Exec(`
 		UPDATE events
 		SET clip_path = ?, clip_available = TRUE, clip_size_bytes = ?,
 		    recompressed = FALSE, recompressed_at = NULL, recompress_failures = 0
-		WHERE id = ?`,
-		clipPath, sizeBytes, eventID,
+		WHERE id = ? AND clip_path IS ?`,
+		clipPath, sizeBytes, eventID, previous,
 	)
-	return err
+	if err != nil {
+		return "", err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if n == 0 {
+		return "", fmt.Errorf("event %q was removed or its clip changed", eventID)
+	}
+	return previous.String, nil
 }
 
 // ClearEventClip drops the clip reference after the clip file is deleted: it
@@ -199,12 +214,14 @@ func (d *DB) ClearEventClip(eventID string) error {
 	return err
 }
 
-// UpdateEventMediaAvailability sets both media-availability flags in a single
-// row write. Used by reconciliation, which recomputes both at once.
-func (d *DB) UpdateEventMediaAvailability(eventID string, snapshotAvailable, clipAvailable bool) error {
-	_, err := d.db.Exec(
-		"UPDATE events SET snapshot_available = ?, clip_available = ? WHERE id = ?",
-		snapshotAvailable, clipAvailable, eventID,
+// UpdateEventMediaAvailability applies a filesystem observation only while
+// the event still references the files that were checked. Startup scans can
+// overlap clip replacement or snapshot updates.
+func (d *DB) UpdateEventMediaAvailability(ref EventMediaRef, snapshotAvailable, clipAvailable bool) error {
+	_, err := d.db.Exec(`
+		UPDATE events SET snapshot_available = ?, clip_available = ?
+		WHERE id = ? AND COALESCE(snapshot_path, '') = ? AND COALESCE(clip_path, '') = ?`,
+		snapshotAvailable, clipAvailable, ref.ID, ref.SnapshotPath, ref.ClipPath,
 	)
 	return err
 }
@@ -1226,10 +1243,8 @@ func (d *DB) GetClipRecompressState(eventID string) (ClipRecompressState, bool, 
 
 // BackfillClipSizes examines up to batch clips that are available but have no
 // recorded size (legacy rows at clip_size_bytes = 0) and persists their on-disk
-// size. A clip whose file is missing is reconciled to clip_available = 0 (the
-// same conclusion reconcileEventMediaAvailability reaches), so every examined
-// row leaves the candidate set and a bounded caller loop terminates. Returns
-// the number of rows examined.
+// size. Missing and empty files become unavailable so every examined row
+// leaves the candidate set. Returns the number of rows examined.
 func (d *DB) BackfillClipSizes(batch int) (int, error) {
 	rows, err := d.db.Query(`
 		SELECT id, clip_path FROM events
@@ -1256,7 +1271,7 @@ func (d *DB) BackfillClipSizes(batch int) (int, error) {
 
 	for _, p := range todo {
 		fi, statErr := os.Stat(p.path)
-		if statErr != nil {
+		if statErr != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
 			if _, err := d.db.Exec("UPDATE events SET clip_available = FALSE WHERE id = ?", p.id); err != nil {
 				return len(todo), err
 			}

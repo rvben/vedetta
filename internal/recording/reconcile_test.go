@@ -3,8 +3,11 @@ package recording
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
+	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/storage"
 )
 
@@ -25,8 +28,8 @@ func (f *fakeMediaStore) EventMediaRefs() ([]storage.EventMediaRef, error) {
 	return f.refs, nil
 }
 
-func (f *fakeMediaStore) UpdateEventMediaAvailability(id string, snapshotAvailable, clipAvailable bool) error {
-	f.writes = append(f.writes, mediaWrite{id: id, snap: snapshotAvailable, clip: clipAvailable})
+func (f *fakeMediaStore) UpdateEventMediaAvailability(ref storage.EventMediaRef, snapshotAvailable, clipAvailable bool) error {
+	f.writes = append(f.writes, mediaWrite{id: ref.ID, snap: snapshotAvailable, clip: clipAvailable})
 	return nil
 }
 
@@ -106,5 +109,76 @@ func TestReconcile_SkipsAlreadyUnavailable(t *testing.T) {
 
 	if len(store.writes) != 0 {
 		t.Errorf("expected no writes for an already-unavailable row, got %v", store.writes)
+	}
+}
+
+func TestEmptyClipsLeaveBackfillAndStayUnavailable(t *testing.T) {
+	_, db := newTestRecorder(t)
+	dir := t.TempDir()
+	// Fill an entire startup batch. The recompressor keeps requesting
+	// batches until the number examined is smaller than the limit.
+	const batch = 200
+	for i := range batch {
+		id := strconv.Itoa(i)
+		path := filepath.Join(dir, id+".mp4")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SaveEvent(camera.Event{ID: id, CameraName: "front", Label: "person", Timestamp: time.Now(), ClipPath: path, ClipAvailable: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := db.BackfillClipSizes(batch); err != nil || n != batch {
+		t.Fatalf("first batch = %d, %v", n, err)
+	}
+	if n, err := db.BackfillClipSizes(batch); err != nil || n != 0 {
+		t.Errorf("second batch = %d, %v, want no remaining candidates", n, err)
+	}
+	ReconcileEventMediaAvailability(db)
+	event, err := db.GetEventByID("0")
+	if err != nil || event == nil || event.ClipAvailable {
+		t.Fatalf("empty clip after reconciliation: %+v, %v", event, err)
+	}
+	if err := os.WriteFile(event.ClipPath, []byte("restored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ReconcileEventMediaAvailability(db)
+	if n, err := db.BackfillClipSizes(batch); err != nil || n != 1 {
+		t.Errorf("restored clip: batch = %d, %v, want one", n, err)
+	}
+}
+
+// A startup scan can hold references from before a replacement committed.
+type staleMediaRefs struct {
+	*storage.DB
+	refs []storage.EventMediaRef
+}
+
+func (s staleMediaRefs) EventMediaRefs() ([]storage.EventMediaRef, error) { return s.refs, nil }
+
+func TestReconcileDoesNotHideReplacement(t *testing.T) {
+	_, db := newTestRecorder(t)
+	dir := t.TempDir()
+	event := camera.Event{ID: "replaced", CameraName: "front", Label: "person", Timestamp: time.Now(), ClipPath: filepath.Join(dir, "old.mp4"), ClipAvailable: true}
+	if err := db.SaveEvent(event); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := db.EventMediaRefs()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("refs %+v, %v", refs, err)
+	}
+	path := filepath.Join(dir, "new.mp4")
+	writeProbeableSegment(t, path)
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetEventClip(event.ID, path, fi.Size()); err != nil {
+		t.Fatal(err)
+	}
+	ReconcileEventMediaAvailability(staleMediaRefs{db, refs})
+	got, err := db.GetEventByID(event.ID)
+	if err != nil || got == nil || !got.ClipAvailable || got.ClipPath != path {
+		t.Fatalf("replacement after stale scan: %+v, %v", got, err)
 	}
 }

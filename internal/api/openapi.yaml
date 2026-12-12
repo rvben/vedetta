@@ -1133,13 +1133,19 @@ paths:
             type: string
       responses:
         "200":
-          description: Clip re-extraction started
+          description: Clip saved and available for download
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReextractClipResponse"
         "404":
           description: Event not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Clip extraction failed. Any existing clip remains available.
           content:
             application/json:
               schema:

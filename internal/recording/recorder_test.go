@@ -3,6 +3,7 @@ package recording
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/config"
+	"github.com/rvben/vedetta/internal/media"
 	"github.com/rvben/vedetta/internal/storage"
 )
 
@@ -51,46 +53,27 @@ func TestSaveClip_NoSegments_ReturnsError(t *testing.T) {
 	}
 }
 
-func TestSaveClip_WithSegment_SavesClipPath(t *testing.T) {
+func TestSaveClip_MissingEventLeavesNoFile(t *testing.T) {
 	rec, db := newTestRecorder(t)
-
-	segDir := filepath.Join(rec.config.Path, "cam1", "segments")
-	if err := os.MkdirAll(segDir, 0o755); err != nil {
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	event := camera.Event{ID: "expired", CameraName: "cam1", Label: "person", Timestamp: start.Add(5 * time.Second)}
+	path := filepath.Join(t.TempDir(), "segment.mp4")
+	writeProbeableSegment(t, path)
+	info, err := os.Stat(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	// Create a dummy segment file
-	dummyPath := filepath.Join(segDir, "2026-01-01_00-00-00.mp4")
-	if err := os.WriteFile(dummyPath, []byte("data"), 0o644); err != nil {
+	mustSaveSegmentRecord(t, db, event.CameraName, path, start, info.Size())
+	stats, err := rec.SaveClip(t.Context(), event)
+	if err == nil || stats.SegmentCount != 1 {
+		t.Errorf("save for deleted event: stats %+v, error %v, want publication failure", stats, err)
+	}
+	files, err := os.ReadDir(filepath.Join(rec.config.Path, "cam1", "clips", "2026-01-01"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-
-	now := time.Now()
-	db.SaveSegment(storage.SegmentRecord{
-		Camera:    "cam1",
-		Path:      dummyPath,
-		StartTime: now.Add(-5 * time.Minute),
-		EndTime:   now,
-		SizeBytes: 4,
-	})
-
-	event := camera.Event{
-		ID:         "test-2",
-		CameraName: "cam1",
-		Label:      "person",
-		Timestamp:  now.Add(-1 * time.Minute),
-	}
-
-	// SaveClip will fail during trim (dummy file isn't valid MP4),
-	// but should get past segment lookup
-	_, err := rec.SaveClip(context.Background(), event)
-	if err == nil {
-		// If it somehow succeeded, verify the clip path was saved
-		return
-	}
-	// Expected: trim error (not "no segments available")
-	if err.Error() == "extract clip: no segments available for camera \"cam1\"" {
-		t.Error("segments should have been found")
+	if len(files) != 0 {
+		t.Errorf("unreferenced clips: %v", files)
 	}
 }
 
@@ -162,84 +145,57 @@ func TestSaveClip_DirCreationError_ReturnsError(t *testing.T) {
 	}
 }
 
-func TestSaveClip_WithEndTime_UsesExtendedWindow(t *testing.T) {
+func TestSaveClip_ReplacesTheCurrentFileAcrossMidnight(t *testing.T) {
 	rec, db := newTestRecorder(t)
-
-	segDir := filepath.Join(rec.config.Path, "cam1", "segments")
-	if err := os.MkdirAll(segDir, 0o755); err != nil {
+	start := time.Date(2026, 1, 2, 0, 30, 0, 0, time.FixedZone("local", 3600))
+	event := camera.Event{ID: "retry", CameraName: "cam1", Label: "person", Timestamp: start.Add(5 * time.Second)}
+	if err := db.SaveEvent(event); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("..", "media", "testdata", "sample_segment.mp4")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveSegment(storage.SegmentRecord{Camera: event.CameraName, Path: path, StartTime: start, EndTime: start.Add(3 * time.Minute), SizeBytes: info.Size()}); err != nil {
 		t.Fatal(err)
 	}
 
-	dummyPath := filepath.Join(segDir, "2026-01-01_00-00-00.mp4")
-	if err := os.WriteFile(dummyPath, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
+	save := func(e camera.Event, window time.Duration) *camera.Event {
+		t.Helper()
+		stats, err := rec.SaveClip(t.Context(), e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := db.GetEventByID(e.ID)
+		if err != nil || got == nil || !got.ClipAvailable {
+			t.Fatalf("saved event %+v, error %v", got, err)
+		}
+		fi, err := os.Stat(got.ClipPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stats.SegmentCount != 1 || stats.ClipDuration != window || stats.OutputBytes != fi.Size() {
+			t.Fatalf("stats %+v, want one segment, %v, %d bytes", stats, window, fi.Size())
+		}
+		// The last GOP can extend beyond the end of the requested window.
+		if dur, err := media.ProbeDuration(got.ClipPath); err != nil || dur < window || dur > window+3*time.Second {
+			t.Fatalf("clip duration %v, want %v plus at most one GOP, error %v", dur, window, err)
+		}
+		return got
 	}
 
-	now := time.Now()
-	db.SaveSegment(storage.SegmentRecord{
-		Camera:    "cam1",
-		Path:      dummyPath,
-		StartTime: now.Add(-10 * time.Minute),
-		EndTime:   now,
-		SizeBytes: 4,
-	})
-
-	// Event lasted 45 seconds (Timestamp to EndTime)
-	event := camera.Event{
-		ID:         "test-endtime",
-		CameraName: "cam1",
-		Label:      "person",
-		Timestamp:  now.Add(-2 * time.Minute),
-		EndTime:    now.Add(-2*time.Minute + 45*time.Second),
-	}
-
-	// Will fail during trim (dummy file), but should find the segment
-	_, err := rec.SaveClip(context.Background(), event)
-	if err == nil {
-		return
-	}
-	// Should NOT be "no segments available" — the extended window should find segments
-	if err.Error() == `extract clip: no segments available for camera "cam1"` {
-		t.Error("segments should have been found with EndTime-extended window")
-	}
-}
-
-func TestSaveClip_ZeroEndTime_FallsBackToTimestamp(t *testing.T) {
-	rec, db := newTestRecorder(t)
-
-	segDir := filepath.Join(rec.config.Path, "cam1", "segments")
-	if err := os.MkdirAll(segDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	dummyPath := filepath.Join(segDir, "2026-01-01_00-00-00.mp4")
-	if err := os.WriteFile(dummyPath, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	now := time.Now()
-	db.SaveSegment(storage.SegmentRecord{
-		Camera:    "cam1",
-		Path:      dummyPath,
-		StartTime: now.Add(-5 * time.Minute),
-		EndTime:   now,
-		SizeBytes: 4,
-	})
-
-	// Event with zero EndTime (old behavior)
-	event := camera.Event{
-		ID:         "test-zero-end",
-		CameraName: "cam1",
-		Label:      "person",
-		Timestamp:  now.Add(-1 * time.Minute),
-	}
-
-	_, err := rec.SaveClip(context.Background(), event)
-	if err == nil {
-		return
-	}
-	if err.Error() == `extract clip: no segments available for camera "cam1"` {
-		t.Error("segments should have been found with zero EndTime fallback")
+	// Automatic extraction receives local time. Re-extraction loads UTC
+	// from SQLite, which can put the same event on another calendar day.
+	initial := save(event, 15*time.Second)
+	initial.EndTime = initial.Timestamp.Add(45 * time.Second)
+	replacement := save(*initial, time.Minute)
+	// A second request can have read the first path before the swap.
+	save(*initial, time.Minute)
+	for _, old := range []string{initial.ClipPath, replacement.ClipPath} {
+		if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("superseded clip %q remains: %v", old, err)
+		}
 	}
 }
 
@@ -307,14 +263,12 @@ func TestPrepareExport_ContextCanceledCleansLateOutput(t *testing.T) {
 	started := make(chan string, 1)
 	release := make(chan struct{})
 	finished := make(chan struct{})
-	rec.exportProcess = func(inputs []string, outputPath string, start, duration time.Duration) error {
-		started <- outputPath
+	rec.exportProcess = func(_ context.Context, out io.Writer, _ []media.ClipInput) error {
+		started <- out.(*os.File).Name()
 		<-release
-		if err := os.WriteFile(outputPath, []byte("late export"), 0o644); err != nil {
-			return err
-		}
+		_, err := out.Write([]byte("late export"))
 		close(finished)
-		return nil
+		return err
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

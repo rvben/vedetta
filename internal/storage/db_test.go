@@ -2168,7 +2168,7 @@ func TestSetEventClip_PersistsAndResetsState(t *testing.T) {
 		t.Fatalf("MarkClipRecompressed: %v", err)
 	}
 
-	if err := db.SetEventClip("clip-set", "/clips/new.mp4", 4242); err != nil {
+	if _, err := db.SetEventClip("clip-set", "/clips/new.mp4", 4242); err != nil {
 		t.Fatalf("SetEventClip: %v", err)
 	}
 
@@ -2212,7 +2212,7 @@ func mustClipEvent(t *testing.T, db *DB, id, cam string, endTime time.Time, size
 	ev := makeEvent(id, cam, "person", 0.9, endTime.Add(-time.Minute))
 	ev.EndTime = endTime
 	mustSaveEvent(t, db, ev)
-	if err := db.SetEventClip(id, "/clips/"+id+".mp4", size); err != nil {
+	if _, err := db.SetEventClip(id, "/clips/"+id+".mp4", size); err != nil {
 		t.Fatalf("SetEventClip(%s): %v", id, err)
 	}
 }
@@ -2233,7 +2233,7 @@ func TestClearEventClip_ZeroesPathSizeAndState(t *testing.T) {
 	db := newTestDB(t)
 	ev := makeEvent("clip-clear", "cam1", "person", 0.9, time.Now().UTC())
 	mustSaveEvent(t, db, ev)
-	if err := db.SetEventClip("clip-clear", "/clips/x.mp4", 999); err != nil {
+	if _, err := db.SetEventClip("clip-clear", "/clips/x.mp4", 999); err != nil {
 		t.Fatalf("SetEventClip: %v", err)
 	}
 
@@ -2564,5 +2564,40 @@ func TestStartOfDayIsTheEarliestInstantOfTheLocalDay(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSetEventClipAlongsideOtherWrites(t *testing.T) {
+	db := newTestDB(t)
+	for _, id := range []string{"first", "second"} {
+		mustSaveEvent(t, db, makeEvent(id, "cam", "person", .9, time.Now()))
+	}
+	// The recorder serializes file operations, but other event updates
+	// can commit on a different WAL connection while it publishes a clip.
+	start := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		<-start
+		for i := range 100 {
+			if err := db.UpdateEventSnapshotAvailability("second", i%2 == 0); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	close(start)
+	var previous string
+	for i := range 100 {
+		path := fmt.Sprintf("clip-%d.mp4", i)
+		got, err := db.SetEventClip("first", path, 42)
+		if err != nil || got != previous {
+			t.Errorf("replacement %d returned %q, %v, want %q", i, got, err, previous)
+			break
+		}
+		previous = path
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

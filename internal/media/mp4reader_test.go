@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -256,7 +257,20 @@ func TestProbeDuration_Empty(t *testing.T) {
 	}
 }
 
-func TestTrimMP4(t *testing.T) {
+func writeTestClip(t *testing.T, path string, inputs ...ClipInput) error {
+	t.Helper()
+	out, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = WriteClip(t.Context(), out, inputs)
+	if closeErr := out.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	return err
+}
+
+func TestWriteClip_Trim(t *testing.T) {
 	dir := t.TempDir()
 	inputPath := filepath.Join(dir, "input.mp4")
 	outputPath := filepath.Join(dir, "output.mp4")
@@ -265,9 +279,9 @@ func TestTrimMP4(t *testing.T) {
 	writeSyntheticFMP4(t, inputPath, 90, 3000)
 
 	// Trim to second 1-2
-	err := TrimMP4(inputPath, outputPath, time.Second, time.Second)
+	err := writeTestClip(t, outputPath, ClipInput{Path: inputPath, Start: time.Second, End: 2 * time.Second})
 	if err != nil {
-		t.Fatalf("TrimMP4: %v", err)
+		t.Fatalf("WriteClip: %v", err)
 	}
 
 	// Verify output exists and is smaller than input
@@ -295,12 +309,12 @@ func TestTrimMP4(t *testing.T) {
 	}
 }
 
-// TestTrimMP4_MultiTrackNoMoofDuplication asserts that trimming a multi-track
+// TestWriteClip_Trim_MultiTrackNoMoofDuplication asserts that trimming a multi-track
 // fMP4 (video + audio per moof) writes each source moof exactly once. A regression
-// caused indexFile to emit one fragment per traf, which made TrimMP4 copy the
+// caused indexFile to emit one fragment per traf, which made WriteClip copy the
 // shared moof+mdat once per traf — duplicating moofs in the output and inflating
 // the player-reported duration.
-func TestTrimMP4_MultiTrackNoMoofDuplication(t *testing.T) {
+func TestWriteClip_Trim_MultiTrackNoMoofDuplication(t *testing.T) {
 	dir := t.TempDir()
 	inputPath := filepath.Join(dir, "input.mp4")
 	outputPath := filepath.Join(dir, "output.mp4")
@@ -309,8 +323,8 @@ func TestTrimMP4_MultiTrackNoMoofDuplication(t *testing.T) {
 	writeMultiTrackFMP4(t, inputPath, 30, 9000, 1600)
 
 	// Trim a 1-second window starting at 1s. Should include ~10 fragments.
-	if err := TrimMP4(inputPath, outputPath, time.Second, time.Second); err != nil {
-		t.Fatalf("TrimMP4: %v", err)
+	if err := writeTestClip(t, outputPath, ClipInput{Path: inputPath, Start: time.Second, End: 2 * time.Second}); err != nil {
+		t.Fatalf("WriteClip: %v", err)
 	}
 
 	moofs := countTopLevelBoxes(t, outputPath, "moof")
@@ -328,9 +342,9 @@ func TestTrimMP4_MultiTrackNoMoofDuplication(t *testing.T) {
 	}
 }
 
-// TestConcatMP4_MultiTrackNoMoofDuplication asserts the same invariant for
-// ConcatMP4: one moof per source moof in the output.
-func TestConcatMP4_MultiTrackNoMoofDuplication(t *testing.T) {
+// TestWriteClip_Concat_MultiTrackNoMoofDuplication asserts the same invariant for
+// WriteClip: one moof per source moof in the output.
+func TestWriteClip_Concat_MultiTrackNoMoofDuplication(t *testing.T) {
 	dir := t.TempDir()
 	in1 := filepath.Join(dir, "seg1.mp4")
 	in2 := filepath.Join(dir, "seg2.mp4")
@@ -339,8 +353,8 @@ func TestConcatMP4_MultiTrackNoMoofDuplication(t *testing.T) {
 	writeMultiTrackFMP4(t, in1, 10, 9000, 1600)
 	writeMultiTrackFMP4(t, in2, 10, 9000, 1600)
 
-	if err := ConcatMP4([]string{in1, in2}, outputPath, 0, 0); err != nil {
-		t.Fatalf("ConcatMP4: %v", err)
+	if err := writeTestClip(t, outputPath, ClipInput{Path: in1, End: time.Hour}, ClipInput{Path: in2, End: time.Hour}); err != nil {
+		t.Fatalf("WriteClip: %v", err)
 	}
 
 	moofs := countTopLevelBoxes(t, outputPath, "moof")
@@ -361,7 +375,7 @@ func TestConcatMP4_MultiTrackNoMoofDuplication(t *testing.T) {
 	}
 }
 
-func TestTrimMP4_FullRange(t *testing.T) {
+func TestWriteClip_Trim_FullRange(t *testing.T) {
 	dir := t.TempDir()
 	inputPath := filepath.Join(dir, "input.mp4")
 	outputPath := filepath.Join(dir, "output.mp4")
@@ -369,9 +383,9 @@ func TestTrimMP4_FullRange(t *testing.T) {
 	writeSyntheticFMP4(t, inputPath, 30, 3000)
 
 	// Trim with full range should keep everything
-	err := TrimMP4(inputPath, outputPath, 0, 10*time.Second)
+	err := writeTestClip(t, outputPath, ClipInput{Path: inputPath, End: 10 * time.Second})
 	if err != nil {
-		t.Fatalf("TrimMP4: %v", err)
+		t.Fatalf("WriteClip: %v", err)
 	}
 
 	inInfo, _ := os.Stat(inputPath)
@@ -383,7 +397,7 @@ func TestTrimMP4_FullRange(t *testing.T) {
 	}
 }
 
-func TestConcatMP4(t *testing.T) {
+func TestWriteClip_Concat(t *testing.T) {
 	dir := t.TempDir()
 	path1 := filepath.Join(dir, "seg1.mp4")
 	path2 := filepath.Join(dir, "seg2.mp4")
@@ -393,9 +407,9 @@ func TestConcatMP4(t *testing.T) {
 	writeSyntheticFMP4(t, path1, 30, 3000)
 	writeSyntheticFMP4(t, path2, 30, 3000)
 
-	err := ConcatMP4([]string{path1, path2}, outputPath, 0, 0)
+	err := writeTestClip(t, outputPath, ClipInput{Path: path1, End: time.Hour}, ClipInput{Path: path2, End: time.Hour})
 	if err != nil {
-		t.Fatalf("ConcatMP4: %v", err)
+		t.Fatalf("WriteClip: %v", err)
 	}
 
 	outInfo, err := os.Stat(outputPath)
@@ -416,16 +430,16 @@ func TestConcatMP4(t *testing.T) {
 	}
 }
 
-func TestConcatMP4_SingleFile(t *testing.T) {
+func TestWriteClip_Concat_SingleFile(t *testing.T) {
 	dir := t.TempDir()
 	inputPath := filepath.Join(dir, "input.mp4")
 	outputPath := filepath.Join(dir, "output.mp4")
 
 	writeSyntheticFMP4(t, inputPath, 30, 3000)
 
-	err := ConcatMP4([]string{inputPath}, outputPath, 0, 0)
+	err := writeTestClip(t, outputPath, ClipInput{Path: inputPath, End: time.Hour})
 	if err != nil {
-		t.Fatalf("ConcatMP4: %v", err)
+		t.Fatalf("WriteClip: %v", err)
 	}
 
 	dur, err := ProbeDuration(outputPath)
@@ -437,11 +451,11 @@ func TestConcatMP4_SingleFile(t *testing.T) {
 	}
 }
 
-func TestConcatMP4_Empty(t *testing.T) {
+func TestWriteClip_Concat_Empty(t *testing.T) {
 	dir := t.TempDir()
 	outputPath := filepath.Join(dir, "output.mp4")
 
-	err := ConcatMP4(nil, outputPath, 0, 0)
+	err := writeTestClip(t, outputPath)
 	if err == nil {
 		t.Fatal("expected error for empty inputs")
 	}
@@ -647,4 +661,242 @@ func TestServeHLSSegment(t *testing.T) {
 	}
 
 	t.Logf("Re-segmented %d bytes from range [%d, %d)", buf.Len(), ref.ByteStart, ref.ByteEnd)
+}
+
+func TestClipRequiresVideoInWindow(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "video.mp4")
+	header := filepath.Join(dir, "init.mp4")
+	out := filepath.Join(dir, "out.mp4")
+	writeSyntheticFMP4(t, valid, 2, 90000)
+	writeSyntheticFMP4(t, header, 0, 90000)
+	if err := writeTestClip(t, out, ClipInput{Path: valid, Start: 2 * time.Second, End: 3 * time.Second}); err == nil {
+		t.Error("trim beyond the final frame succeeded")
+	}
+	if err := writeTestClip(t, out, ClipInput{Path: header, End: time.Second}); err == nil {
+		t.Error("trim of just an init segment succeeded")
+	}
+	empty := ClipInput{Path: header, End: 15 * time.Second}
+	video := ClipInput{Path: valid, End: 15 * time.Second}
+	if err := writeTestClip(t, out, empty, empty); err == nil {
+		t.Error("empty recordings produced a clip")
+	}
+	// A rotation can leave an init-only segment next to usable footage.
+	for _, inputs := range [][]ClipInput{{empty, video}, {video, empty}} {
+		if err := writeTestClip(t, out, inputs...); err != nil {
+			t.Fatal(err)
+		}
+		if dur, err := ProbeDuration(out); err != nil || dur != 2*time.Second {
+			t.Errorf("video next to empty segment: duration %v, %v", dur, err)
+		}
+	}
+}
+
+func TestClipUsesOnlyCompleteFragments(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "growing.mp4")
+	out := filepath.Join(dir, "clip.mp4")
+	writeSyntheticFMP4(t, path, 3, 90000)
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, fi.Size()-1); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTestClip(t, out, ClipInput{Path: path, End: 3 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	if dur, err := ProbeDuration(out); err != nil || dur != 2*time.Second {
+		t.Fatalf("trimmed duration %v, %v, want the two complete fragments", dur, err)
+	}
+	if err := writeTestClip(t, out, ClipInput{Path: path, Start: 2 * time.Second, End: 3 * time.Second}); err == nil {
+		t.Error("trim into incomplete fragment succeeded")
+	}
+	if err := writeTestClip(t, out, ClipInput{Path: path, End: 15 * time.Second}, ClipInput{Path: path, End: 15 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	if dur, err := ProbeDuration(out); err != nil || dur != 4*time.Second {
+		t.Fatalf("joined duration %v, %v, want four complete fragments", dur, err)
+	}
+}
+
+func TestClipRejectsMissingVideoTrack(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audio.mp4")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	init := fmp4.Init{Tracks: []*fmp4.InitTrack{{ID: 1, TimeScale: 16000, Codec: &codecs.MPEG4Audio{Config: mpeg4audio.AudioSpecificConfig{Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 16000, ChannelConfig: 1}}}}}
+	if err := init.Marshal(f); err != nil {
+		t.Fatal(err)
+	}
+	part := fmp4.Part{Tracks: []*fmp4.PartTrack{{ID: 1, Samples: []*fmp4.Sample{{Duration: 1024, Payload: []byte{1, 2, 3}}}}}}
+	if err := part.Marshal(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out.mp4")
+	if err := writeTestClip(t, out, ClipInput{Path: path, End: time.Second}); err == nil {
+		t.Error("audio alone passed as video")
+	}
+	if err := writeTestClip(t, out, ClipInput{Path: path, End: time.Second}, ClipInput{Path: path, End: time.Second}); err == nil {
+		t.Error("audio concat passed as video")
+	}
+}
+
+func TestWriteClipRejectsEmptyVideoPayload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "empty.mp4")
+	writeSyntheticFMP4(t, path, 0, 90000)
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		t.Fatal(err)
+	}
+	part := fmp4.Part{Tracks: []*fmp4.PartTrack{{ID: 1, Samples: []*fmp4.Sample{{Duration: 90000}}}}}
+	if err := part.Marshal(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteClip(t.Context(), io.Discard, []ClipInput{{Path: path, End: time.Second}}); err == nil {
+		t.Error("empty payload passed as video")
+	}
+}
+
+func TestWriteClipRejectsUndeclaredAudio(t *testing.T) {
+	dir := t.TempDir()
+	video := filepath.Join(dir, "video.mp4")
+	withAudio := filepath.Join(dir, "with-audio.mp4")
+	writeSyntheticFMP4(t, video, 2, 90000)
+	writeMultiTrackFMP4(t, withAudio, 2, 90000, 16000)
+	if err := WriteClip(t.Context(), io.Discard, []ClipInput{{Path: video, End: time.Second}, {Path: withAudio, End: time.Second}}); err == nil {
+		t.Error("joined a track missing from the clip header")
+	}
+}
+
+func TestWriteClipRejectsMissingSampleData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "short.mp4")
+	writeSyntheticFMP4(t, path, 1, 90000)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := bytes.Index(data, []byte("mdat"))
+	if i < 4 {
+		t.Fatal("missing mdat")
+	}
+	// The box itself fits, but its run still references absent samples.
+	binary.BigEndian.PutUint32(data[i-4:i], 8)
+	if err := os.WriteFile(path, data[:i+4], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteClip(t.Context(), io.Discard, []ClipInput{{Path: path, End: time.Second}}); err == nil {
+		t.Error("clip with missing sample data succeeded")
+	}
+}
+
+func TestWriteClipLegacyCameraSamplesPreservePictureTiming(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "clip.mp4")
+	src := filepath.Join("testdata", "sample_segment.mp4")
+	if err := writeTestClip(t, out, ClipInput{Path: src, End: 17 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	_, parts := recordingParts(t, out)
+	// The first two metadata-only samples follow the IDR and span two
+	// frame intervals. The next coded picture must still start at 100ms.
+	track := parts[0].Tracks[0]
+	if got := track.Samples[0].Duration; got != 9000 {
+		t.Errorf("first picture duration %d, want 9000 ticks", got)
+	}
+	count := 0
+	for _, part := range parts {
+		for _, sample := range part.Tracks[0].Samples {
+			var au h264.AVCC
+			if err := au.Unmarshal(sample.Payload); err != nil {
+				t.Fatal(err)
+			}
+			for _, nal := range au {
+				if nal[0]&31 == 6 {
+					t.Fatalf("unexpected camera metadata in sample %d", count)
+				}
+			}
+			count++
+		}
+	}
+	if count != 210 {
+		t.Errorf("coded pictures = %d, want 210", count)
+	}
+	if dur, err := ProbeDuration(out); err != nil || dur < 18833*time.Millisecond || dur > 18834*time.Millisecond {
+		t.Errorf("duration %v, %v", dur, err)
+	}
+}
+
+func TestWriteClipJoiningAudioTails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "segment.mp4")
+	out := filepath.Join(dir, "clip.mp4")
+	// 100 ms of video and a 120 ms audio track.
+	writeMultiTrackFMP4(t, path, 1, 9000, 1920)
+	input := ClipInput{Path: path, End: time.Second}
+	if err := writeTestClip(t, out, input, input); err != nil {
+		t.Fatal(err)
+	}
+	_, parts := recordingParts(t, out)
+	if len(parts) != 2 {
+		t.Fatalf("got %d parts", len(parts))
+	}
+	for _, track := range parts[1].Tracks {
+		want := uint64(10800)
+		if track.ID == 2 {
+			want = 1920
+		}
+		if track.BaseTime != want {
+			t.Errorf("track %d starts at %d, want %d ticks (120ms)", track.ID, track.BaseTime, want)
+		}
+	}
+}
+
+func TestWriteClipSkipsMetadataWithAccessUnitDelimiter(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "segment.mp4")
+	out := filepath.Join(dir, "clip.mp4")
+	writeSyntheticFMP4(t, src, 0, 90000)
+	f, err := os.OpenFile(src, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		t.Fatal(err)
+	}
+	track := &fmp4.PartTrack{ID: 1}
+	for _, au := range []h264.AVCC{seiTestAccessUnit(), {{9, 16}, {6, 5, 0}}, {{0x41, 0x88}}} {
+		payload, err := au.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		track.Samples = append(track.Samples, &fmp4.Sample{Duration: 3000, Payload: payload})
+	}
+	part := fmp4.Part{Tracks: []*fmp4.PartTrack{track}}
+	if err := part.Marshal(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTestClip(t, out, ClipInput{Path: src, End: time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	_, parts := recordingParts(t, out)
+	samples := parts[0].Tracks[0].Samples
+	if len(samples) != 2 || samples[0].Duration != 6000 || !bytes.Contains(samples[0].Payload, []byte(idrMarker)) || bytes.Contains(samples[0].Payload, []byte(seiMarker)) {
+		t.Errorf("expected two pictures and the second at tick 6000, got %d samples", len(samples))
+	}
 }

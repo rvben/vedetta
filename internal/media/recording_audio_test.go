@@ -325,7 +325,7 @@ func TestG711RecordingTimelineDiscontinuities(t *testing.T) {
 		out := filepath.Join(t.TempDir(), method+".mp4")
 		switch method {
 		case "trim":
-			err = TrimMP4(path, out, 0, 5*time.Second)
+			err = writeTestClip(t, out, ClipInput{Path: path, End: 5 * time.Second})
 		case "stream":
 			var f *os.File
 			f, err = os.Create(out)
@@ -334,7 +334,7 @@ func TestG711RecordingTimelineDiscontinuities(t *testing.T) {
 				f.Close()
 			}
 		case "concat":
-			err = ConcatMP4([]string{path}, out, 0, 0)
+			err = writeTestClip(t, out, ClipInput{Path: path, End: time.Hour})
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -515,7 +515,7 @@ func TestG711RecordingRealVideoAndRecompression(t *testing.T) {
 	}
 	_, recordedParts := recordingParts(t, recording)
 	trim := filepath.Join(dir, "trim.mp4")
-	if err := TrimMP4(recording, trim, 0, 4*time.Second); err != nil {
+	if err := writeTestClip(t, trim, ClipInput{Path: recording, End: 4 * time.Second}); err != nil {
 		t.Fatal(err)
 	}
 	_, trimmedParts := recordingParts(t, trim)

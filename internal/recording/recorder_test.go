@@ -135,45 +135,30 @@ func TestSaveClip_CancelledContextAbortsBeforeExtraction(t *testing.T) {
 
 func TestSaveClip_DirCreationError_ReturnsError(t *testing.T) {
 	rec, _ := newTestRecorder(t)
-
-	segDir := filepath.Join(rec.config.Path, "cam1", "segments")
-	if err := os.MkdirAll(segDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	dummyPath := filepath.Join(segDir, "2026-01-01_00-00-00.mp4")
-	if err := os.WriteFile(dummyPath, []byte("data"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	now := time.Now()
-	rec.db.SaveSegment(storage.SegmentRecord{
-		Camera:    "cam1",
-		Path:      dummyPath,
-		StartTime: now.Add(-5 * time.Minute),
-		EndTime:   now,
-		SizeBytes: 4,
-	})
-
-	// Block clip directory creation by placing a regular file where the directory should be
-	clipsDateDir := filepath.Join(rec.config.Path, "cam1", "clips", now.Format("2006-01-02"))
-	if err := os.MkdirAll(filepath.Dir(clipsDateDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(clipsDateDir, []byte("blocker"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
+	// Saving just after midnight still targets the event's calendar day.
+	now := time.Date(2026, time.January, 2, 0, 0, 30, 0, time.Local)
 	event := camera.Event{
 		ID:         "test-3",
 		CameraName: "cam1",
 		Label:      "person",
-		Timestamp:  now.Add(-1 * time.Minute),
+		Timestamp:  now.Add(-time.Minute),
+	}
+	path := writeDummySegment(t, rec.config.Path, event.CameraName, event.Timestamp, 4)
+	mustSaveSegmentRecord(t, rec.db, event.CameraName, path, event.Timestamp, 4)
+
+	// A regular file prevents MkdirAll from creating the clip directory.
+	clipDir := filepath.Join(rec.config.Path, event.CameraName, "clips", "2026-01-01")
+	if err := os.MkdirAll(filepath.Dir(clipDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(clipDir, []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
-	_, err := rec.SaveClip(context.Background(), event)
-	if err == nil {
-		t.Error("expected error for clip dir creation failure, got nil")
+	_, err := rec.SaveClip(t.Context(), event)
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != clipDir || pathErr.Op != "mkdir" {
+		t.Fatalf("expected mkdir failure at %q, got %v", clipDir, err)
 	}
 }
 

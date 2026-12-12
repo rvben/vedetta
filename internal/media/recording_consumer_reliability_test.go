@@ -110,7 +110,7 @@ func waitDrained(t *testing.T, rc *RecordingConsumer) {
 func TestRecordingConsumer_TruncatedSegmentRegistersOnlyDurableMedia(t *testing.T) {
 	dir := t.TempDir()
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.SetSegmentRemovedHook(stub.delete)
 
 	// Two GOPs: the first is flushed when the second keyframe arrives, the
@@ -150,7 +150,7 @@ func TestRecordingConsumer_TruncatedSegmentRegistersOnlyDurableMedia(t *testing.
 func TestRecordingConsumer_EmptySegmentRemovesItsRow(t *testing.T) {
 	dir := t.TempDir()
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.SetSegmentRemovedHook(stub.delete)
 
 	// Non-keyframes only: the segment file is created and registered, but the
@@ -172,7 +172,7 @@ func TestRecordingConsumer_EmptySegmentRemovesItsRow(t *testing.T) {
 func TestRecordingConsumer_PanicDiscardRemovesItsRow(t *testing.T) {
 	dir := t.TempDir()
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.SetSegmentRemovedHook(stub.delete)
 
 	rc.OnVideoRTP(h264TestPacket(1, 0, 0x65))
@@ -208,7 +208,7 @@ func TestRecordingConsumer_PanicDiscardRemovesItsRow(t *testing.T) {
 func TestRecordingConsumer_QueueOverflowCountsDropsAndClosesSegment(t *testing.T) {
 	dir := t.TempDir()
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.SetSegmentRemovedHook(stub.delete)
 	defer rc.Close()
 
@@ -249,7 +249,7 @@ func TestRecordingConsumer_QueueOverflowCountsDropsAndClosesSegment(t *testing.T
 // create may be outstanding per consumer.
 func TestRecordingConsumer_StalledCreate_SingleOutstandingAttempt(t *testing.T) {
 	dir := t.TempDir()
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), nil)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), nil)
 	defer rc.Close()
 
 	block := make(chan struct{})
@@ -295,7 +295,7 @@ func TestRecordingConsumer_StalledCreate_SingleOutstandingAttempt(t *testing.T) 
 func TestRecordingConsumer_SustainedDrops_DoNotThrashSegments(t *testing.T) {
 	dir := t.TempDir()
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.SetSegmentRemovedHook(stub.delete)
 	defer rc.Close()
 
@@ -346,7 +346,7 @@ func TestRecordingConsumer_SustainedDrops_DoNotThrashSegments(t *testing.T) {
 func TestRecordingConsumer_DropBeforeFirstKeyframe_KeepsSegment(t *testing.T) {
 	dir := t.TempDir()
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.SetSegmentRemovedHook(stub.delete)
 	defer rc.Close()
 

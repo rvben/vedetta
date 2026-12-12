@@ -290,9 +290,9 @@ func (sr *SegmentRecorder) recordLoop(ctx context.Context, cameraName, rtspURL, 
 	source := sr.hub.GetOrCreate(rtspURL)
 
 	// Wait for connection and track info
-	var videoTrack *rtsp.TrackInfo
+	var videoTrack, audioTrack *rtsp.TrackInfo
 	for {
-		videoTrack = source.VideoTrack()
+		videoTrack, audioTrack = source.Tracks()
 		if videoTrack != nil {
 			break
 		}
@@ -302,8 +302,6 @@ func (sr *SegmentRecorder) recordLoop(ctx context.Context, cameraName, rtspURL, 
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	audioTrack := source.AudioTrack()
-
 	slog.Info("starting native recording",
 		"camera", cameraName,
 		"video", videoTrack.Codec,
@@ -317,7 +315,7 @@ func (sr *SegmentRecorder) recordLoop(ctx context.Context, cameraName, rtspURL, 
 
 	db := sr.db
 	build := func() (*media.RecordingConsumer, bool) {
-		rc := media.NewRecordingConsumer(segDir, cameraName, segmentLen, source.VideoTrack(), source.AudioTrack(), sr.disk, func(info media.SegmentInfo) {
+		rc := media.NewRecordingConsumer(segDir, cameraName, segmentLen, source, sr.disk, func(info media.SegmentInfo) {
 			rec := storage.SegmentRecord{
 				Camera:    info.Camera,
 				Path:      info.Path,

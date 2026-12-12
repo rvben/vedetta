@@ -11,6 +11,13 @@ import (
 	"github.com/rvben/vedetta/internal/rtsp"
 )
 
+func recordingSource(video, audio *rtsp.TrackInfo) *rtsp.Source {
+	src := rtsp.NewSource("rtsp://camera.invalid/stream")
+	src.SetVideoTrack(video)
+	src.SetAudioTrack(audio)
+	return src
+}
+
 func testDisk(t *testing.T) *DiskSpace {
 	return NewDiskSpace(t.TempDir())
 }
@@ -31,7 +38,7 @@ func TestRecordingConsumer_StalledSegmentCreate_PausesNotWedges(t *testing.T) {
 		PPS:       []byte{0x68, 0xce, 0x38, 0x80},
 	}
 
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, video, nil, testDisk(t), nil)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(video, nil), testDisk(t), nil)
 	defer rc.Close()
 
 	block := make(chan struct{})
@@ -75,7 +82,7 @@ func TestRecordingConsumer_SegmentCallback(t *testing.T) {
 	var mu sync.Mutex
 	var segments []SegmentInfo
 
-	rc := NewRecordingConsumer(dir, "test-cam", time.Second, video, nil, testDisk(t), func(info SegmentInfo) {
+	rc := NewRecordingConsumer(dir, "test-cam", time.Second, recordingSource(video, nil), testDisk(t), func(info SegmentInfo) {
 		mu.Lock()
 		segments = append(segments, info)
 		mu.Unlock()
@@ -106,7 +113,7 @@ func TestRecordingConsumer_TimestampGapRotatesSegment(t *testing.T) {
 
 	var mu sync.Mutex
 	latest := map[string]SegmentInfo{} // upsert-by-path, like the DB
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, video, nil, testDisk(t), func(info SegmentInfo) {
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(video, nil), testDisk(t), func(info SegmentInfo) {
 		mu.Lock()
 		latest[info.Path] = info
 		mu.Unlock()
@@ -148,7 +155,7 @@ func TestRecordingConsumer_TimestampGapRotatesSegment(t *testing.T) {
 func TestRecordingConsumer_Close_NilWriter(t *testing.T) {
 	dir := t.TempDir()
 
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, nil, nil, testDisk(t), nil)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(nil, nil), testDisk(t), nil)
 	rc.Close() // should not panic
 }
 
@@ -158,7 +165,7 @@ func TestRecordingConsumer_OnDisconnect_ClosesSegment(t *testing.T) {
 	var mu sync.Mutex
 	var segments []SegmentInfo
 
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, nil, nil, testDisk(t), func(info SegmentInfo) {
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(nil, nil), testDisk(t), func(info SegmentInfo) {
 		mu.Lock()
 		segments = append(segments, info)
 		mu.Unlock()
@@ -173,7 +180,7 @@ func TestRecordingConsumer_SegmentDir_Created(t *testing.T) {
 	base := t.TempDir()
 	segDir := filepath.Join(base, "nested", "segments")
 
-	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, nil, nil, testDisk(t), nil)
+	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, recordingSource(nil, nil), testDisk(t), nil)
 	rc.Close()
 
 	if _, err := os.Stat(segDir); os.IsNotExist(err) {
@@ -185,7 +192,7 @@ func TestRecordingConsumer_PausedState(t *testing.T) {
 	dir := t.TempDir()
 	disk := testDisk(t)
 
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, nil, nil, disk, nil)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(nil, nil), disk, nil)
 	defer rc.Close()
 
 	if rc.Paused() {
@@ -228,7 +235,7 @@ func TestRecordingConsumer_PanicDuringDecodeKeepsConsumerAlive(t *testing.T) {
 		SPS:       []byte{0x67, 0x42, 0x00, 0x0a, 0xf8, 0x41, 0xa2},
 		PPS:       []byte{0x68, 0xce, 0x38, 0x80},
 	}
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, video, nil, testDisk(t), nil)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(video, nil), testDisk(t), nil)
 
 	// Three poison packets: each panics inside the real decode path.
 	for i := 0; i < 3; i++ {
@@ -271,7 +278,7 @@ func TestRecordingConsumer_EnsureSegmentError_PausesAfterRepeatedFailures(t *tes
 		PPS:       []byte{0x68, 0xce, 0x38, 0x80},
 	}
 
-	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, video, nil, testDisk(t), nil)
+	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, recordingSource(video, nil), testDisk(t), nil)
 	defer rc.Close()
 
 	// Send enough video packets to trigger 3+ ensureSegment failures

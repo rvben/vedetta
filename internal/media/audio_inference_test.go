@@ -26,7 +26,7 @@ func TestStalledAudioInferencePreservesRecording(t *testing.T) {
 	track := &rtsp.TrackInfo{Codec: "PCMA", ClockRate: 8000, ChannelCount: 1, PayloadType: 8}
 	record := func(inference bool) []byte {
 		source := rtsp.NewSource("rtsp://test.invalid/stream")
-		rc := NewRecordingConsumer(t.TempDir(), "test", time.Minute, reliabilityVideoTrack(), track, testDiskNoFloor(t), nil)
+		rc := NewRecordingConsumer(t.TempDir(), "test", time.Minute, recordingSource(reliabilityVideoTrack(), track), testDiskNoFloor(t), nil)
 		t.Cleanup(rc.Close)
 		source.AddConsumer(rc)
 		var analysis *audio.Consumer

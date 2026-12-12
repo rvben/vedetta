@@ -923,6 +923,47 @@ func TestWriteAudioBlockedUntilKeyframe(t *testing.T) {
 	}
 }
 
+func TestHandleOfferUsesReconnectedCameraProfile(t *testing.T) {
+	const url = "rtsp://camera.invalid/stream"
+	hub := rtsp.NewHub(t.Context())
+	defer hub.Close()
+	src := rtsp.NewSource(url)
+	hub.SetSourceForTest(url, src)
+	src.SetVideoTrack(h264Params())
+	src.SimulateReconnectForTest()
+	src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", IsVideo: true})
+	sm := NewStreamManager(hub, nil)
+	defer sm.Close()
+
+	client, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	if _, err := client.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := client.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The camera sends the new parameter sets after negotiation starts.
+	timer := time.AfterFunc(100*time.Millisecond, func() {
+		src.SimulateVideoRTPForTest(&rtp.Packet{Payload: []byte{0x67, 0x64, 0, 0x1f}})
+		src.SimulateVideoRTPForTest(&rtp.Packet{Payload: []byte{0x68, 0xee}})
+	})
+	defer timer.Stop()
+	answer, err := sm.HandleOffer("test-cam", url, offer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(answer.SDP, "profile-level-id=64001f") {
+		t.Fatalf("expected the new camera profile 64001f, got %v", profileLevelIDRegex.FindAllString(answer.SDP, -1))
+	}
+}
+
 func TestSDPOfferAnswerExchange(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

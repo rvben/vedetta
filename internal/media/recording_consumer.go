@@ -81,13 +81,13 @@ type rtpMsg struct {
 // RecordingConsumer implements rtsp.Consumer and writes RTP packets to fMP4 segments.
 // Packets are buffered via a channel so the RTSP reader goroutine is never blocked.
 type RecordingConsumer struct {
-	camera     string
-	segLen     time.Duration
-	videoTrack *rtsp.TrackInfo
-	audioTrack *rtsp.TrackInfo
-	onSegment  func(SegmentInfo)
-	segDir     string
-	disk       *DiskSpace
+	camera    string
+	segLen    time.Duration
+	source    *rtsp.Source
+	hasVideo  bool
+	onSegment func(SegmentInfo)
+	segDir    string
+	disk      *DiskSpace
 
 	// onSegmentRemoved retracts the DB row written when a segment file was
 	// created, for the paths that delete the file again.
@@ -168,7 +168,7 @@ type RecordingConsumer struct {
 
 // NewRecordingConsumer creates a consumer that records to rotating fMP4 segments.
 // onSegment is called when each segment completes (for DB registration).
-func NewRecordingConsumer(segDir, camera string, segLen time.Duration, video, audio *rtsp.TrackInfo, disk *DiskSpace, onSegment func(SegmentInfo)) *RecordingConsumer {
+func NewRecordingConsumer(segDir, camera string, segLen time.Duration, source *rtsp.Source, disk *DiskSpace, onSegment func(SegmentInfo)) *RecordingConsumer {
 	if err := os.MkdirAll(segDir, 0o755); err != nil {
 		slog.Error("failed to create segment directory", "camera", camera, "error", err)
 	}
@@ -176,8 +176,8 @@ func NewRecordingConsumer(segDir, camera string, segLen time.Duration, video, au
 	rc := &RecordingConsumer{
 		camera:        camera,
 		segLen:        segLen,
-		videoTrack:    video,
-		audioTrack:    audio,
+		source:        source,
+		hasVideo:      source.VideoTrack() != nil,
 		onSegment:     onSegment,
 		segDir:        segDir,
 		disk:          disk,
@@ -263,7 +263,7 @@ func (rc *RecordingConsumer) OnAudioRTP(pkt *rtp.Packet) {
 		rc.noteDrop()
 		return
 	}
-	if rc.videoTrack == nil || len(rc.pktCh) >= recordingQueueDepth/2 || rc.idle.Load() {
+	if !rc.hasVideo || len(rc.pktCh) >= recordingQueueDepth/2 || rc.idle.Load() {
 		rc.signal()
 	}
 }
@@ -722,8 +722,11 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 	path := rc.segPath
 	resultCh := make(chan writerResult, 1)
 	rc.createPending.Store(true)
+	// A writer can open long after attachment, across a reconnect or a
+	// timestamp gap. Include parameters learned since the previous file.
+	video, audio := rc.source.Tracks()
 	go func() {
-		w, err := rc.newWriter(path, rc.videoTrack, rc.audioTrack)
+		w, err := rc.newWriter(path, video, audio)
 		resultCh <- writerResult{w, err}
 	}()
 

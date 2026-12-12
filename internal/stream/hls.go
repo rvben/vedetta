@@ -657,7 +657,7 @@ func (m *HLSManager) createOrCurrentLocked(rtspURL string) *hlsConsumer {
 		c.detachFromSource(c)
 		delete(m.consumers, rtspURL)
 	}
-	video, audio := source.VideoTrack(), source.AudioTrack()
+	video, audio := source.Tracks()
 	c := newHLSConsumer(video, audio)
 	c.attachToSource(source, c)
 	c.label = rtsp.SanitizeURL(rtspURL)

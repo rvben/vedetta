@@ -1,0 +1,149 @@
+package rtsp
+
+import (
+	"bytes"
+	"context"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/pion/rtp"
+)
+
+func describeH264(s *Source, sps, pps []byte) {
+	s.extractTracks(&description.Session{Medias: []*description.Media{{
+		Type:    description.MediaTypeVideo,
+		Formats: []format.Format{&format.H264{PayloadTyp: 96, SPS: sps, PPS: pps}},
+	}}})
+}
+
+func TestVideoTrackSnapshotWhileLearningParameters(t *testing.T) {
+	s := NewSource("rtsp://camera.invalid/stream")
+	describeH264(s, nil, nil)
+	initial := s.VideoTrack()
+	sps := []byte{0x67, 0x64, 0, 0x29}
+	s.fanOutVideo(&rtp.Packet{Payload: sps})
+	partial := s.VideoTrack()
+	pps := []byte{0x68, 0xee}
+	s.fanOutVideo(&rtp.Packet{Payload: pps})
+	// The RTSP client can reuse both payloads after fan-out returns.
+	clear(sps)
+	clear(pps)
+	if len(initial.SPS) != 0 || len(initial.PPS) != 0 || len(partial.SPS) != 4 || len(partial.PPS) != 0 {
+		t.Fatal("in-band learning changed a track already handed to a consumer")
+	}
+	complete := s.VideoTrack()
+	s.notifyDisconnect()
+	if !bytes.Equal(complete.SPS, []byte{0x67, 0x64, 0, 0x29}) || !bytes.Equal(complete.PPS, []byte{0x68, 0xee}) || complete.PayloadType != 96 {
+		t.Fatalf("lost negotiated parameters on an existing snapshot: %+v", complete)
+	}
+	if cached := s.VideoTrack(); cached == nil || !bytes.Equal(cached.SPS, complete.SPS) || !bytes.Equal(cached.PPS, complete.PPS) {
+		t.Fatal("consumers attaching during backoff lost the last known decoder parameters")
+	}
+}
+
+func TestWaitForVideoParamsAfterReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSource("rtsp://camera.invalid/stream")
+		describeH264(s, []byte{0x67, 0x42, 0, 0x1f}, []byte{0x68, 0xce})
+		if !s.WaitForVideoParams(t.Context()) {
+			t.Fatal("initial SDP should be ready")
+		}
+		s.notifyDisconnect()
+		describeH264(s, nil, nil)
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		const viewers = 3
+		ready := make(chan bool, viewers)
+		for range viewers {
+			go func() { ready <- s.WaitForVideoParams(ctx) }()
+		}
+		synctest.Wait()
+		if len(ready) != 0 {
+			t.Fatal("viewers accepted readiness from the previous connection")
+		}
+		sps := []byte{0x67, 0x64, 0, 0x29}
+		s.fanOutVideo(&rtp.Packet{Payload: sps})
+		synctest.Wait()
+		if len(ready) != 0 {
+			t.Fatal("SPS without a new PPS released viewers")
+		}
+		s.fanOutVideo(&rtp.Packet{Payload: []byte{0x68, 0xee}})
+		for range viewers {
+			if !<-ready {
+				t.Fatal("viewer timed out waiting for the new pair")
+			}
+		}
+		if vt := s.VideoTrack(); !bytes.Equal(vt.SPS, sps) || !bytes.Equal(vt.PPS, []byte{0x68, 0xee}) {
+			t.Fatalf("unexpected reconnected track: %+v", vt)
+		}
+	})
+}
+
+func TestWaitForVideoParamsAcrossDisconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSource("rtsp://camera.invalid/stream")
+		describeH264(s, []byte{0x67, 0x42, 0, 0x1f}, []byte{0x68, 0xce})
+		s.notifyDisconnect()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		canceled := make(chan bool, 1)
+		waiting := make(chan bool, 1)
+		go func() { canceled <- s.WaitForVideoParams(ctx) }()
+		go func() { waiting <- s.WaitForVideoParams(t.Context()) }()
+		synctest.Wait()
+		cancel()
+		if <-canceled {
+			t.Fatal("disconnected source reported ready")
+		}
+		describeH264(s, nil, nil)
+		s.notifyDisconnect()
+		synctest.Wait()
+		if len(waiting) != 0 {
+			t.Fatal("incomplete connection released a waiting viewer")
+		}
+		describeH264(s, []byte{0x67, 0x64, 0, 0x29}, []byte{0x68, 0xee})
+		if !<-waiting {
+			t.Fatal("new SDP did not release a viewer waiting across reconnects")
+		}
+	})
+}
+
+func TestReconnectDropsTracksOmittedFromNewDescription(t *testing.T) {
+	s := NewSource("rtsp://camera.invalid/stream")
+	describeH264(s, []byte{0x67, 0x42, 0, 0x1f}, []byte{0x68, 0xce})
+	s.SetAudioTrack(&TrackInfo{Codec: "PCMU", ClockRate: 8000})
+	s.notifyDisconnect()
+	describeH264(s, []byte{0x67, 0x64, 0, 0x29}, []byte{0x68, 0xee})
+	if s.AudioTrack() != nil {
+		t.Error("video-only SDP retained the previous audio track")
+	}
+	s.notifyDisconnect()
+	s.extractTracks(&description.Session{})
+	if s.VideoTrack() != nil {
+		t.Error("SDP without H264 retained the previous video track")
+	}
+}
+
+func TestWaitForVideoParamsRecoversFromShortSPS(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSource("rtsp://camera.invalid/stream")
+		describeH264(s, nil, nil)
+		s.fanOutVideo(&rtp.Packet{Payload: []byte{0x67, 0x64}})
+		s.fanOutVideo(&rtp.Packet{Payload: []byte{0x68, 0xee}})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if s.WaitForVideoParams(ctx) {
+			t.Fatal("SPS without a profile-level-id reported ready")
+		}
+		s.fanOutVideo(&rtp.Packet{Payload: []byte{0x67, 0x64, 0, 0x29}})
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if !s.WaitForVideoParams(ctx) {
+			t.Fatal("truncated SPS prevented learning a usable pair")
+		}
+	})
+}

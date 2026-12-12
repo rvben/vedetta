@@ -881,16 +881,16 @@ func (sm *StreamManager) HandleOffer(cameraName, rtspURL string, offer webrtc.Se
 	// Chrome configures a Baseline decoder, rejects every frame, and ICE
 	// fails after ~30s.
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	source.WaitForVideoParams(waitCtx)
+	video, audio, _ := source.WaitForTracks(waitCtx)
 	waitCancel()
 	var (
 		spsForLog, ppsForLog []byte
 		cameraPLI            string
 	)
-	if vt := source.VideoTrack(); vt != nil && len(vt.SPS) >= 4 {
-		cameraPLI = clampLevelIDC(hex.EncodeToString(vt.SPS[1:4]))
+	if video != nil && len(video.SPS) >= 4 {
+		cameraPLI = clampLevelIDC(hex.EncodeToString(video.SPS[1:4]))
 		sdpFmtpLine = fmt.Sprintf("level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=%s", cameraPLI)
-		spsForLog, ppsForLog = vt.SPS, vt.PPS
+		spsForLog, ppsForLog = video.SPS, video.PPS
 	}
 	slog.Info("WebRTC offer received",
 		"camera", cameraName,
@@ -944,7 +944,8 @@ func (sm *StreamManager) HandleOffer(cameraName, rtspURL string, offer webrtc.Se
 	// Use the camera's actual codec when it's G.711-compatible. Otherwise
 	// register PCMU as a placeholder: it keeps the m=audio negotiation alive
 	// (non-zero port, included in BUNDLE) without forcing us to transcode.
-	audioCodec := audioCodecForTrack(source.AudioTrack())
+	audioCodec := audioCodecForTrack(audio)
+	audioPassthrough := audioCodec != nil
 	if audioCodec == nil {
 		audioCodec = &webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{
@@ -958,7 +959,6 @@ func (sm *StreamManager) HandleOffer(cameraName, rtspURL string, offer webrtc.Se
 	if err := me.RegisterCodec(*audioCodec, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, fmt.Errorf("register audio codec: %w", err)
 	}
-	audioPassthrough := audioCodecForTrack(source.AudioTrack()) != nil
 
 	// Force IPv4 only — IPv6 UDP causes packet loss on some networks
 	se := webrtc.SettingEngine{}
@@ -1019,13 +1019,9 @@ func (sm *StreamManager) HandleOffer(cameraName, rtspURL string, offer webrtc.Se
 			peer.statsCancel()
 		}
 	}()
-	if vt := source.VideoTrack(); vt != nil {
-		if len(vt.SPS) > 0 {
-			peer.sps = append([]byte(nil), vt.SPS...)
-		}
-		if len(vt.PPS) > 0 {
-			peer.pps = append([]byte(nil), vt.PPS...)
-		}
+	if video != nil {
+		peer.sps = append([]byte(nil), video.SPS...)
+		peer.pps = append([]byte(nil), video.PPS...)
 	}
 
 	// Add audio track if the camera's audio is browser-compatible (G.711).
@@ -1045,7 +1041,7 @@ func (sm *StreamManager) HandleOffer(cameraName, rtspURL string, offer webrtc.Se
 			slog.Warn("failed to add audio track, continuing without audio", "error", err)
 		} else {
 			peer.audio = &trackState{track: audioTrack}
-			slog.Info("WebRTC audio enabled", "camera", cameraName, "codec", source.AudioTrack().Codec)
+			slog.Info("WebRTC audio enabled", "camera", cameraName, "codec", audio.Codec)
 		}
 	} else {
 		if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{

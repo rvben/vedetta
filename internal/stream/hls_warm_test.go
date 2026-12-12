@@ -3,6 +3,7 @@ package stream
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rvben/vedetta/internal/rtsp"
@@ -141,6 +142,31 @@ func TestSetWarmURLsWarmsAfterParamsAndUnwarms(t *testing.T) {
 	if consumerCount(m) != 0 {
 		t.Error("unwarming must drop the warm consumer")
 	}
+}
+
+func TestWarmHLSWaitsForReconnectedTrack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const url = "rtsp://camera.invalid/stream"
+		hub := rtsp.NewHub(t.Context())
+		defer hub.Close()
+		src := rtsp.NewSource(url)
+		hub.SetSourceForTest(url, src)
+		src.SetVideoTrack(h264Params())
+		src.SimulateReconnectForTest()
+		src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", IsVideo: true})
+		m := NewHLSManager(hub)
+		defer m.Close()
+		m.SetWarmURLs([]string{url})
+		synctest.Wait()
+		if consumerCount(m) != 0 {
+			t.Fatal("warm HLS attached before the reconnected stream supplied its parameters")
+		}
+		src.SetVideoTrack(h264Params())
+		synctest.Wait()
+		if consumerCount(m) != 1 || src.ConsumerCount() != 1 {
+			t.Fatal("expected a single warm consumer after the new parameters arrived")
+		}
+	})
 }
 
 func TestGetOrCreateWarmRespectsMembership(t *testing.T) {

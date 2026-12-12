@@ -36,7 +36,7 @@ func TestRecordingConsumer_RotationWaitsForAKeyframe(t *testing.T) {
 	const segLen = 50 * time.Millisecond
 	const frame = 4500 // 90 kHz ticks, 1/20 s: not the writer's fallback duration
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 
 	sendFrame(t, rc, markedFrame(1, 0*frame, idrSlice, 0xA1))
 	sendFrame(t, rc, markedFrame(2, 1*frame, deltaSlice, 0xA2))
@@ -110,7 +110,7 @@ func TestRecordingConsumer_RotationStopsWaitingAfterTheGrace(t *testing.T) {
 	const segLen = 50 * time.Millisecond
 	const grace = 150 * time.Millisecond
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.keyframeGrace = grace
 
 	sendFrame(t, rc, markedFrame(1, 0, idrSlice, 0xA1))
@@ -145,7 +145,7 @@ func TestRecordingConsumer_RotationDoesNotWaitForVideoThatStopped(t *testing.T) 
 	const segLen = 50 * time.Millisecond
 	const grace = 400 * time.Millisecond
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.keyframeGrace = grace
 
 	sendFrame(t, rc, markedFrame(1, 0, idrSlice, 0xA1))
@@ -183,7 +183,7 @@ func TestRecordingConsumer_RotationDoesNotWaitForFramesThatNeverComplete(t *test
 	const segLen = 50 * time.Millisecond
 	const grace = 50 * time.Millisecond
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.keyframeGrace = grace
 
 	sendFrame(t, rc, markedFrame(1, 0, idrSlice, 0xA1))
@@ -235,7 +235,7 @@ func TestRecordingConsumer_RotationKeepsTheFragmentedFrameAfterTheKeyframe(t *te
 	const segLen = 50 * time.Millisecond
 	const frame = 4500
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 
 	sendFrame(t, rc, markedFrame(1, 0*frame, idrSlice, 0xA1))
 	sendFrame(t, rc, markedFrame(2, 1*frame, deltaSlice, 0xA2))
@@ -286,7 +286,7 @@ func TestRecordingConsumer_RotationCarriesAKeyframeAcrossTheGraceDeadline(t *tes
 	const segLen = 400 * time.Millisecond
 	const grace = 300 * time.Millisecond
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	rc.keyframeGrace = grace
 
 	sendFrame(t, rc, markedFrame(1, 0, idrSlice, 0xA1))
@@ -328,7 +328,7 @@ func TestRecordingConsumer_RotationCarriesAKeyframeAcrossTheGraceDeadline(t *tes
 func TestRecordingConsumer_TimestampGapKeepsTheFragmentedKeyframe(t *testing.T) {
 	withoutBackstop(t)
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 
 	sendFrame(t, rc, markedFrame(1, 0, idrSlice, 0xA1))
 	sendFrame(t, rc, markedFrame(2, 3000, deltaSlice, 0xA2))
@@ -369,7 +369,7 @@ func TestRecordingConsumer_TimestampGapKeepsTheLastFrameBeforeIt(t *testing.T) {
 	withoutBackstop(t)
 	const frame = 4500 // 90 kHz ticks, 1/20 s: not the writer's fallback duration
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 
 	sendFrame(t, rc, markedFrame(1, 0, idrSlice, 0xA1))
 	sendFrame(t, rc, markedFrame(2, frame, deltaSlice, 0xA2))

@@ -423,7 +423,7 @@ func (rs *RTSPServer) initLateCamera(name string, cs *cameraStream) {
 
 // buildDescription constructs an SDP description from a Source's track info.
 func buildDescription(source *rtsp.Source) (*description.Session, *description.Media, *description.Media) {
-	vt := source.VideoTrack()
+	vt, at := source.Tracks()
 	if vt == nil {
 		return nil, nil, nil
 	}
@@ -454,7 +454,6 @@ func buildDescription(source *rtsp.Source) (*description.Session, *description.M
 		medias = append(medias, videoMedia)
 	}
 
-	at := source.AudioTrack()
 	if at != nil {
 		switch at.Codec {
 		case "AAC":

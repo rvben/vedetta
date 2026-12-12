@@ -29,7 +29,7 @@ func TestRecordingConsumer_CloseDuringFanOutIsSafe(t *testing.T) {
 	video := closeTestVideoTrack()
 
 	for i := 0; i < 100; i++ {
-		rc := NewRecordingConsumer(dir, "test-cam", time.Minute, video, nil, testDisk(t), nil)
+		rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(video, nil), testDisk(t), nil)
 
 		var wg sync.WaitGroup
 		start := make(chan struct{})
@@ -58,7 +58,7 @@ func TestRecordingConsumer_CloseDuringFanOutIsSafe(t *testing.T) {
 // connection goroutine here, where H1 established there is no recovery.
 func TestRecordingConsumer_SendPastTheGuardAfterCloseIsSafe(t *testing.T) {
 	dir := t.TempDir()
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, closeTestVideoTrack(), nil, testDisk(t), nil)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(closeTestVideoTrack(), nil), testDisk(t), nil)
 
 	rc.Close()
 
@@ -83,7 +83,7 @@ func TestRecordingConsumer_SendPastTheGuardAfterCloseIsSafe(t *testing.T) {
 // paths, so a double call must be a no-op rather than "close of closed channel".
 func TestRecordingConsumer_CloseIsIdempotent(t *testing.T) {
 	dir := t.TempDir()
-	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, closeTestVideoTrack(), nil, testDisk(t), nil)
+	rc := NewRecordingConsumer(dir, "test-cam", time.Minute, recordingSource(closeTestVideoTrack(), nil), testDisk(t), nil)
 
 	rc.OnVideoRTP(h264TestPacket(1, 0, 0x65))
 	rc.Close()

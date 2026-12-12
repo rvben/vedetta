@@ -86,7 +86,7 @@ func TestRecordingConsumer_WriteOutageIsReportedOnceUntilItEnds(t *testing.T) {
 		SPS: []byte{0x67, 0x42, 0x00, 0x0a, 0xf8, 0x41, 0xa2},
 		PPS: []byte{0x68, 0xce, 0x38, 0x80},
 	}
-	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, video, nil, testDiskNoFloor(t), nil)
+	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, recordingSource(video, nil), testDiskNoFloor(t), nil)
 	defer rc.Close()
 	logs := countLogMessages(t)
 
@@ -187,7 +187,7 @@ func TestRecordingConsumer_WriteOutageEndsWhenMediaIsWritten(t *testing.T) {
 		SPS: []byte{0x67, 0x42, 0x00, 0x0a, 0xf8, 0x41, 0xa2},
 		PPS: []byte{0x68, 0xce, 0x38, 0x80},
 	}
-	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, video, nil, testDiskNoFloor(t), nil)
+	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, recordingSource(video, nil), testDiskNoFloor(t), nil)
 	defer rc.Close()
 	logs := countLogMessages(t)
 
@@ -309,7 +309,7 @@ func outageTestConsumer(t *testing.T, segDir string) (*RecordingConsumer, func(k
 		SPS: []byte{0x67, 0x42, 0x00, 0x0a, 0xf8, 0x41, 0xa2},
 		PPS: []byte{0x68, 0xce, 0x38, 0x80},
 	}
-	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, video, nil, testDiskNoFloor(t), nil)
+	rc := NewRecordingConsumer(segDir, "test-cam", time.Minute, recordingSource(video, nil), testDiskNoFloor(t), nil)
 	t.Cleanup(rc.Close)
 	var ts uint32
 	return rc, func(keyframe bool, advance uint32) {

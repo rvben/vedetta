@@ -29,14 +29,15 @@ type Source struct {
 	// connection.
 	transport string
 
-	mu         sync.RWMutex
-	consumers  []Consumer
-	videoTrack *TrackInfo
-	audioTrack *TrackInfo
-	connected  bool
+	mu          sync.RWMutex
+	consumers   []Consumer
+	videoTrack  *TrackInfo
+	audioTrack  *TrackInfo
+	tracksStale bool
+	connected   bool
 
-	// paramsReady is closed once videoTrack holds a usable SPS+PPS pair, so
-	// WaitForVideoParams can block on a notification instead of polling.
+	// paramsReady wakes all current waiters. The track itself determines
+	// readiness, since a reconnect can replace it before a waiter runs.
 	paramsReady chan struct{}
 
 	// consumerPanics counts consumer callbacks that panicked and were detached.
@@ -197,10 +198,9 @@ func NewSourceWithTransport(url, transport string) *Source {
 // subsystem happens to open the stream first.
 func newSource(url, transport string, onDemand bool) *Source {
 	return &Source{
-		url:         url,
-		transport:   transport,
-		onDemand:    onDemand,
-		paramsReady: make(chan struct{}),
+		url:       url,
+		transport: transport,
+		onDemand:  onDemand,
 	}
 }
 
@@ -221,17 +221,19 @@ func protocolFor(transport string) *gortsplib.Protocol {
 	}
 }
 
-// signalParamsReadyLocked closes paramsReady the first time the video track has
-// a usable SPS+PPS pair. The caller must hold s.mu.
+// The NAL header and three profile-level-id bytes must all be present.
+const minSPSLength = 4
+
+func (s *Source) videoParamsReadyLocked() bool {
+	return !s.tracksStale && s.videoTrack != nil && len(s.videoTrack.SPS) >= minSPSLength && len(s.videoTrack.PPS) > 0
+}
+
+// The caller must hold s.mu. Incomplete tracks share the same waiters across
+// connection attempts until an SDP or in-band packet supplies both sets.
 func (s *Source) signalParamsReadyLocked() {
-	if s.videoTrack == nil || len(s.videoTrack.SPS) < 4 || len(s.videoTrack.PPS) == 0 {
-		return
-	}
-	select {
-	case <-s.paramsReady:
-		// already closed
-	default:
+	if s.paramsReady != nil && s.videoParamsReadyLocked() {
 		close(s.paramsReady)
+		s.paramsReady = nil
 	}
 }
 
@@ -281,7 +283,15 @@ func (s *Source) ConsumerCount() int {
 	return len(s.consumers)
 }
 
-// VideoTrack returns the video track info, or nil if not yet connected.
+// Tracks returns read-only snapshots from the same description. The last
+// known tracks remain available to consumers attaching during backoff.
+func (s *Source) Tracks() (video, audio *TrackInfo) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.videoTrack, s.audioTrack
+}
+
+// VideoTrack returns a read-only snapshot, or nil before a video track is known.
 func (s *Source) VideoTrack() *TrackInfo {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -299,6 +309,7 @@ func (s *Source) AudioTrack() *TrackInfo {
 func (s *Source) SetVideoTrack(ti *TrackInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.tracksStale = false
 	s.videoTrack = ti
 	s.signalParamsReadyLocked()
 }
@@ -329,17 +340,31 @@ func (s *Source) Connected() bool {
 // parameter sets are sniffed lets us advertise a profile that actually matches
 // what the camera is about to send.
 func (s *Source) WaitForVideoParams(ctx context.Context) bool {
-	s.mu.RLock()
-	ready := s.videoTrack != nil && len(s.videoTrack.SPS) >= 4 && len(s.videoTrack.PPS) > 0
-	s.mu.RUnlock()
-	if ready {
-		return true
-	}
-	select {
-	case <-ctx.Done():
-		return false
-	case <-s.paramsReady:
-		return true
+	_, _, ready := s.WaitForTracks(ctx)
+	return ready
+}
+
+// WaitForTracks returns a consistent snapshot for negotiation once the video
+// parameters are ready. On timeout it returns the last known tracks as a
+// fallback with ready=false, even if a disconnected track has both sets.
+func (s *Source) WaitForTracks(ctx context.Context) (video, audio *TrackInfo, ready bool) {
+	for {
+		s.mu.Lock()
+		ready = s.videoParamsReadyLocked()
+		if ready || ctx.Err() != nil {
+			video, audio = s.videoTrack, s.audioTrack
+			s.mu.Unlock()
+			return video, audio, ready
+		}
+		if s.paramsReady == nil {
+			s.paramsReady = make(chan struct{})
+		}
+		wake := s.paramsReady
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-wake:
+		}
 	}
 }
 
@@ -498,6 +523,7 @@ func (s *Source) notifyDisconnect() {
 	// flag the camera as flapping.
 	wasConnected := s.connected && !s.onDemand
 	s.connected = false
+	s.tracksStale = true
 	consumers := make([]Consumer, len(s.consumers))
 	copy(consumers, s.consumers)
 	var sinks []*atomic.Int64
@@ -592,6 +618,8 @@ func (s *Source) extractTracks(desc *description.Session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.tracksStale = false
+	s.videoTrack, s.audioTrack = nil, nil
 	for _, media := range desc.Medias {
 		for _, forma := range media.Formats {
 			switch f := forma.(type) {
@@ -830,9 +858,8 @@ func (s *Source) snapshotConsumers() []Consumer {
 // ignored because reassembling them just for learning would require buffering
 // across packets and parameter sets virtually never need fragmentation.
 //
-// Only the FIRST observed SPS/PPS wins. Updating mid-stream would invalidate
-// the profile-level-id already negotiated with active peers and trigger a
-// silent decoder mismatch — far worse than missing one parameter-set update.
+// The first usable SPS and PPS win. Changing them mid-stream would invalidate
+// the profile-level-id already negotiated with active peers.
 func (s *Source) maybeLearnParameterSets(pkt *rtp.Packet) {
 	if len(pkt.Payload) < 1 {
 		return
@@ -840,9 +867,9 @@ func (s *Source) maybeLearnParameterSets(pkt *rtp.Packet) {
 	var sps, pps []byte
 	switch pkt.Payload[0] & 0x1f {
 	case 7:
-		sps = append([]byte(nil), pkt.Payload...)
+		sps = pkt.Payload
 	case 8:
-		pps = append([]byte(nil), pkt.Payload...)
+		pps = pkt.Payload
 	case 24:
 		offset := 1
 		for offset+2 <= len(pkt.Payload) {
@@ -854,12 +881,12 @@ func (s *Source) maybeLearnParameterSets(pkt *rtp.Packet) {
 			inner := pkt.Payload[offset : offset+size]
 			switch inner[0] & 0x1f {
 			case 7:
-				if sps == nil {
-					sps = append([]byte(nil), inner...)
+				if sps == nil && len(inner) >= minSPSLength {
+					sps = inner
 				}
 			case 8:
 				if pps == nil {
-					pps = append([]byte(nil), inner...)
+					pps = inner
 				}
 			}
 			offset += size
@@ -870,15 +897,25 @@ func (s *Source) maybeLearnParameterSets(pkt *rtp.Packet) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.videoTrack == nil {
-		s.videoTrack = &TrackInfo{Codec: "H264", IsVideo: true, ClockRate: 90000, PayloadType: pkt.PayloadType}
+	current := s.videoTrack
+	learnSPS := len(sps) >= minSPSLength && (current == nil || len(current.SPS) < minSPSLength)
+	learnPPS := pps != nil && (current == nil || len(current.PPS) == 0)
+	if !learnSPS && !learnPPS {
+		return
 	}
-	if sps != nil && len(s.videoTrack.SPS) == 0 {
-		s.videoTrack.SPS = sps
+	// Readers retain the published snapshot after releasing s.mu. Copy
+	// newly learned bytes before the RTSP client reuses the packet buffer.
+	track := TrackInfo{Codec: "H264", IsVideo: true, ClockRate: 90000, PayloadType: pkt.PayloadType}
+	if current != nil {
+		track = *current
 	}
-	if pps != nil && len(s.videoTrack.PPS) == 0 {
-		s.videoTrack.PPS = pps
+	if learnSPS {
+		track.SPS = append([]byte(nil), sps...)
 	}
+	if learnPPS {
+		track.PPS = append([]byte(nil), pps...)
+	}
+	s.videoTrack = &track
 	s.signalParamsReadyLocked()
 }
 

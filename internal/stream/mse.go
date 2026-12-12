@@ -693,7 +693,8 @@ func (m *MSEManager) getOrCreateConsumer(cameraName, rtspURL string) *mseConsume
 		delete(m.consumers, rtspURL)
 	}
 
-	mc := newMSEConsumer(cameraName, source.VideoTrack(), source.AudioTrack())
+	video, audio := source.Tracks()
+	mc := newMSEConsumer(cameraName, video, audio)
 	m.consumers[rtspURL] = mc
 	mc.attachToSource(source, mc)
 

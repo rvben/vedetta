@@ -15,9 +15,9 @@ import (
 // can count the wake-ups a packet would cause.
 func idleConsumer(video *rtsp.TrackInfo) *RecordingConsumer {
 	return &RecordingConsumer{
-		videoTrack: video,
-		pktCh:      make(chan rtpMsg, recordingQueueDepth),
-		wake:       make(chan struct{}, 1),
+		hasVideo: video != nil,
+		pktCh:    make(chan rtpMsg, recordingQueueDepth),
+		wake:     make(chan struct{}, 1),
 	}
 }
 
@@ -141,7 +141,7 @@ func TestRecordingConsumer_AudioWaitsForVideoUnlessThereIsNone(t *testing.T) {
 func TestRecordingConsumer_NextFrameFlushesTheQueuedOne(t *testing.T) {
 	withoutBackstop(t)
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	defer rc.Close()
 
 	seq := uint16(0)
@@ -163,7 +163,7 @@ func TestRecordingConsumer_NextFrameFlushesTheQueuedOne(t *testing.T) {
 
 func TestRecordingConsumer_AudioOnlyStreamIsDrained(t *testing.T) {
 	withoutBackstop(t)
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, nil, nil, testDiskNoFloor(t), nil)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, recordingSource(nil, nil), testDiskNoFloor(t), nil)
 	defer rc.Close()
 
 	for seq := uint16(1); seq <= 20; seq++ {
@@ -177,7 +177,7 @@ func TestRecordingConsumer_AudioOnlyStreamIsDrained(t *testing.T) {
 // wake-up for the frame's first packet arms the backstop that takes them.
 func TestRecordingConsumer_BackstopDrainsWhatNothingElseWakes(t *testing.T) {
 	withBackstop(t, 300*time.Millisecond)
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), nil)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), nil)
 	defer rc.Close()
 
 	// Let the backstop armed at start run out, so only a wake-up can arm it.
@@ -200,7 +200,7 @@ func TestRecordingConsumer_BackstopDrainsWhatNothingElseWakes(t *testing.T) {
 // frame, which holds the end of the recording.
 func TestRecordingConsumer_CloseDrainsUnannouncedPackets(t *testing.T) {
 	withoutBackstop(t)
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), nil)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), nil)
 
 	rc.OnVideoRTP(h264TestPacket(1, 0, 0x65))
 	waitDrained(t, rc)
@@ -222,7 +222,7 @@ func TestRecordingConsumer_CloseDrainsUnannouncedPackets(t *testing.T) {
 func TestRecordingConsumer_DisconnectWritesTheQueuedTailFirst(t *testing.T) {
 	withoutBackstop(t)
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 	defer rc.Close()
 
 	// One wake-up at a time, so none is left pending to take the tail.
@@ -257,7 +257,7 @@ func TestRecordingConsumer_DisconnectWritesTheQueuedTailFirst(t *testing.T) {
 // kind starts it again.
 func TestRecordingConsumer_IdleLoopStopsPollingUntilAPacketArrives(t *testing.T) {
 	withBackstop(t, 5*time.Millisecond)
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, reliabilityVideoTrack(), nil, testDiskNoFloor(t), nil)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), nil)
 	defer rc.Close()
 
 	rc.OnVideoRTP(h264TestPacket(1, 0, 0x65))
@@ -320,7 +320,7 @@ func TestRecordingConsumer_RotationKeepsAFrameInOneSegment(t *testing.T) {
 	withoutBackstop(t)
 	const segLen = 50 * time.Millisecond
 	stub := newSegmentRecorderStub()
-	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, reliabilityVideoTrack(), nil, testDiskNoFloor(t), stub.save)
+	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
 
 	rc.OnVideoRTP(markedPacket(1, 0, 0xA1))
 	waitDrained(t, rc)

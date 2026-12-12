@@ -37,8 +37,9 @@ func newSessionTestRig(t *testing.T, ctx context.Context) *sessionTestRig {
 	// bookkeeping.
 	sr.Disk().SetThreshold(1, nil)
 
-	url := "rtsp://127.0.0.1:9/session-test"
-	src := hub.GetOrCreate(url)
+	url := "rtsp://camera.invalid/session-test"
+	src := rtsp.NewSource(url)
+	hub.SetSourceForTest(url, src)
 	src.SetVideoTrack(&rtsp.TrackInfo{
 		Codec:     "H264",
 		ClockRate: 90000,
@@ -47,6 +48,48 @@ func newSessionTestRig(t *testing.T, ctx context.Context) *sessionTestRig {
 		PPS:       []byte{0x68, 0xce, 0x38, 0x80},
 	})
 	return &sessionTestRig{sr: sr, src: src, url: url}
+}
+
+func TestSegmentRecorderKeepsLearnedParametersAcrossGap(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rig := newSessionTestRig(t, ctx)
+	params := rig.src.VideoTrack()
+	rig.src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", ClockRate: 90000, IsVideo: true})
+	rig.sr.StartRecording(ctx, "front", rig.url)
+	if !rig.waitConsumers(t, 1, 2*time.Second) {
+		t.Fatal("recorder never attached")
+	}
+
+	var seq uint16
+	send := func(ts uint32, payload []byte, marker bool) {
+		seq++
+		rig.src.SimulateVideoRTPForTest(&rtp.Packet{
+			Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: seq, Timestamp: ts, Marker: marker, SSRC: 1},
+			Payload: payload,
+		})
+	}
+	// Only the first keyframe carries parameters. The gap opens a second
+	// file that must be playable starting with a bare keyframe.
+	send(0, params.SPS, false)
+	send(0, params.PPS, false)
+	for _, start := range []uint32{0, 60 * 90000} {
+		send(start, []byte{0x65, 0x88, 0x84, 0, 1}, true)
+		send(start+3000, []byte{0x41, 0x88, 0x84, 0, 1}, true)
+		send(start+6000, []byte{0x41, 0x88, 0x84, 0, 1}, true)
+	}
+	rig.src.SimulateReconnectForTest()
+	rig.sr.StopRecording("front")
+	rig.sr.Wait()
+	files := rig.sr.AllSegments("front")
+	if len(files) != 2 {
+		t.Fatalf("got %d indexed segments, want both sides of the gap", len(files))
+	}
+	for _, f := range files {
+		if d, err := probeDuration(f.Path); err != nil || d <= 0 {
+			t.Errorf("segment %s has duration %s, error %v", f.Path, d, err)
+		}
+	}
 }
 
 func (r *sessionTestRig) waitConsumers(t *testing.T, want int, timeout time.Duration) bool {

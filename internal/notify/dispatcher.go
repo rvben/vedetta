@@ -236,11 +236,16 @@ func (d *NotificationDispatcher) EnqueueCryStatus(n cry.OutageNotice) bool {
 // EnqueueActivity is non-blocking and returns whether the incident was
 // accepted. The processor only marks durable notification state after true.
 func (d *NotificationDispatcher) EnqueueActivity(activity storage.Activity) bool {
-	copy := activity
-	return d.enqueue(notificationJob{event: activity.PrimaryEvent, activity: &copy})
+	// The push payload uses the activity summary and primary snapshot ID.
+	activity.PrimaryEvent = activity.PrimaryEvent.WithoutImages()
+	activity.Events = nil
+	activity.ExcludedEvidence = nil
+	return d.enqueue(notificationJob{event: activity.PrimaryEvent, activity: &activity})
 }
 
 func (d *NotificationDispatcher) enqueue(job notificationJob) bool {
+	// Web push signs a snapshot URL. Inline photos belong to other providers.
+	job.event = job.event.WithoutImages()
 	d.metrics.EventsReceived.Add(1)
 	select {
 	case d.jobs <- job:

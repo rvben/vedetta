@@ -312,15 +312,19 @@ func (p *Processor) acceptEvent(ctx context.Context, submitted camera.Event) {
 	}
 
 	emitDone := make(chan struct{})
-	eventCopy := submitted
 	p.goBackground(func() {
 		defer close(emitDone)
 		EmitEventArtifacts(eventCtx, p.options.Tracer, p.options.Recorder, publisher,
-			p.options.Notifier, p.options.Config.Events.SnapshotQuality, eventCopy)
+			p.options.Notifier, p.options.Config.Events.SnapshotQuality, submitted)
 	})
 
+	// Only the artifact worker needs all images. Recognition can outlast it,
+	// and event finalization and clip retries need only metadata.
+	metadata := submitted.WithoutImages()
 	if p.options.ObjectEmbedder != nil && submitted.SnapshotImage != nil {
-		p.goBackground(func() { p.recognizeObject(eventCtx, submitted) })
+		recognition := metadata
+		recognition.SnapshotImage = submitted.SnapshotImage
+		p.goBackground(func() { p.recognizeObject(eventCtx, recognition) })
 	}
 
 	rootSpanCtx := rootSpan.SpanContext()
@@ -343,7 +347,7 @@ func (p *Processor) acceptEvent(ctx context.Context, submitted camera.Event) {
 		}
 	})
 	active := &activeEvent{
-		event: submitted, timer: timer, tempCancel: tempCancel,
+		event: metadata, timer: timer, tempCancel: tempCancel,
 		rootSpanCtx: rootSpanCtx, emitDone: emitDone,
 	}
 	p.active[eventID] = active
@@ -363,6 +367,8 @@ func (p *Processor) acceptEvent(ctx context.Context, submitted camera.Event) {
 
 	if submitted.Kind == camera.EventKindDoorbell {
 		endTime := submitted.Timestamp.Add(DoorbellClipWindow(p.options.Config, submitted.CameraName))
+		// Capture only the end message so the timer cannot retain the ring images.
+		end := camera.EventEnd{EventID: eventID, CameraName: submitted.CameraName, EndTime: endTime}
 		delay := time.Until(endTime)
 		if delay < 0 {
 			delay = 0
@@ -373,9 +379,7 @@ func (p *Processor) acceptEvent(ctx context.Context, submitted camera.Event) {
 			}
 			select {
 			case <-ctx.Done():
-			case p.options.Inputs.EventEnds <- camera.EventEnd{
-				EventID: eventID, CameraName: submitted.CameraName, EndTime: endTime,
-			}:
+			case p.options.Inputs.EventEnds <- end:
 			default:
 			}
 		})

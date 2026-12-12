@@ -47,6 +47,15 @@ type Event struct {
 	AnnotatedImage    *image.RGBA `json:"-"`                     // annotated frame for MQTT display
 }
 
+// WithoutImages returns a copy for consumers that need only event metadata.
+// The original keeps its frames and inline preview for image processing.
+func (e Event) WithoutImages() Event {
+	e.SnapshotImage = nil
+	e.AnnotatedImage = nil
+	e.NotificationJPEG = nil
+	return e
+}
+
 // Event categories set review/notification priority: alerts are noteworthy
 // (people, animals, and vehicles that are actually traveling); detections are
 // low-priority (a parked/stationary vehicle, including one re-detected after a

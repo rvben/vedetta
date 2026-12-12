@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
 	"io"
 	"log/slog"
 	"strings"
@@ -172,6 +173,45 @@ func sampleEvent() camera.Event {
 }
 
 // --- tests ---
+
+func TestDispatcherQueuesSnapshotReferencesWithoutImageBuffers(t *testing.T) {
+	d := newTestDispatcher(t, newFakeStore(), &fakeSender{})
+	ev := sampleEvent()
+	ev.Kind = camera.EventKindDoorbell
+	ev.SnapshotImage = image.NewRGBA(image.Rect(0, 0, 64, 64))
+	ev.AnnotatedImage = image.NewRGBA(ev.SnapshotImage.Rect)
+	ev.NotificationJPEG = []byte("inline preview")
+	if !d.EnqueueDoorbell(ev) {
+		t.Fatal("doorbell was not queued")
+	}
+	activity := storage.Activity{
+		ID: "visit", PrimaryEvent: ev, Events: []camera.Event{ev},
+		ExcludedEvidence: []storage.ActivityEvidenceCorrection{{Event: ev}},
+	}
+	if !d.EnqueueActivity(activity) {
+		t.Fatal("activity was not queued")
+	}
+
+	// No workers are running. Inspect what a stalled provider keeps alive.
+	ring, visit := <-d.jobs, <-d.jobs
+	if !ring.immediate || visit.activity == nil || visit.activity.ID != activity.ID {
+		t.Fatal("queued jobs lost delivery metadata")
+	}
+	for _, queued := range []camera.Event{ring.event, visit.event, visit.activity.PrimaryEvent} {
+		if queued.ID != ev.ID || !queued.SnapshotAvailable {
+			t.Error("queued event lost the snapshot reference")
+		}
+		if queued.SnapshotImage != nil || queued.AnnotatedImage != nil || queued.NotificationJPEG != nil {
+			t.Error("web push queue retained image buffers")
+		}
+	}
+	if visit.activity.Events != nil || visit.activity.ExcludedEvidence != nil {
+		t.Error("web push queue retained detailed activity evidence")
+	}
+	if activity.Events[0].SnapshotImage == nil || activity.ExcludedEvidence[0].Event.NotificationJPEG == nil {
+		t.Error("enqueue changed the evidence shared with other providers")
+	}
+}
 
 func TestDispatcher_HappyPath(t *testing.T) {
 	store := newFakeStore()

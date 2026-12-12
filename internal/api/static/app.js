@@ -7247,12 +7247,10 @@ function addObjectReference(objectId, objectName, eventId) {
       try {
         var d = JSON.parse(e.data);
         if (!d.person) return;
-        var nodes = document.querySelectorAll('.doorbell-notification[data-ring]');
-        for (var i = 0; i < nodes.length; i++) {
-          if (nodes[i].getAttribute('data-ring') === d.event_id) {
-            var title = nodes[i].querySelector('.doorbell-title');
-            if (title) title.textContent = d.person + ' at the door';
-          }
+        var ring = findRing(d.event_id);
+        if (ring) {
+          ring.querySelector('.doorbell-title').textContent = d.person + ' at the door';
+          announceRing(ring);
         }
       } catch(err) {}
     });
@@ -7260,10 +7258,7 @@ function addObjectReference(objectId, objectName, eventId) {
     evtSource.addEventListener('doorbell_answered', function(e) {
       try {
         var d = JSON.parse(e.data);
-        var nodes = document.querySelectorAll('.doorbell-notification[data-ring]');
-        for (var i = 0; i < nodes.length; i++) {
-          if (nodes[i].getAttribute('data-ring') === d.event_id) nodes[i].remove();
-        }
+        removeRing(findRing(d.event_id));
       } catch(err) {}
     });
 
@@ -7336,79 +7331,115 @@ function addObjectReference(objectId, objectName, eventId) {
   }
   if (navigator.onLine === false) showOfflineBanner();
 
+  var ringPanel = document.createElement('details');
+  ringPanel.className = 'doorbell-notifications';
+  ringPanel.innerHTML = `
+    <summary>
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+      <span></span>
+    </summary>
+    <div class="doorbell-rings"></div>`;
+  var ringSummary = ringPanel.querySelector('summary');
+  var ringList = ringPanel.querySelector('.doorbell-rings');
+  var ringStatus = document.createElement('div');
+  ringStatus.className = 'sr-only';
+  ringStatus.setAttribute('role', 'status');
+  document.body.appendChild(ringStatus);
+
+  function announceRing(ring) {
+    ringStatus.textContent = ring.querySelector('.doorbell-title').textContent + ', ' +
+      ring.querySelector('.doorbell-meta').textContent + '. ' + ringSummary.textContent;
+  }
+
+  function findRing(id) {
+    return Array.from(ringList.children).find(function(ring) { return ring.dataset.ring === id; });
+  }
+
+  function updateRingCount() {
+    var count = ringList.childElementCount;
+    ringSummary.querySelector('span').textContent = count === 1 ? 'Doorbell ring' : count + ' doorbell rings';
+  }
+
+  function removeRing(ring) {
+    // An answer can arrive over SSE before the HTTP request completes.
+    if (!ring || !ring.isConnected) return;
+    var focused = ring.contains(document.activeElement);
+    ring.remove();
+    ringStatus.textContent = '';
+    if (!ringList.childElementCount) {
+      ringPanel.remove();
+      return;
+    }
+    updateRingCount();
+    if (focused) ringSummary.focus();
+  }
+
   function showDoorbellNotification(data) {
-    // Dedupe: ignore a second SSE for the same ring
-    var eventId = data.event_id || '';
-    if (eventId && document.querySelector('.doorbell-notification[data-ring="' + eventId.replace(/"/g, '') + '"]')) return;
-
-    var person = data.person || 'Someone';
-    var camera = (data.camera || '').replace(/_/g, ' ');
-
-    // Create notification banner
+    var eventId = data.event_id;
+    if (!eventId || !data.camera || findRing(eventId)) return;
+    var camera = data.camera.replace(/_/g, ' ');
     var banner = document.createElement('div');
     banner.className = 'doorbell-notification';
-    banner.setAttribute('data-ring', data.event_id || '');
-    var inner = document.createElement('div');
-    inner.className = 'doorbell-notification-inner';
-    var icon = document.createElement('div');
-    icon.className = 'doorbell-icon';
-    icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="24" height="24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
-    var content = document.createElement('div');
-    content.className = 'doorbell-content';
-    var title = document.createElement('div');
-    title.className = 'doorbell-title';
-    title.textContent = person + ' at the door';
-    var meta = document.createElement('div');
-    meta.className = 'doorbell-meta';
-    meta.textContent = camera;
-    var snapshot = document.createElement('img');
-    snapshot.className = 'doorbell-snapshot';
-    snapshot.src = '/api/cameras/' + pathSegment(data.camera || '') + '/snapshot?t=' + Date.now();
-    snapshot.alt = 'snapshot';
-    var close = document.createElement('button');
-    close.className = 'doorbell-close';
-    close.textContent = '\u00d7';
-    close.addEventListener('click', function(e) {
-      e.stopPropagation();
-      banner.remove();
-    });
-    var actions = document.createElement('div');
-    actions.className = 'doorbell-actions';
-    var ackBtn = document.createElement('button');
-    ackBtn.className = 'doorbell-btn doorbell-btn-ack';
-    ackBtn.textContent = 'Acknowledge';
-    ackBtn.addEventListener('click', function(e) {
-      e.stopPropagation();
-      ackBtn.disabled = true;
-      fetch('/api/cameras/' + pathSegment(data.camera || '') + '/doorbell/' + encodeURIComponent(data.event_id || '') + '/answer', { method: 'POST' })
-        .then(function() { banner.remove(); })
-        .catch(function() { ackBtn.disabled = false; });
-    });
-    var liveBtn = document.createElement('button');
-    liveBtn.className = 'doorbell-btn doorbell-btn-live';
-    liveBtn.textContent = 'Answer';
-    liveBtn.addEventListener('click', function(e) {
-      e.stopPropagation();
-      window.location.href = '/doorbell-answer.html?camera=' + encodeURIComponent(data.camera || '') + '&event=' + encodeURIComponent(data.event_id || '');
-    });
-    actions.appendChild(ackBtn);
-    actions.appendChild(liveBtn);
-
-    content.appendChild(title);
-    content.appendChild(meta);
-    content.appendChild(actions);
-    inner.appendChild(icon);
-    inner.appendChild(content);
-    inner.appendChild(snapshot);
-    inner.appendChild(close);
-    banner.appendChild(inner);
-
-    banner.addEventListener('click', function(e) {
-      if (e.target.tagName === 'BUTTON') return;
-      window.location.href = '/camera.html?name=' + encodeURIComponent(data.camera || '');
+    banner.dataset.ring = eventId;
+    banner.setAttribute('role', 'group');
+    banner.setAttribute('aria-label', camera);
+    banner.innerHTML = `
+      <a class="doorbell-camera">
+        <img class="doorbell-snapshot" alt="">
+        <div>
+          <div class="doorbell-title"></div>
+          <div class="doorbell-meta"></div>
+        </div>
+      </a>
+      <button type="button" class="btn btn-ghost doorbell-close" aria-label="Dismiss notification">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M6 18L18 6"/></svg>
+      </button>
+      <div class="doorbell-actions">
+        <button type="button" class="btn btn-secondary doorbell-btn-ack">Acknowledge</button>
+        <button type="button" class="btn btn-primary doorbell-btn-live">Answer</button>
+      </div>
+      <div class="doorbell-error" role="alert"></div>`;
+    var cameraURL = '/api/cameras/' + pathSegment(data.camera);
+    banner.querySelector('.doorbell-camera').href = '/camera.html?name=' + encodeURIComponent(data.camera);
+    banner.querySelector('.doorbell-title').textContent = (data.person || 'Someone') + ' at the door';
+    banner.querySelector('.doorbell-meta').textContent = camera;
+    var snapshot = banner.querySelector('.doorbell-snapshot');
+    snapshot.onerror = function() { snapshot.hidden = true; };
+    snapshot.src = cameraURL + '/snapshot?t=' + Date.now();
+    banner.querySelector('.doorbell-close').addEventListener('click', function() { removeRing(banner); });
+    banner.querySelector('.doorbell-btn-live').addEventListener('click', function() {
+      window.location.href = '/doorbell-answer.html?camera=' + encodeURIComponent(data.camera) + '&event=' + encodeURIComponent(eventId);
     });
 
-    document.body.appendChild(banner);
+    var ackBtn = banner.querySelector('.doorbell-btn-ack');
+    var error = banner.querySelector('.doorbell-error');
+    ackBtn.addEventListener('click', async function() {
+      if (ackBtn.getAttribute('aria-disabled') === 'true') return;
+      ackBtn.setAttribute('aria-disabled', 'true');
+      error.textContent = '';
+      try {
+        var response = await fetch(cameraURL + '/doorbell/' + encodeURIComponent(eventId) + '/answer', { method: 'POST' });
+        if (!response.ok) throw new Error('Acknowledgement failed');
+        var answer = await response.json();
+        if (answer.event_id !== eventId || !answer.answered_at) throw new Error('Unconfirmed answer');
+        removeRing(banner);
+      } catch (_) {
+        ackBtn.removeAttribute('aria-disabled');
+        error.textContent = 'Could not confirm acknowledgement. Try again.';
+      }
+    });
+
+    // Follow new arrivals unless someone is reading or operating an earlier ring.
+    var atEnd = ringList.scrollHeight - ringList.clientHeight - ringList.scrollTop <= 1;
+    var follow = !ringPanel.open || (atEnd && !ringList.contains(document.activeElement) && !ringList.matches(':active'));
+    if (!ringPanel.isConnected) document.body.appendChild(ringPanel);
+    ringPanel.open = true;
+    ringList.appendChild(banner);
+    updateRingCount();
+    if (follow && ringList.childElementCount > 1) {
+      ringList.scrollTop += banner.getBoundingClientRect().top - ringList.getBoundingClientRect().top;
+    }
+    announceRing(banner);
 
     // Play a ding-dong chime via Web Audio
     try {

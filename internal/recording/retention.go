@@ -59,31 +59,21 @@ func (r *Recorder) runCleanup() {
 	r.runCleanupLocked()
 }
 
-// runUrgentCleanup holds segmentOpMu for the entire urgent-cleanup sequence:
-// a normal retention pass followed by an optional emergency deletion. Holding
-// a single lock across both calls prevents another goroutine from writing a
-// new segment between the cleanup pass and the disk recheck that determines
-// whether emergency deletion is needed.
+// runUrgentCleanup serializes normal retention and emergency cleanup with
+// other retention, manual deletion and recompression passes.
 func (r *Recorder) runUrgentCleanup(ctx context.Context) {
 	r.segmentOpMu.Lock()
 	defer r.segmentOpMu.Unlock()
 
 	r.runCleanupLocked()
 
-	// Re-check after normal cleanup. If still below threshold,
-	// escalate to floor-breaking emergency deletion.
-	threshold := r.segments.Disk().MinRequired()
-	if r.segments.DiskAvailable() >= threshold || !r.config.UrgentCleanup.Enabled {
-		return
-	}
-
-	n, err := r.emergencyDeleteLocked(ctx, r.config.UrgentCleanup)
+	n, err := r.emergencyDeleteLocked(ctx, r.config.UrgentCleanup, r.segments.Disk().FreshAvailable)
 	if err != nil {
-		slog.Error("emergency cleanup failed", "error", err)
+		slog.Error("emergency cleanup failed", "segments_deleted", n, "error", err)
 		return
 	}
 	if n > 0 {
-		slog.Warn("emergency cleanup freed space by dropping segments below retain_days",
+		slog.Warn("emergency cleanup dropped segments below retain_days",
 			"segments_deleted", n,
 			"min_retention", r.config.UrgentCleanup.MinRetention,
 		)
@@ -152,6 +142,7 @@ func (r *Recorder) enforceStorageCap() {
 			return
 		}
 
+		removed := false
 		for _, seg := range oldest {
 			if totalBytes <= cap {
 				return
@@ -166,6 +157,12 @@ func (r *Recorder) enforceStorageCap() {
 				continue
 			}
 			totalBytes -= seg.SizeBytes
+			removed = true
+		}
+		// An unchanged batch would repeat forever while holding segmentOpMu.
+		// A later pass retries when the volume or index is writable again.
+		if !removed {
+			return
 		}
 	}
 }

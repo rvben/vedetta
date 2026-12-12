@@ -40,7 +40,7 @@ type DiskSpace struct {
 // The default static threshold is 256 MiB; configure with SetThreshold.
 func NewDiskSpace(path string) *DiskSpace {
 	ds := &DiskSpace{path: path, staticFloor: defaultStaticFloor}
-	ds.refresh()
+	_ = ds.refresh()
 	return ds
 }
 
@@ -50,19 +50,31 @@ func (ds *DiskSpace) Available() uint64 {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 	if time.Since(ds.checkedAt) > diskCheckInterval {
-		ds.refresh()
+		_ = ds.refresh()
 	}
 	return ds.available
 }
 
-func (ds *DiskSpace) refresh() {
+// FreshAvailable bypasses the recording cache for decisions that can delete
+// footage. A failed measurement must never authorize a deletion.
+func (ds *DiskSpace) FreshAvailable() (uint64, error) {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	if err := ds.refresh(); err != nil {
+		return 0, err
+	}
+	return ds.available, nil
+}
+
+func (ds *DiskSpace) refresh() error {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(ds.path, &stat); err != nil {
-		return
+		return err
 	}
 	ds.available = stat.Bavail * uint64(stat.Bsize)
 	ds.total = stat.Blocks * uint64(stat.Bsize)
 	ds.checkedAt = time.Now()
+	return nil
 }
 
 // Total returns the total capacity of the filesystem in bytes. The value is
@@ -71,7 +83,7 @@ func (ds *DiskSpace) Total() uint64 {
 	ds.mu.Lock()
 	defer ds.mu.Unlock()
 	if time.Since(ds.checkedAt) > diskCheckInterval {
-		ds.refresh()
+		_ = ds.refresh()
 	}
 	return ds.total
 }

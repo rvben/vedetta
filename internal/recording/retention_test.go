@@ -2,13 +2,76 @@ package recording
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/storage"
 )
+
+func TestStorageCapReleasesLockWhenOldestBatchCannotBeRemoved(t *testing.T) {
+	rec, db := newTestRecorder(t)
+	cfgPath := filepath.Join(t.TempDir(), "config.yml")
+	const settings = `recording:
+  max_storage: 4B
+auth:
+  users: [{username: test, password_hash: unused}]
+`
+	if err := os.WriteFile(cfgPath, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Recording.Path = rec.config.Path
+	rec.config = cfg.Recording
+	path := seedEmergencySegment(t, rec, "blocked", 2*time.Hour)
+	// A nonempty directory makes removal fail even when tests run as root.
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".saved", filepath.Join(path, "video")); err != nil {
+		t.Fatal(err)
+	}
+
+	original := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { slog.SetDefault(original) })
+	done := make(chan struct{})
+	go func() {
+		rec.runCleanup()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("storage cap kept retrying the same failed batch under the cleanup lock")
+	}
+	if !rec.segmentOpMu.TryLock() {
+		t.Fatal("cleanup lock still held")
+	}
+	rec.segmentOpMu.Unlock()
+	if seg, err := db.GetSegmentByPath(path); err != nil || seg == nil {
+		t.Fatalf("failed removal lost the index entry, error %v", err)
+	}
+	if err := os.Rename(path, path+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(path+".aside", "video"), path); err != nil {
+		t.Fatal(err)
+	}
+	rec.runCleanup()
+	if seg, err := db.GetSegmentByPath(path); err != nil || seg != nil {
+		t.Fatalf("next cleanup should enforce the cap, got %v, error %v", seg, err)
+	}
+}
 
 // TestCleanSegments_RemovesOrphanCameraRows verifies that retention cleanup
 // deletes expired segment rows from cameras that no longer exist in the

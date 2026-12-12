@@ -30,6 +30,7 @@ type Segment struct {
 type SegmentRecorder struct {
 	config    config.RecordingConfig
 	baseDir   string
+	baseInfo  os.FileInfo
 	db        *storage.DB
 	hub       *rtsp.Hub
 	disk      *media.DiskSpace
@@ -64,9 +65,14 @@ func NewSegmentRecorder(cfg config.RecordingConfig, db *storage.DB, hub *rtsp.Hu
 	}
 	disk := media.NewDiskSpace(baseDir)
 	disk.SetThreshold(uint64(cfg.MinDiskFreeBytes()), db.GetLargestSegmentSizeSince)
+	baseInfo, err := os.Stat(baseDir)
+	if err != nil {
+		slog.Warn("cannot identify recording root, preserving missing segment entries", "path", baseDir, "error", err)
+	}
 	return &SegmentRecorder{
 		config:   cfg,
 		baseDir:  baseDir,
+		baseInfo: baseInfo,
 		db:       db,
 		hub:      hub,
 		disk:     disk,
@@ -439,8 +445,19 @@ func (sr *SegmentRecorder) FindSegments(cameraName string, from, to time.Time) [
 
 // RemoveSegment deletes a segment file and removes it from the database.
 func (sr *SegmentRecorder) RemoveSegment(cameraName string, segPath string) error {
-	if err := os.Remove(segPath); err != nil && !os.IsNotExist(err) {
-		return err
+	if err := os.Remove(segPath); err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		// A missing file is an orphan only on the original recording
+		// volume. An unmount can leave an empty directory at the same path.
+		current, statErr := os.Stat(sr.baseDir)
+		if statErr != nil {
+			return fmt.Errorf("check recording root: %w", statErr)
+		}
+		if sr.baseInfo == nil || !os.SameFile(sr.baseInfo, current) {
+			return fmt.Errorf("cannot verify original recording root %q: %w", sr.baseDir, err)
+		}
 	}
 
 	if err := sr.db.DeleteSegment(segPath); err != nil {

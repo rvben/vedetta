@@ -102,8 +102,9 @@ recording:
 
   # Emergency mode: when disk drops below min_disk_free and normal age-based
   # cleanup cannot recover space, drop the oldest segments regardless of
-  # retain_days, preserving only min_retention. Prevents silent recording
-  # pause when the disk fills completely.
+  # retain_days, preserving at least min_retention. Each pass checks free
+  # space again after every removal and stops at 150% of the effective
+  # minimum, at batch_size, or if free space cannot be measured.
   urgent_cleanup:
     enabled: true
     min_retention: 1h       # keep at least this much, even in emergency

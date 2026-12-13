@@ -870,3 +870,52 @@ func TestRecompressor_PreservesClipModTimeAcrossRecompression(t *testing.T) {
 		t.Errorf("clip mtime not preserved: got %v, want ~%v (diff %v)", fi.ModTime(), oldMod, d)
 	}
 }
+
+func TestRecompressionAfterInterruptedSegmentMove(t *testing.T) {
+	r, db := newTestRecorder(t)
+	start := time.Now().Add(-48 * time.Hour)
+	dir := filepath.Join(r.config.Path, "cam", "segments")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(dir, "old.mp4")
+	writeProbeableSegment(t, old)
+	mustSaveSegmentRecord(t, db, "cam", old, start, 0)
+	seg, err := db.GetSegmentByPath(old)
+	if err != nil || seg == nil {
+		t.Fatal(err)
+	}
+	cfg := r.config
+	cfg.Path += ".moved"
+	if err := os.Rename(r.config.Path, cfg.Path); err != nil {
+		t.Fatal(err)
+	}
+	cfg.TieredStorage = config.TieredStorageConfig{Enabled: true, AfterDays: 1}
+	r = New(cfg, r.eventConfig, []config.CameraConfig{{Name: "cam"}}, db, nil, "", "", nil)
+	moved := filepath.Join(cfg.Path, "cam", "segments", "old.mp4")
+	worker := r.recompressor
+	var calls []string
+	worker.transcodeFn = func(path string, _, _ int) (media.TranscodeResult, error) {
+		calls = append(calls, path)
+		return media.TranscodeResult{Skipped: true}, nil
+	}
+	// The worker can run while startup is still reconciling cameras.
+	if rows, err := db.GetSegmentsForRecompression("cam", time.Now()); err != nil || len(rows) != 0 {
+		t.Errorf("oldest candidates before recovery: %v, %v", rows, err)
+	}
+	if rows, err := db.GetRecompressionCandidatesBySize("cam", time.Now(), segmentCandidateBatch); err != nil || len(rows) != 0 {
+		t.Errorf("largest candidates before recovery: %v, %v", rows, err)
+	}
+	r.segments.ScanExistingSegments("cam", filepath.Dir(moved))
+	worker.processTarget(&recompressTarget{kind: kindSegment, segID: seg.ID, camera: "cam", path: old, endTime: seg.EndTime})
+	if len(calls) != 0 {
+		t.Errorf("transcoded stale candidate: %v", calls)
+	}
+	if !worker.processOne() || len(calls) != 1 || calls[0] != moved {
+		t.Fatalf("expected one recovered transcode: %v", calls)
+	}
+	got, err := db.GetSegmentByID(seg.ID)
+	if err != nil || got == nil || !got.Recompressed || got.SizeBytes <= 0 {
+		t.Fatalf("after recompression: %+v, %v", got, err)
+	}
+}

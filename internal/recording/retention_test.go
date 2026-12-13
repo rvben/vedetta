@@ -12,8 +12,8 @@ import (
 	"github.com/rvben/vedetta/internal/storage"
 )
 
-func TestStorageCapReleasesLockWhenOldestBatchCannotBeRemoved(t *testing.T) {
-	rec, db := newTestRecorder(t)
+func setTestStorageCap(t *testing.T, rec *Recorder) {
+	t.Helper()
 	cfgPath := filepath.Join(t.TempDir(), "config.yml")
 	const settings = `recording:
   max_storage: 4B
@@ -29,6 +29,11 @@ auth:
 	}
 	cfg.Recording.Path = rec.config.Path
 	rec.config = cfg.Recording
+}
+
+func TestStorageCapReleasesLockWhenOldestBatchCannotBeRemoved(t *testing.T) {
+	rec, db := newTestRecorder(t)
+	setTestStorageCap(t, rec)
 	path := seedEmergencySegment(t, rec, "blocked", 2*time.Hour)
 	// A nonempty directory makes removal fail even when tests run as root.
 	if err := os.Rename(path, path+".saved"); err != nil {
@@ -263,5 +268,60 @@ func TestRunCleanupHoldsSegmentOpMu(t *testing.T) {
 		r.segmentOpMu.Unlock()
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("runCleanup did not return within deadline")
+	}
+}
+
+func TestSpaceReclamationWaitsForSegmentSize(t *testing.T) {
+	for _, action := range []string{"cap", "manual", "emergency"} {
+		t.Run(action, func(t *testing.T) {
+			r, db := newTestRecorder(t)
+			start := time.Now().Add(-4 * time.Hour)
+			dir := filepath.Join(r.config.Path, "cam", "segments")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "interrupted.mp4")
+			writeProbeableSegment(t, path)
+			mustSaveSegmentRecord(t, db, "cam", path, start, 0)
+			newer := writeDummySegment(t, r.config.Path, "cam", start.Add(time.Hour), 100)
+			mustSaveSegmentRecord(t, db, "cam", newer, start.Add(time.Hour), 100)
+			switch action {
+			case "cap":
+				setTestStorageCap(t, r)
+				r.runCleanup()
+			case "manual":
+				res, err := r.DeleteStorage(DeleteRequest{Target: DeleteFreeBytes, FreeBytesTarget: 100})
+				if err != nil || res.Segments != 1 || res.Bytes != 100 {
+					t.Errorf("delete %+v, error %v", res, err)
+				}
+			case "emergency":
+				disk := r.segments.Disk()
+				disk.SetThreshold(disk.Total()+1, nil)
+				cfg := config.UrgentCleanupConfig{Enabled: true, MinRetention: time.Hour, BatchSize: 1}
+				if n, err := r.EmergencyDelete(t.Context(), cfg); err != nil || n != 1 {
+					t.Fatalf("removed %d, error %v", n, err)
+				}
+			}
+			if _, err := os.Stat(newer); !os.IsNotExist(err) {
+				t.Error("finalized recording was not reclaimed", err)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal("removed unmeasured recording", err)
+			}
+			r.segments.ScanExistingSegments("cam", dir)
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if size, err := db.TotalStorageBytes(); err != nil || size != info.Size() {
+				t.Fatalf("size after scan = %d, want %d, error %v", size, info.Size(), err)
+			}
+			if action == "cap" {
+				r.runCleanup()
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatal("did not enforce cap on recovered file", err)
+				}
+			}
+		})
 	}
 }

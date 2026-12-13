@@ -546,9 +546,20 @@ func (sr *SegmentRecorder) ScanExistingSegments(cameraName, segDir string) {
 		return
 	}
 
+	var interrupted []storage.SegmentRecord
 	dbPaths := make(map[string]bool, len(dbRecords))
 	for _, rec := range dbRecords {
 		dbPaths[rec.Path] = true
+		if rec.SizeBytes == 0 {
+			path := filepath.Join(segDir, filepath.Base(rec.Path))
+			if info, exists := diskFiles[path]; exists {
+				dbPaths[path] = true
+				if info.Mode().IsRegular() && info.Size() > 0 {
+					interrupted = append(interrupted, rec)
+				}
+				continue
+			}
+		}
 		if _, exists := diskFiles[rec.Path]; exists {
 			continue
 		}
@@ -566,6 +577,24 @@ func (sr *SegmentRecorder) ScanExistingSegments(cameraName, segDir string) {
 		}
 		if _, err := sr.reconcileSegment(root, rec); err != nil {
 			slog.Error("failed to verify segment", "path", rec.Path, "error", err)
+		}
+	}
+
+	// Relocate finalized files first. A prior import of an interrupted
+	// recording can itself have moved since the last scan.
+	if len(interrupted) > 0 {
+		// Read open paths after the rows so a writer that registered
+		// during startup keeps its projected end until it closes.
+		open := pathSet(sr.CurrentSegmentPaths())
+		for _, reg := range interrupted {
+			name := filepath.Base(reg.Path)
+			path := filepath.Join(segDir, name)
+			if _, writing := open[path]; writing {
+				continue
+			}
+			if err := sr.recoverSegment(root, filepath.Join(rel, name), reg, path); err != nil {
+				slog.Warn("cannot recover interrupted segment", "path", path, "error", err)
+			}
 		}
 	}
 
@@ -610,6 +639,50 @@ func (sr *SegmentRecorder) ScanExistingSegments(cameraName, segDir string) {
 			slog.Error("failed to import segment", "path", path, "error", err)
 		}
 	}
+}
+
+func (sr *SegmentRecorder) recoverSegment(root *os.Root, rel string, reg storage.SegmentRecord, path string) error {
+	file, err := root.Open(rel)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	duration, err := media.RecordedVideoDuration(file, info)
+	if err != nil {
+		return err
+	}
+	if reg.Path != path {
+		imported, err := sr.db.GetSegmentByPath(path)
+		if err != nil {
+			return err
+		}
+		if imported != nil {
+			if imported.Camera != reg.Camera || imported.ID <= reg.ID || imported.SizeBytes != info.Size() ||
+				!matchesSegmentImport(file, info, reg, *imported, duration) {
+				return fmt.Errorf("cannot confirm destination is a duplicate")
+			}
+			return sr.db.MergeInterruptedSegment(reg, *imported, duration)
+		}
+	}
+	return sr.db.RecoverSegment(reg, path, info.Size(), duration)
+}
+
+func matchesSegmentImport(file *os.File, info os.FileInfo, reg, imported storage.SegmentRecord, duration time.Duration) bool {
+	// A disk import derives both timestamps from the file's mtime.
+	if imported.EndTime.Equal(info.ModTime()) {
+		probed, err := media.ProbeDurationReader(file)
+		return err == nil && imported.StartTime.Equal(info.ModTime().Add(-probed))
+	}
+	// Recompression replaces the file but retains the imported interval.
+	// Require the same duration, an end within the writer's window, and
+	// no file modification since the worker committed its result.
+	return imported.Recompressed && !info.ModTime().After(imported.RecompressedAt) &&
+		duration > 0 && imported.EndTime.Sub(imported.StartTime) == duration &&
+		!imported.EndTime.Before(reg.StartTime) && !imported.EndTime.After(reg.EndTime)
 }
 
 // AudioErrors reports current codec failures without waiting on recording I/O.

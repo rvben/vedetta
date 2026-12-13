@@ -151,6 +151,12 @@ If the marker is missing, segment recording waits and retries. The health
 check reports a pause and segment cleanup preserves the index. Remount the
 original drive or restore the complete directory, including its marker.
 
+On startup with continuous recording enabled, Vedetta scans the marked
+drive for interrupted recordings. It keeps the original capture time and
+counts only complete video fragments toward playback. A partial final
+fragment still takes up disk space. If the first fragment never finished,
+the file counts toward the storage cap but adds no time to the timeline.
+
 Clips and snapshots under `recording.path` appear unavailable until the drive
 returns. Vedetta keeps their links, pauses media cleanup on that drive and
 saves new snapshots to the local reserve when possible. Event metadata still

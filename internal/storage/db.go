@@ -466,13 +466,13 @@ const (
 	sqlSegmentsOverlappingByCamera = `
 		SELECT id, camera, path, start_time, end_time, size_bytes, recompressed, recompressed_at, recompress_failures
 		FROM segments
-		WHERE camera = ? AND start_time < ? AND end_time > ?
+		WHERE camera = ? AND start_time < ? AND end_time > ? AND end_time > start_time
 		ORDER BY start_time`
 
 	sqlSegmentsOverlappingAll = `
 		SELECT id, camera, path, start_time, end_time, size_bytes, recompressed, recompressed_at, recompress_failures
 		FROM segments
-		WHERE start_time < ? AND end_time > ?
+		WHERE start_time < ? AND end_time > ? AND end_time > start_time
 		ORDER BY start_time`
 
 	sqlEventsInRangeByCamera = `
@@ -557,6 +557,49 @@ func (d *DB) DeleteSegmentByID(id int64) error {
 func (d *DB) RelocateSegment(id int64, path string) error {
 	_, err := d.db.Exec("UPDATE segments SET path = ? WHERE id = ?", path, id)
 	return err
+}
+
+// RecoverSegment completes an interrupted registration in place. A
+// writer that closed or reused this path after the scan takes precedence.
+// A recording interrupted before its first complete fragment occupies
+// space but has an empty interval, excluded from playback and encoding.
+func (d *DB) RecoverSegment(reg SegmentRecord, path string, size int64, duration time.Duration) error {
+	_, err := d.db.Exec(`
+		UPDATE segments SET path = ?, size_bytes = ?, end_time = ?
+		WHERE id = ? AND path = ? AND start_time = ? AND size_bytes = 0`,
+		path, size, utc(reg.StartTime.Add(duration)), reg.ID, reg.Path, utc(reg.StartTime))
+	return err
+}
+
+// MergeInterruptedSegment keeps the imported file's recompression history
+// and the writer's actual start time. Both rows must still match the scan.
+func (d *DB) MergeInterruptedSegment(reg, imported SegmentRecord, duration time.Duration) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := tx.Exec(`
+		DELETE FROM segments WHERE id = ? AND path = ? AND start_time = ? AND size_bytes = 0`,
+		reg.ID, reg.Path, utc(reg.StartTime))
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return err
+	}
+	result, err = tx.Exec(`
+		UPDATE segments SET start_time = ?, end_time = ?
+		WHERE id = ? AND path = ? AND start_time = ? AND end_time = ? AND size_bytes = ?`,
+		utc(reg.StartTime), utc(reg.StartTime.Add(duration)), imported.ID, imported.Path,
+		utc(imported.StartTime), utc(imported.EndTime), imported.SizeBytes)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return err
+	}
+	return tx.Commit()
 }
 
 // RecordingVolumeSamples pages through the index as it stood on the
@@ -859,11 +902,13 @@ func (d *DB) GetSegmentsEndingBeforeForCamera(camera string, cutoff time.Time) (
 	return scanSegments(rows)
 }
 
-// GetOldestSegments returns the N oldest segments across all cameras, ordered by start_time.
+// GetOldestSegments returns the N oldest finalized segments across all cameras.
+// An open or interrupted registration contributes no bytes to the cap.
 func (d *DB) GetOldestSegments(limit int) ([]SegmentRecord, error) {
 	rows, err := d.db.Query(`
 		SELECT id, camera, path, start_time, end_time, size_bytes, recompressed, recompressed_at, recompress_failures
 		FROM segments
+		WHERE size_bytes > 0
 		ORDER BY start_time ASC
 		LIMIT ?`, limit)
 	if err != nil {
@@ -874,7 +919,7 @@ func (d *DB) GetOldestSegments(limit int) ([]SegmentRecord, error) {
 	return scanSegments(rows)
 }
 
-// GetOldestSegmentsOlderThan returns the N oldest segments whose end_time
+// GetOldestSegmentsOlderThan returns the N oldest finalized segments whose end_time
 // predates cutoff. Used by emergency cleanup: when normal age-based
 // retention is not enough, this returns the candidates least painful to
 // delete (the oldest of what remains), while leaving anything younger
@@ -883,7 +928,7 @@ func (d *DB) GetOldestSegmentsOlderThan(limit int, cutoff time.Time) ([]SegmentR
 	rows, err := d.db.Query(`
 		SELECT id, camera, path, start_time, end_time, size_bytes, recompressed, recompressed_at, recompress_failures
 		FROM segments
-		WHERE end_time < ?
+		WHERE end_time < ? AND size_bytes > 0
 		ORDER BY start_time ASC
 		LIMIT ?`,
 		utc(cutoff),
@@ -913,7 +958,7 @@ func (d *DB) GetLargestSegmentSizeSince(since time.Time) (int64, error) {
 	return max.Int64, nil
 }
 
-// GetRecompressionCandidatesBySize returns segments for a specific camera that
+// GetRecompressionCandidatesBySize returns finalized segments for a camera that
 // are older than cutoff, have not been recompressed, and have fewer than 3
 // failures. Results are ordered by size_bytes DESC so the largest segments are
 // compressed first, maximising recovered disk space per operation.
@@ -923,6 +968,8 @@ func (d *DB) GetRecompressionCandidatesBySize(camera string, cutoff time.Time, l
 		FROM segments
 		WHERE camera = ?
 		  AND end_time < ?
+		  AND size_bytes > 0
+		  AND end_time > start_time
 		  AND recompressed = 0
 		  AND recompress_failures < 3
 		ORDER BY size_bytes DESC, start_time ASC
@@ -938,7 +985,7 @@ func (d *DB) GetRecompressionCandidatesBySize(camera string, cutoff time.Time, l
 	return scanSegments(rows)
 }
 
-// GetSegmentsForRecompression returns segments eligible for recompression:
+// GetSegmentsForRecompression returns finalized segments eligible for recompression:
 // not yet recompressed, fewer than 3 failures, end_time before olderThan,
 // ordered oldest first.
 func (d *DB) GetSegmentsForRecompression(cameraName string, olderThan time.Time) ([]SegmentRecord, error) {
@@ -946,6 +993,8 @@ func (d *DB) GetSegmentsForRecompression(cameraName string, olderThan time.Time)
 		SELECT id, camera, path, start_time, end_time, size_bytes, recompressed, recompressed_at, recompress_failures
 		FROM segments
 		WHERE camera = ?
+		  AND size_bytes > 0
+		  AND end_time > start_time
 		  AND recompressed = FALSE
 		  AND recompress_failures < 3
 		  AND end_time < ?
@@ -995,11 +1044,8 @@ func (d *DB) SegmentsByCameraInRange(camera string, from, to time.Time) ([]Segme
 	return scanSegments(rows)
 }
 
-// OldestSegmentsUntilBytes returns the oldest segments across all cameras,
-// accumulating until their combined size_bytes reaches targetBytes. The
-// returned slice is ordered oldest start_time first and always includes the
-// segment that pushed the running total to or past the target, so callers
-// can be sure deleting the returned set frees at least targetBytes.
+// OldestSegmentsUntilBytes returns finalized segments in start time order
+// until their combined size reaches targetBytes or the candidates run out.
 // Returns nil when targetBytes <= 0.
 func (d *DB) OldestSegmentsUntilBytes(targetBytes int64) ([]SegmentRecord, error) {
 	if targetBytes <= 0 {
@@ -1008,6 +1054,7 @@ func (d *DB) OldestSegmentsUntilBytes(targetBytes int64) ([]SegmentRecord, error
 	rows, err := d.db.Query(`
 		SELECT id, camera, path, start_time, end_time, size_bytes, recompressed, recompressed_at, recompress_failures
 		FROM segments
+		WHERE size_bytes > 0
 		ORDER BY start_time ASC`)
 	if err != nil {
 		return nil, err

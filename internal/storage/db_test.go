@@ -2601,3 +2601,38 @@ func TestSetEventClipAlongsideOtherWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSegmentRecoveryRespectsConcurrentWrites(t *testing.T) {
+	db := newTestDB(t)
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	reg := makeSegment("cam", "old.mp4", start, start.Add(time.Minute), 0)
+	reg.ID = saveTestSegment(t, db, reg.Camera, reg.Path, reg.StartTime, reg.EndTime, 0)
+	dest := makeSegment("cam", "new.mp4", start.Add(time.Second), start.Add(2*time.Second), 100)
+	dest.ID = saveTestSegment(t, db, dest.Camera, dest.Path, dest.StartTime, dest.EndTime, dest.SizeBytes)
+	// The destination changes after the scan. Rolling back must also
+	// restore the original registration.
+	replacement := dest
+	replacement.StartTime = start.Add(20 * time.Second)
+	replacement.EndTime = start.Add(30 * time.Second)
+	mustSaveSegment(t, db, replacement)
+	if err := db.MergeInterruptedSegment(reg, dest, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	assertRow := func(want SegmentRecord) {
+		t.Helper()
+		got, err := db.GetSegmentByID(want.ID)
+		if err != nil || got == nil || got.Path != want.Path || got.SizeBytes != want.SizeBytes || !got.StartTime.Equal(want.StartTime) || !got.EndTime.Equal(want.EndTime) {
+			t.Errorf("row = %+v, want %+v, error %v", got, want, err)
+		}
+	}
+	assertRow(reg)
+	assertRow(replacement)
+	closed := reg
+	closed.EndTime = start.Add(3 * time.Second)
+	closed.SizeBytes = 800
+	mustSaveSegment(t, db, closed)
+	if err := db.RecoverSegment(reg, "moved.mp4", 100, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	assertRow(closed)
+}

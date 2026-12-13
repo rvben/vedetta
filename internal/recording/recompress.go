@@ -520,7 +520,7 @@ func (r *Recompressor) revalidate(t *recompressTarget) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if seg == nil || seg.Recompressed {
+		if seg == nil || seg.Recompressed || seg.Path != t.path || seg.SizeBytes <= 0 {
 			return false, nil
 		}
 		root, err := r.segments.openVolume()

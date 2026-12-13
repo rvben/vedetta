@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/pion/rtp"
 	"github.com/rvben/vedetta/internal/media"
@@ -93,5 +94,213 @@ func TestSegmentRecorder_UnreadableDurationIsNotImportedAsZero(t *testing.T) {
 	if bad, ok := byPath[badPath]; ok {
 		t.Fatalf("segment %s whose duration could not be read was imported with a %v duration: a missing duration is recorded as a real zero-length segment",
 			badPath, bad.EndTime.Sub(bad.StartTime))
+	}
+}
+
+// Capture the actual registration while a complete GOP is on disk and
+// the consumer is still waiting to flush the next one.
+func interruptedSegment(t *testing.T) (*SegmentRecorder, storage.SegmentRecord) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	rig := newSessionTestRig(t, ctx)
+	sr := rig.sr
+	sr.StartRecording(ctx, "front", rig.url)
+	defer func() {
+		cancel()
+		sr.Wait()
+	}()
+	if !rig.waitConsumers(t, 1, 2*time.Second) {
+		t.Fatal("recorder never attached")
+	}
+	for i := range 6 {
+		nal := byte(0x41)
+		if i%3 == 0 {
+			nal = 0x65
+		}
+		rig.src.SimulateVideoRTPForTest(&rtp.Packet{
+			Header:  rtp.Header{Version: 2, PayloadType: 96, Marker: true, SequenceNumber: uint16(i + 1), Timestamp: uint32(i * 3000), SSRC: 1},
+			Payload: []byte{nal, 0x88, 0x84, 0, 1},
+		})
+	}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		open := sr.CurrentSegmentPaths()
+		if len(open) != 1 {
+			continue
+		}
+		path := open[0].Path
+		if d, err := media.ProbeDuration(path); err != nil || d != 100*time.Millisecond {
+			continue
+		}
+		rec, err := sr.db.GetSegmentByPath(path)
+		if err != nil || rec == nil || rec.SizeBytes != 0 || rec.EndTime.Sub(rec.StartTime) != 70*time.Second {
+			t.Fatalf("unexpected open registration: %+v, %v", rec, err)
+		}
+		sr.ScanExistingSegments("front", filepath.Dir(path))
+		if live, err := sr.db.GetSegmentByID(rec.ID); err != nil || live == nil || live.SizeBytes != 0 || !live.EndTime.Equal(rec.EndTime) {
+			t.Fatalf("scan finalized an active writer: %+v, %v", live, err)
+		}
+		return sr, *rec
+	}
+	t.Fatal("recording never flushed its first GOP")
+	return nil, storage.SegmentRecord{}
+}
+
+func TestScanRecoversMovedInterruptedRecording(t *testing.T) {
+	sr, reg := interruptedSegment(t)
+	db := sr.db
+	// Restore the registration from before close and interrupt the last
+	// payload. The first 100ms survived. The second GOP is incomplete.
+	info, err := os.Stat(reg.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := media.ProbeDuration(reg.Path); err != nil || d != 200*time.Millisecond {
+		t.Fatalf("closed fixture: %v, %v", d, err)
+	}
+	if err := os.Truncate(reg.Path, info.Size()-1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveSegment(reg); err != nil {
+		t.Fatal(err)
+	}
+	cfg := sr.config
+	cfg.Path += ".moved"
+	if err := os.Rename(sr.baseDir, cfg.Path); err != nil {
+		t.Fatal(err)
+	}
+	sr = NewSegmentRecorder(cfg, db, nil)
+	dir := filepath.Join(cfg.Path, "front", "segments")
+	path := filepath.Join(dir, filepath.Base(reg.Path))
+	sr.ScanExistingSegments("front", dir)
+	sr.ScanExistingSegments("front", dir)
+	rows, err := db.GetAllSegments("front")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("want one recording, got %+v, %v", rows, err)
+	}
+	got := rows[0]
+	if got.ID != reg.ID || got.Path != path || got.SizeBytes != info.Size()-1 || !got.StartTime.Equal(reg.StartTime) || !got.EndTime.Equal(reg.StartTime.Add(100*time.Millisecond)) {
+		t.Errorf("recovered %+v, want ID %d at %v for 100ms with %d bytes", got, reg.ID, reg.StartTime, info.Size()-1)
+	}
+	if total, err := db.TotalStorageBytes(); err != nil || total != info.Size()-1 {
+		t.Errorf("storage %d, want %d, error %v", total, info.Size()-1, err)
+	}
+}
+
+func TestScanRepairsPreviouslyImportedInterruption(t *testing.T) {
+	for _, scenario := range []string{"imported", "moved again", "recompressed", "independent"} {
+		t.Run(scenario, func(t *testing.T) {
+			sr, reg := interruptedSegment(t)
+			db := sr.db
+			if err := db.SaveSegment(reg); err != nil {
+				t.Fatal(err)
+			}
+			cfg := sr.config
+			cfg.Path += ".moved"
+			if err := os.Rename(sr.baseDir, cfg.Path); err != nil {
+				t.Fatal(err)
+			}
+			sr = NewSegmentRecorder(cfg, db, nil)
+			dir := filepath.Join(cfg.Path, "front", "segments")
+			path := filepath.Join(dir, filepath.Base(reg.Path))
+			mtime := reg.StartTime.Add(time.Minute)
+			if err := os.Chtimes(path, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Simulate a previous disk import, whose timeline is based on mtime.
+			duration, err := media.ProbeDuration(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imported := storage.SegmentRecord{Camera: reg.Camera, Path: path, StartTime: info.ModTime().Add(-duration), EndTime: info.ModTime(), SizeBytes: info.Size()}
+			if err := db.SaveSegment(imported); err != nil {
+				t.Fatal(err)
+			}
+			current, err := db.GetSegmentByPath(path)
+			if err != nil || current == nil {
+				t.Fatal(err)
+			}
+			if err := db.IncrementSegmentRecompressFailures(current.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "recompressed", "independent":
+				// Replacing a file during encoding changes mtime. The index
+				// retains the original interval and records the new size.
+				if err := os.Chtimes(path, reg.StartTime, reg.StartTime); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "recompressed" {
+					if err := db.MarkSegmentRecompressed(current.ID, info.Size()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "moved again":
+				cfg.Path += ".again"
+				if err := os.Rename(sr.baseDir, cfg.Path); err != nil {
+					t.Fatal(err)
+				}
+				sr = NewSegmentRecorder(cfg, db, nil)
+				dir = filepath.Join(cfg.Path, "front", "segments")
+				path = filepath.Join(dir, filepath.Base(reg.Path))
+			}
+			sr.ScanExistingSegments("front", dir)
+			if total, err := db.TotalStorageBytes(); err != nil || total != info.Size() {
+				t.Errorf("storage %d, want %d, error %v", total, info.Size(), err)
+			}
+			rows, err := db.GetAllSegments("front")
+			if scenario == "independent" {
+				if err != nil || len(rows) != 2 || !rows[1].StartTime.Equal(imported.StartTime) {
+					t.Fatalf("unconfirmed match changed: %+v, %v", rows, err)
+				}
+				return
+			}
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("got %d rows for one file, error %v", len(rows), err)
+			}
+			got := rows[0]
+			if got.Path != path || got.SizeBytes != info.Size() || !got.StartTime.Equal(reg.StartTime) || !got.EndTime.Equal(reg.StartTime.Add(200*time.Millisecond)) || got.RecompressFailures != 1 || got.Recompressed != (scenario == "recompressed") {
+				t.Fatalf("lost original timing or import metadata: %+v", got)
+			}
+		})
+	}
+}
+
+func TestScanAccountsForInterruptedFirstFragmentWithoutAdvertisingVideo(t *testing.T) {
+	r, db := newTestRecorder(t)
+	start := time.Now().UTC().Add(-time.Hour)
+	dir := filepath.Join(r.config.Path, "cam", "segments")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "first.mp4")
+	writeProbeableSegment(t, path)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, info.Size()-1); err != nil {
+		t.Fatal(err)
+	}
+	mustSaveSegmentRecord(t, db, "cam", path, start, 0)
+	r.segments.ScanExistingSegments("cam", dir)
+	if total, err := db.TotalStorageBytes(); err != nil || total != info.Size()-1 {
+		t.Errorf("storage %d, want %d, error %v", total, info.Size()-1, err)
+	}
+	for _, cam := range []string{"cam", ""} {
+		rows, err := db.GetSegmentsOverlapping(cam, start.Add(-time.Second), start.Add(time.Minute))
+		if err != nil || len(rows) != 0 {
+			t.Errorf("advertised incomplete first fragment: %+v, %v", rows, err)
+		}
+	}
+	if rows, err := db.GetSegmentsForRecompression("cam", time.Now()); err != nil || len(rows) != 0 {
+		t.Errorf("incomplete transcode candidates: %v, %v", rows, err)
+	}
+	res, err := r.DeleteStorage(DeleteRequest{Target: DeleteFreeBytes, FreeBytesTarget: 1})
+	if err != nil || res.Segments != 1 || res.Bytes != info.Size()-1 {
+		t.Fatalf("unreclaimed incomplete file: %+v, %v", res, err)
 	}
 }

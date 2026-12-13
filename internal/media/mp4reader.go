@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"time"
@@ -631,6 +632,59 @@ func completeRecordingFragments(in *os.File, size int64) ([]fragment, map[uint32
 		}
 	}
 	return fragments, scales, nil
+}
+
+type recordingIndex struct {
+	info      os.FileInfo
+	fragments []fragment
+	scales    map[uint32]uint32
+	videoID   uint32
+}
+
+func indexRecording(f *os.File, info os.FileInfo) (*recordingIndex, error) {
+	init, _, err := readRecordingInit(f)
+	if err != nil {
+		return nil, err
+	}
+	frags, scales, err := completeRecordingFragments(f, info.Size())
+	if err != nil {
+		return nil, err
+	}
+	var videoID uint32
+	for _, track := range init.Tracks {
+		if track.Codec.IsVideo() {
+			videoID = uint32(track.ID)
+			break
+		}
+	}
+	if videoID == 0 || scales[videoID] == 0 {
+		return nil, errNoUsableFragments
+	}
+	return &recordingIndex{info: info, fragments: frags, scales: scales, videoID: videoID}, nil
+}
+
+// RecordedVideoDuration returns the end of the last complete video
+// fragment, using the same clock as SegmentWriter. A partial write may
+// include the timing metadata for samples that never reached disk.
+func RecordedVideoDuration(f *os.File, info os.FileInfo) (time.Duration, error) {
+	idx, err := indexRecording(f, info)
+	if err != nil {
+		return 0, err
+	}
+	for i := len(idx.fragments) - 1; i >= 0; i-- {
+		video := idx.fragments[i].traf(idx.videoID)
+		if video == nil || video.duration == 0 {
+			continue
+		}
+		ticks := video.decodeTime + uint64(video.duration)
+		if ticks < video.decodeTime || ticks > math.MaxInt64/uint64(time.Second) {
+			return 0, fmt.Errorf("video timestamp out of range")
+		}
+		return time.Duration(ticks) * time.Second / time.Duration(idx.scales[idx.videoID]), nil
+	}
+	// A valid video track with no complete samples occupies storage
+	// but contributes exactly zero playable time.
+	return 0, nil
 }
 
 // A growing file may have no complete fragments yet. Skip it when other

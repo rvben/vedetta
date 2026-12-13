@@ -52,18 +52,11 @@ func HLSPathInUse(path string) bool {
 // index scan. A chunk URL identifies the same fragment across all playlists.
 type HLSCache struct {
 	mu    sync.Mutex
-	files [64]*hlsIndex
+	files [64]*recordingIndex
 	next  int
 }
 
-type hlsIndex struct {
-	info      os.FileInfo
-	fragments []fragment
-	scales    map[uint32]uint32
-	videoID   uint32
-}
-
-func (c *HLSCache) index(f *os.File, info os.FileInfo) (*hlsIndex, error) {
+func (c *HLSCache) index(f *os.File, info os.FileInfo) (*recordingIndex, error) {
 	c.mu.Lock()
 	for _, idx := range c.files {
 		if idx != nil && os.SameFile(info, idx.info) && info.Size() == idx.info.Size() && info.ModTime().Equal(idx.info.ModTime()) {
@@ -73,28 +66,13 @@ func (c *HLSCache) index(f *os.File, info os.FileInfo) (*hlsIndex, error) {
 	}
 	c.mu.Unlock()
 
-	init, _, err := readRecordingInit(f)
+	idx, err := indexRecording(f, info)
 	if err != nil {
 		return nil, err
 	}
-	frags, scales, err := completeRecordingFragments(f, info.Size())
-	if err != nil {
-		return nil, err
-	}
-	if len(frags) == 0 {
+	if len(idx.fragments) == 0 {
 		return nil, errNoUsableFragments
 	}
-	var videoID uint32
-	for _, track := range init.Tracks {
-		if track.Codec.IsVideo() {
-			videoID = uint32(track.ID)
-			break
-		}
-	}
-	if videoID == 0 || scales[videoID] == 0 {
-		return nil, errNoUsableFragments
-	}
-	idx := &hlsIndex{info: info, fragments: frags, scales: scales, videoID: videoID}
 	c.mu.Lock()
 	c.files[c.next] = idx
 	c.next = (c.next + 1) % len(c.files)
@@ -193,7 +171,7 @@ func validateHLSInputs(paths []string, baseURIs []string, fileStarts []time.Time
 
 // chunk uses a file-relative fragment number. Both the playlist and the
 // reader stop at the first keyframe after four seconds of video.
-func (idx *hlsIndex) chunk(first int) (hlsPlaylistSegment, int) {
+func (idx *recordingIndex) chunk(first int) (hlsPlaylistSegment, int) {
 	seg := hlsPlaylistSegment{videoTS: idx.scales[idx.videoID], first: -1}
 	var ticks uint64
 	i := first

@@ -17,40 +17,37 @@ func TestHLSServer(t *testing.T) {
 		t.Skip("set HLS_SERVE=1")
 	}
 
-	// Extract init segment
-	f, _ := os.Open(testFile)
-	initBuf := make([]byte, 680) // ftyp(32) + moov(648)
-	f.Read(initBuf)
-	f.Close()
-	os.WriteFile("/tmp/init_garage.mp4", initBuf, 0644)
-
-	result, err := GenerateHLSPlaylist([]string{testFile}, []string{"/seg"}, nil, 0)
+	var cache HLSCache
+	playlist, err := cache.Playlist([]string{testFile}, []string{"/seg"}, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	http.HandleFunc("/test.m3u8", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		fmt.Fprint(w, result.Playlist)
+		fmt.Fprint(w, playlist)
 	})
 	http.HandleFunc("/seg/hls/init.mp4", func(w http.ResponseWriter, r *http.Request) {
-		log.Println("Init request")
-		http.ServeFile(w, r, "/tmp/init_garage.mp4")
+		version := r.URL.Query().Get("v")
+		data, err := cache.ReadInit(testFile, &version)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Write(data)
 	})
 	http.HandleFunc("/seg/hls/", func(w http.ResponseWriter, r *http.Request) {
 		var segNum int
 		fmt.Sscanf(r.URL.Path, "/seg/hls/%d", &segNum)
-		if segNum < 0 || segNum >= len(result.Segments) {
-			http.Error(w, "not found", 404)
+		version := r.URL.Query().Get("v")
+		data, err := cache.ReadSegment(testFile, segNum, &version)
+		if err != nil {
+			http.Error(w, err.Error(), 404)
 			return
 		}
-		ref := result.Segments[segNum]
 		w.Header().Set("Content-Type", "video/mp4")
-		if err := ServeHLSSegment(w, ref.FilePath, ref.ByteStart, ref.ByteEnd); err != nil {
-			log.Printf("Seg %d error: %v", segNum, err)
-		} else {
-			log.Printf("Seg %d OK", segNum)
-		}
+		w.Write(data)
 	})
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")

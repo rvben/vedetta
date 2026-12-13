@@ -26,6 +26,7 @@ import (
 	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/detect"
+	"github.com/rvben/vedetta/internal/media"
 	"github.com/rvben/vedetta/internal/metrics"
 	"github.com/rvben/vedetta/internal/notify"
 	"github.com/rvben/vedetta/internal/recording"
@@ -84,7 +85,7 @@ type Server struct {
 	rtspServerConfig     config.RTSPServerConfig
 	webrtcConfig         config.WebRTCConfig
 	restartRequired      bool
-	hlsSegmentCache      sync.Map // map[string][]media.HLSSegmentRef — keyed by "camera:segID"
+	hlsCache             media.HLSCache
 	snapshotPath         string
 	faceCropDir          string
 	ptzClients           map[string]*camera.PTZClient

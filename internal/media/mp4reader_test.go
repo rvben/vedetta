@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -461,142 +460,6 @@ func TestWriteClip_Concat_Empty(t *testing.T) {
 	}
 }
 
-func TestGenerateHLSPlaylist(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.mp4")
-
-	// 10 fragments at 3000 ticks each (90kHz timescale) = ~333ms total
-	writeSyntheticFMP4(t, path, 10, 3000)
-
-	result, err := GenerateHLSPlaylist(
-		[]string{path},
-		[]string{"/recordings/test.mp4"},
-		nil,
-		0,
-	)
-	if err != nil {
-		t.Fatalf("GenerateHLSPlaylist: %v", err)
-	}
-
-	playlist := result.Playlist
-
-	// Verify required HLS tags are present
-	requiredTags := []string{
-		"#EXTM3U",
-		"#EXT-X-VERSION:7",
-		"#EXT-X-TARGETDURATION:",
-		"#EXT-X-PLAYLIST-TYPE:VOD",
-		"#EXT-X-MAP:",
-		"#EXTINF:",
-		"#EXT-X-ENDLIST",
-	}
-	for _, tag := range requiredTags {
-		if !strings.Contains(playlist, tag) {
-			t.Errorf("playlist missing required tag %q", tag)
-		}
-	}
-
-	// Verify segment refs are populated
-	if len(result.Segments) == 0 {
-		t.Error("no segment refs produced")
-	}
-
-	t.Logf("Generated playlist:\n%s", playlist)
-}
-
-// Multi-file playlists must signal the decode-time reset at every file
-// boundary (EXT-X-DISCONTINUITY) and anchor each file to wall-clock time
-// (EXT-X-PROGRAM-DATE-TIME), with the first file's PDT advanced to the retained
-// GOP and EXT-X-START carrying the exact sub-GOP offset.
-func TestGenerateHLSPlaylist_DiscontinuityAndPDT(t *testing.T) {
-	dir := t.TempDir()
-	path1 := filepath.Join(dir, "a.mp4")
-	path2 := filepath.Join(dir, "b.mp4")
-
-	// 10 fragments of 1s each per file (every fragment is a keyframe).
-	writeSyntheticFMP4(t, path1, 10, 90000)
-	writeSyntheticFMP4(t, path2, 10, 90000)
-
-	t0 := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
-	fileStarts := []time.Time{t0, t0.Add(20 * time.Second)}
-
-	// Request 5.25s into the first file. The retained GOP starts at 5s, and the
-	// player must then advance another 250ms for frame-accurate presentation.
-	result, err := GenerateHLSPlaylist(
-		[]string{path1, path2},
-		[]string{"/a", "/b"},
-		fileStarts,
-		5250*time.Millisecond,
-	)
-	if err != nil {
-		t.Fatalf("GenerateHLSPlaylist: %v", err)
-	}
-	playlist := result.Playlist
-
-	if got := strings.Count(playlist, "#EXT-X-DISCONTINUITY\n"); got != 1 {
-		t.Errorf("got %d discontinuity tags, want 1 (one file boundary):\n%s", got, playlist)
-	}
-	// First file's PDT reflects the 5s trim.
-	if !strings.Contains(playlist, "#EXT-X-PROGRAM-DATE-TIME:2026-06-10T12:00:05.000Z") {
-		t.Errorf("missing trimmed first-file PDT:\n%s", playlist)
-	}
-	if !strings.Contains(playlist, "#EXT-X-START:TIME-OFFSET=0.250000,PRECISE=YES") {
-		t.Errorf("missing precise sub-GOP start offset:\n%s", playlist)
-	}
-	// Second file's PDT is its own wall start (media restarts at tick 0).
-	if !strings.Contains(playlist, "#EXT-X-PROGRAM-DATE-TIME:2026-06-10T12:00:20.000Z") {
-		t.Errorf("missing second-file PDT:\n%s", playlist)
-	}
-	// The discontinuity must precede the second file's init map.
-	disc := strings.Index(playlist, "#EXT-X-DISCONTINUITY")
-	secondMap := strings.Index(playlist, "#EXT-X-MAP:URI=\"/b/hls/init.mp4\"")
-	if secondMap == -1 || disc == -1 || disc > secondMap {
-		t.Errorf("discontinuity not before second file's map (disc=%d, map=%d):\n%s", disc, secondMap, playlist)
-	}
-}
-
-// Without wall-clock starts the playlist must omit PDT tags entirely rather
-// than emit a bogus epoch.
-func TestGenerateHLSPlaylist_NoPDTWithoutFileStarts(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "a.mp4")
-	writeSyntheticFMP4(t, path, 5, 90000)
-
-	result, err := GenerateHLSPlaylist([]string{path}, []string{"/a"}, nil, 0)
-	if err != nil {
-		t.Fatalf("GenerateHLSPlaylist: %v", err)
-	}
-	if strings.Contains(result.Playlist, "PROGRAM-DATE-TIME") {
-		t.Errorf("unexpected PDT without fileStarts:\n%s", result.Playlist)
-	}
-}
-
-func TestGenerateHLSPlaylistReal(t *testing.T) {
-	const realPath = "/tmp/test_fmp4.mp4"
-	if _, err := os.Stat(realPath); os.IsNotExist(err) {
-		t.Skip("skipping: real test file not available at", realPath)
-	}
-
-	result, err := GenerateHLSPlaylist(
-		[]string{realPath},
-		[]string{"/recordings/real.mp4"},
-		nil,
-		0,
-	)
-	if err != nil {
-		t.Fatalf("GenerateHLSPlaylist: %v", err)
-	}
-
-	// A 10-minute recording should produce multiple HLS segments
-	segmentCount := strings.Count(result.Playlist, "#EXTINF:")
-	if segmentCount < 2 {
-		t.Errorf("expected multiple HLS segments for a long recording, got %d", segmentCount)
-	}
-
-	t.Logf("Generated %d segments from real file", segmentCount)
-	t.Logf("Playlist:\n%s", result.Playlist)
-}
-
 func TestIndexFileDetectsSync(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.mp4")
@@ -624,43 +487,6 @@ func TestIndexFileDetectsSync(t *testing.T) {
 			t.Errorf("fragment %d: expected isSync=true (IDR frame), got false", i)
 		}
 	}
-}
-
-func TestServeHLSSegment(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.mp4")
-	writeSyntheticFMP4(t, path, 10, 3000)
-
-	result, err := GenerateHLSPlaylist([]string{path}, []string{"/test"}, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Segments) == 0 {
-		t.Fatal("no segments")
-	}
-
-	// Serve the first segment
-	ref := result.Segments[0]
-	var buf bytes.Buffer
-	err = ServeHLSSegment(&buf, ref.FilePath, ref.ByteStart, ref.ByteEnd)
-	if err != nil {
-		t.Fatalf("ServeHLSSegment: %v", err)
-	}
-
-	if buf.Len() == 0 {
-		t.Fatal("empty output")
-	}
-
-	// Verify the output starts with a moof box
-	if buf.Len() < 8 {
-		t.Fatal("output too small")
-	}
-	boxType := string(buf.Bytes()[4:8])
-	if boxType != "moof" {
-		t.Errorf("expected moof box, got %q", boxType)
-	}
-
-	t.Logf("Re-segmented %d bytes from range [%d, %d)", buf.Len(), ref.ByteStart, ref.ByteEnd)
 }
 
 func TestClipRequiresVideoInWindow(t *testing.T) {

@@ -223,13 +223,13 @@ func TestHLSLeavesOpaqueAudioIntact(t *testing.T) {
 				t.Fatal(err)
 			}
 			end, _ := f.Seek(0, 1)
-			f.Close()
-			var served bytes.Buffer
-			if err := ServeHLSSegment(&served, path, start, end); err != nil {
+			defer f.Close()
+			served, err := readHLSRange(f, start, end)
+			if err != nil {
 				t.Fatal(err)
 			}
 			var parts fmp4.Parts
-			if err := parts.Unmarshal(served.Bytes()); err != nil {
+			if err := parts.Unmarshal(served); err != nil {
 				t.Fatal(err)
 			}
 			for _, p := range parts {
@@ -543,11 +543,11 @@ func TestG711RecordingRealVideoAndRecompression(t *testing.T) {
 		if err := os.WriteFile(output+".init", data[:end], 0600); err != nil {
 			t.Fatal(err)
 		}
-		var hls bytes.Buffer
-		if err := ServeHLSSegment(&hls, recording, end, int64(len(data))); err != nil {
+		hls, err := new(HLSCache).ReadSegment(recording, 0, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(output+".media", hls.Bytes(), 0600); err != nil {
+		if err := os.WriteFile(output+".media", hls, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}

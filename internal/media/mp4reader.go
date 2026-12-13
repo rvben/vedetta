@@ -6,35 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
-	"strings"
-	"sync"
+	"slices"
 	"time"
 
 	gomp4 "github.com/abema/go-mp4"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
+
+	"github.com/rvben/vedetta/internal/h264au"
 )
-
-// hlsInUsePaths tracks fMP4 file paths currently being served via HLS.
-// The recompression job checks this before replacing a file.
-var hlsInUsePaths sync.Map
-
-// markHLSPathInUse registers a file path as actively being served.
-func markHLSPathInUse(path string) {
-	hlsInUsePaths.Store(path, struct{}{})
-}
-
-// unmarkHLSPathInUse removes a file path from the in-use set.
-func unmarkHLSPathInUse(path string) {
-	hlsInUsePaths.Delete(path)
-}
-
-// HLSPathInUse reports whether a file is currently being served via HLS.
-func HLSPathInUse(path string) bool {
-	_, ok := hlsInUsePaths.Load(path)
-	return ok
-}
 
 // ProbeDuration reads the duration of an MP4 file.
 // For standard MP4: reads moov/mvhd. For fMP4: computes from fragments.
@@ -264,12 +245,13 @@ type trafEntry struct {
 // more trafs (one per track), all sharing the moof's mdat. Per-track timing is
 // stored in trafs.
 type fragment struct {
-	moofOffset int64
-	moofSize   int64
-	mdatOffset int64
-	mdatSize   int64
-	mdatHeader int64
-	trafs      []trafEntry
+	moofOffset    int64
+	moofSize      int64
+	mdatOffset    int64
+	mdatSize      int64
+	mdatHeader    int64
+	pendingOffset bool
+	trafs         []trafEntry
 }
 
 // traf returns the entry for trackID, or nil if not present.
@@ -525,6 +507,10 @@ func (ix *fmp4Index) noteTrun(h *gomp4.ReadHandle) error {
 	ix.currentTraf.duration += totalDur
 
 	trunFlags := trun.GetFlags()
+	// The recorder fills in each track's data offset after writing mdat.
+	if trunFlags&1 != 0 && trun.DataOffset == 0 {
+		ix.currentFrag.pendingOffset = true
+	}
 	if trunFlags&0x000004 != 0 {
 		ix.currentTraf.isSync = trun.FirstSampleFlags&0x00010000 == 0
 	} else if trunFlags&0x000400 != 0 && len(trun.Entries) > 0 {
@@ -629,391 +615,76 @@ func copyFragmentAdjusted(src io.ReadSeeker, dst io.Writer, frag fragment, seqNu
 	return err
 }
 
-// HLSSegmentInfo describes one HLS segment's location within an fMP4 file.
-type HLSSegmentInfo struct {
-	ByteStart int64
-	ByteEnd   int64
-	Duration  float64
-}
-
-// HLSPlaylistResult contains the generated playlist and segment index for serving.
-type HLSPlaylistResult struct {
-	Playlist string
-	// FileSegments maps segment file paths to their HLS segment ranges, keyed
-	// by a segment index (0-based across all files).
-	Segments []HLSSegmentRef
-}
-
-// HLSSegmentRef maps an HLS segment index to a file path and byte range.
-type HLSSegmentRef struct {
-	FilePath  string
-	ByteStart int64
-	ByteEnd   int64
-}
-
-// GenerateHLSPlaylist builds an HLS m3u8 playlist for one or more fMP4 files.
-// Instead of byte-range addressing (which fails with multi-track moofs), it uses
-// indexed segment URLs. The server re-segments each chunk on the fly using
-// ServeHLSSegment. The baseURI is used to construct segment URLs like
-// "{baseURI}/hls/{segNum}.m4s" and init segment URLs like "{baseURI}/hls/init.mp4".
-//
-// Each file's fragments carry decode times that restart at zero, so an
-// EXT-X-DISCONTINUITY is emitted at every file boundary. fileStarts optionally
-// supplies each file's wall-clock start (the instant of media tick 0); when
-// present, an EXT-X-PROGRAM-DATE-TIME tag anchors the first segment of each
-// file so players can map playback positions back to wall-clock time. When the
-// requested start falls inside the retained first GOP, EXT-X-START asks the
-// player to present the exact offset after decoding that keyframe. Pass nil to
-// omit the program-date-time tags.
-func GenerateHLSPlaylist(paths []string, baseURIs []string, fileStarts []time.Time, start time.Duration) (*HLSPlaylistResult, error) {
-	if err := validateHLSInputs(paths, baseURIs, fileStarts); err != nil {
-		return nil, err
+func completeRecordingFragments(in *os.File, size int64) ([]fragment, map[uint32]uint32, error) {
+	_, fragments, scales, err := indexFile(io.NewSectionReader(in, 0, size))
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, nil, err
 	}
-
-	var segments []hlsPlaylistSegment
-	for fileIdx, path := range paths {
-		fragments, videoTrackID, videoTS, err := indexHLSFile(path)
-		if err != nil {
-			if errors.Is(err, errNoUsableFragments) {
-				continue
-			}
-			return nil, err
+	for i, frag := range fragments {
+		var payload uint64
+		for _, tr := range frag.trafs {
+			payload += tr.payloadBytes
 		}
-
-		// Only the first file is entered part way through: later files play
-		// from their own beginning.
-		trimStart := fileIdx == 0 && start > 0
-		var startTick uint64
-		if trimStart {
-			startTick = uint64(start.Seconds() * float64(videoTS))
+		if frag.pendingOffset || frag.mdatSize > size-frag.mdatOffset || frag.mdatSize < frag.mdatHeader || payload > uint64(frag.mdatSize-frag.mdatHeader) {
+			fragments = fragments[:i]
+			break
 		}
-
-		segments = append(segments,
-			segmentHLSFile(path, fileIdx, fragments, videoTrackID, videoTS, startTick, trimStart)...)
 	}
-
-	if len(segments) == 0 {
-		return nil, fmt.Errorf("no segments produced")
-	}
-
-	playlist, refs := buildHLSPlaylist(segments, baseURIs, fileStarts, start)
-	return &HLSPlaylistResult{
-		Playlist: playlist,
-		Segments: refs,
-	}, nil
-}
-
-// hlsPlaylistSegment is one segment of the playlist under construction. It
-// carries the timing the playlist tags need alongside the byte range a request
-// for that segment reads.
-type hlsPlaylistSegment struct {
-	fileIdx   int
-	duration  float64
-	startTick uint64 // decode time of the segment's first fragment
-	videoTS   uint32 // the file's video timescale, for tick-to-time conversion
-	ref       HLSSegmentRef
+	return fragments, scales, nil
 }
 
 // A growing file may have no complete fragments yet. Skip it when other
 // inputs contribute video, and let the event processor retry an empty clip.
 var errNoUsableFragments = errors.New("no usable fragments")
 
-// validateHLSInputs rejects argument lists the playlist cannot be built from,
-// so a mismatch surfaces here rather than as an index panic further down.
-func validateHLSInputs(paths []string, baseURIs []string, fileStarts []time.Time) error {
-	if len(paths) == 0 {
-		return fmt.Errorf("no paths provided")
-	}
-	if len(paths) != len(baseURIs) {
-		return fmt.Errorf("paths and baseURIs length mismatch")
-	}
-	if fileStarts != nil && len(fileStarts) != len(paths) {
-		return fmt.Errorf("paths and fileStarts length mismatch")
-	}
-	return nil
-}
+var errNoPictures = errors.New("video fragment contains no pictures")
 
-// indexHLSFile reads one file's fragments and the timing of its video track.
-// A file still being written ends in a truncated box, so fragments parsed
-// before the truncation are kept and only a file that yielded none is skipped.
-func indexHLSFile(path string) (frags []fragment, videoTrackID uint32, videoTS uint32, err error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("open %s: %w", path, err)
-	}
-
-	_, fragments, trackTimeScales, err := indexFile(f)
-	f.Close()
-	if err != nil {
-		// On EOF the file is still being written. Keep any fragments already
-		// parsed so in-progress segments contribute their complete GOPs to the
-		// playlist. Skip only if no usable data was recovered or the error is
-		// unrelated to truncation.
-		if (!errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF)) || len(fragments) == 0 {
-			return nil, 0, 0, errNoUsableFragments
+func cleanAVCSamples(track *fmp4.PartTrack, stripParamSets bool) (bool, error) {
+	changed := false
+	kept := track.Samples[:0]
+	for _, sample := range track.Samples {
+		var au h264.AVCC
+		if err := au.Unmarshal(sample.Payload); err != nil {
+			return false, err
 		}
-	}
-
-	videoTrackID = findVideoTrack(fragments, trackTimeScales)
-	videoTS = trackTimeScales[videoTrackID]
-	if videoTS == 0 {
-		videoTS = 90000
-	}
-	return fragments, videoTrackID, videoTS, nil
-}
-
-// segmentHLSFile groups one file's fragments into playlist segments, closing a
-// segment at a keyframe once it reaches the target duration so every segment
-// starts on a frame a player can decode from. When trimStart is set, fragments
-// that end before startTick are dropped: they hold media the request asked to
-// skip past.
-func segmentHLSFile(path string, fileIdx int, fragments []fragment, videoTrackID uint32, videoTS uint32, startTick uint64, trimStart bool) []hlsPlaylistSegment {
-	const targetSegDur = 4.0
-
-	var segments []hlsPlaylistSegment
-	var curByteStart int64 = -1
-	var curByteEnd int64
-	var curDurTicks uint64
-	var curStartTick uint64
-
-	flush := func() {
-		if curByteStart < 0 {
-			return
-		}
-		segments = append(segments, hlsPlaylistSegment{
-			fileIdx:   fileIdx,
-			duration:  float64(curDurTicks) / float64(videoTS),
-			startTick: curStartTick,
-			videoTS:   videoTS,
-			ref: HLSSegmentRef{
-				FilePath:  path,
-				ByteStart: curByteStart,
-				ByteEnd:   curByteEnd,
-			},
-		})
-		curByteStart = -1
-		curByteEnd = 0
-		curDurTicks = 0
-	}
-
-	for _, frag := range fragments {
-		vTraf := frag.traf(videoTrackID)
-		if vTraf == nil {
+		if !slices.ContainsFunc(au, func(nal []byte) bool {
+			kind := h264.NALUType(nal[0] & 31)
+			return kind >= h264.NALUTypeNonIDR && kind <= h264.NALUTypeIDR
+		}) {
+			// Hold the preceding picture across metadata-only samples so
+			// later pictures and the audio clock stay in sync.
+			changed = true
+			if len(kept) == 0 {
+				track.BaseTime += uint64(sample.Duration)
+			} else {
+				kept[len(kept)-1].Duration += sample.Duration
+			}
 			continue
 		}
-		if trimStart && vTraf.decodeTime+uint64(vTraf.duration) <= startTick {
-			continue
+		clean := h264au.DropSEI(au)
+		// Safari uses the parameter sets in the HLS init segment. An
+		// in-band copy can conflict with avcC and fail the MSE append.
+		if stripParamSets {
+			clean = slices.DeleteFunc(clean, func(nal []byte) bool {
+				kind := h264.NALUType(nal[0] & 31)
+				return kind == h264.NALUTypeSPS || kind == h264.NALUTypePPS
+			})
 		}
-
-		fragEnd := frag.mdatOffset + frag.mdatSize
-		curDurSec := float64(curDurTicks) / float64(videoTS)
-		if vTraf.isSync && curByteStart >= 0 && curDurSec >= targetSegDur {
-			flush()
-		}
-
-		if curByteStart < 0 {
-			curByteStart = frag.moofOffset
-			curStartTick = vTraf.decodeTime
-		}
-		if fragEnd > curByteEnd {
-			curByteEnd = fragEnd
-		}
-		curDurTicks += uint64(vTraf.duration)
-	}
-	flush()
-
-	return segments
-}
-
-// hlsTargetDuration reports the EXT-X-TARGETDURATION value, which the longest
-// segment rounded up satisfies. Players reject a playlist whose segments run
-// longer than the value it declares.
-func hlsTargetDuration(segments []hlsPlaylistSegment) int {
-	var maxDur float64
-	for _, seg := range segments {
-		if seg.duration > maxDur {
-			maxDur = seg.duration
-		}
-	}
-	target := int(math.Ceil(maxDur))
-	if target < 1 {
-		return 1
-	}
-	return target
-}
-
-// writeHLSStartTag asks the player to present the exact instant requested when
-// that instant falls inside the first segment, which begins at the keyframe
-// before it. PRECISE=YES is what makes the player decode from the keyframe and
-// still show the requested offset; without it playback snaps to a handful of
-// start times.
-func writeHLSStartTag(b *strings.Builder, first hlsPlaylistSegment, start time.Duration) {
-	if start <= 0 || first.fileIdx != 0 || first.videoTS == 0 {
-		return
-	}
-	firstMediaStart := float64(first.startTick) / float64(first.videoTS)
-	preferredStart := start.Seconds() - firstMediaStart
-	if preferredStart > 0.001 {
-		fmt.Fprintf(b, "#EXT-X-START:TIME-OFFSET=%.6f,PRECISE=YES\n", preferredStart)
-	}
-}
-
-// buildHLSPlaylist renders the m3u8 text for a segment list and returns the
-// segment references in playlist order, so a request for segment N resolves to
-// a file and byte range. Segment URLs are indexed rather than byte-range
-// addressed, because byte ranges fail on the multi-track moofs these
-// recordings contain.
-func buildHLSPlaylist(segments []hlsPlaylistSegment, baseURIs []string, fileStarts []time.Time, start time.Duration) (string, []HLSSegmentRef) {
-	var b strings.Builder
-	b.WriteString("#EXTM3U\n")
-	b.WriteString("#EXT-X-VERSION:7\n")
-	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", hlsTargetDuration(segments))
-	b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n")
-	writeHLSStartTag(&b, segments[0], start)
-
-	var refs []HLSSegmentRef
-	lastFileIdx := -1
-	for _, seg := range segments {
-		if seg.fileIdx != lastFileIdx {
-			if lastFileIdx != -1 {
-				// Decode times restart at zero in every file; without an
-				// explicit discontinuity players treat the jump backwards as
-				// corrupt input or stall trying to reconcile timestamps.
-				b.WriteString("#EXT-X-DISCONTINUITY\n")
+		if len(clean) != len(au) {
+			changed = true
+			payload, err := h264.AVCC(clean).Marshal()
+			if err != nil {
+				return false, err
 			}
-			// Init segment served directly (not byte-range) for Safari compatibility
-			fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s/hls/init.mp4\"\n",
-				baseURIs[seg.fileIdx])
-			if fileStarts != nil {
-				// Anchor this discontinuity sequence to wall-clock time:
-				// file start (media tick 0) plus the first fragment's offset.
-				pdt := fileStarts[seg.fileIdx].Add(
-					time.Duration(seg.startTick * uint64(time.Second) / uint64(seg.videoTS)))
-				fmt.Fprintf(&b, "#EXT-X-PROGRAM-DATE-TIME:%s\n",
-					pdt.UTC().Format("2006-01-02T15:04:05.000Z"))
-			}
-			lastFileIdx = seg.fileIdx
+			sample.Payload = payload
 		}
-
-		fmt.Fprintf(&b, "#EXTINF:%.6f,\n", seg.duration)
-		fmt.Fprintf(&b, "%s/hls/%d\n", baseURIs[seg.fileIdx], len(refs))
-		refs = append(refs, seg.ref)
+		kept = append(kept, sample)
 	}
-
-	b.WriteString("#EXT-X-ENDLIST\n")
-
-	return b.String(), refs
-}
-
-// ServeHLSSegment reads a byte range from an fMP4 file containing one or more
-// moof+mdat pairs, unmarshals them, and re-marshals as clean fMP4 that MSE/hls.js
-// can consume. This is needed because per-GOP recordings use multi-track moofs
-// (video+audio trafs in a single moof) which browsers reject.
-func ServeHLSSegment(w io.Writer, filePath string, byteStart, byteEnd int64) error {
-	markHLSPathInUse(filePath)
-	defer unmarkHLSPathInUse(filePath)
-
-	f, err := os.Open(filePath)
-	if err != nil {
-		return fmt.Errorf("open: %w", err)
+	if len(kept) == 0 {
+		return false, errNoPictures
 	}
-	defer f.Close()
-
-	// Audio payloads are opaque AAC, and can resemble length-prefixed H264.
-	// Determine video tracks from the init segment before inspecting NAL units.
-	init, _, err := readRecordingInit(f)
-	if err != nil {
-		return fmt.Errorf("read segment init: %w", err)
-	}
-	videoTracks := make(map[int]bool)
-	for _, track := range init.Tracks {
-		videoTracks[track.ID] = track.Codec.IsVideo()
-	}
-
-	size := byteEnd - byteStart
-	if _, err := f.Seek(byteStart, io.SeekStart); err != nil {
-		return fmt.Errorf("seek: %w", err)
-	}
-
-	buf := make([]byte, size)
-	if _, err := io.ReadFull(f, buf); err != nil {
-		return fmt.Errorf("read: %w", err)
-	}
-
-	// Unmarshal the raw moof+mdat pairs into structured Parts
-	var parts fmp4.Parts
-	if err := parts.Unmarshal(buf); err != nil {
-		return fmt.Errorf("unmarshal fmp4: %w", err)
-	}
-
-	// Clean up parts for MSE compatibility:
-	// 1. Split multi-track Parts into single-track Parts (browsers reject multi-traf moofs)
-	// 2. Strip in-band SPS/PPS NALs from video samples (some cameras embed them in keyframes,
-	//    which conflicts with the init segment's avcC and causes Safari bufferAppendError)
-	var singleTrackParts fmp4.Parts
-	for _, p := range parts {
-		tracks := p.Tracks
-		if len(tracks) > 1 {
-			for _, tr := range tracks {
-				if videoTracks[tr.ID] {
-					stripInBandParamSets(tr)
-				}
-				singleTrackParts = append(singleTrackParts, &fmp4.Part{
-					SequenceNumber: p.SequenceNumber,
-					Tracks:         []*fmp4.PartTrack{tr},
-				})
-			}
-		} else {
-			for _, tr := range tracks {
-				if videoTracks[tr.ID] {
-					stripInBandParamSets(tr)
-				}
-			}
-			singleTrackParts = append(singleTrackParts, p)
-		}
-	}
-
-	ws := &writeSeeker{buf: &bytes.Buffer{}}
-	if err := singleTrackParts.Marshal(ws); err != nil {
-		return fmt.Errorf("marshal fmp4: %w", err)
-	}
-
-	_, err = w.Write(ws.buf.Bytes())
-	return err
-}
-
-// stripInBandParamSets removes SPS (NAL type 7) and PPS (NAL type 8) NAL units
-// from video sample payloads. Some cameras embed these in-band before keyframes,
-// which conflicts with the init segment's avcC and causes Safari's MSE to reject
-// the data with bufferAppendError.
-func stripInBandParamSets(tr *fmp4.PartTrack) {
-	for _, s := range tr.Samples {
-		if len(s.Payload) < 5 {
-			continue
-		}
-		// Check first NAL type — if it's SPS or PPS, strip parameter set NALs
-		firstNALType := s.Payload[4] & 0x1f
-		if firstNALType != 7 && firstNALType != 8 {
-			continue // not a parameter set, skip
-		}
-		// Rebuild payload without SPS/PPS NALs
-		var cleaned []byte
-		pos := 0
-		for pos+4 < len(s.Payload) {
-			nalLen := int(binary.BigEndian.Uint32(s.Payload[pos : pos+4]))
-			if pos+4+nalLen > len(s.Payload) {
-				break
-			}
-			nalType := s.Payload[pos+4] & 0x1f
-			if nalType != 7 && nalType != 8 { // keep everything except SPS/PPS
-				cleaned = append(cleaned, s.Payload[pos:pos+4+nalLen]...)
-			}
-			pos += 4 + nalLen
-		}
-		if len(cleaned) > 0 {
-			s.Payload = cleaned
-		}
-	}
+	track.Samples = kept
+	return changed, nil
 }
 
 // writeSeeker wraps a bytes.Buffer to implement io.WriteSeeker for fmp4.Marshal.

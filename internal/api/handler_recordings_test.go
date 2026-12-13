@@ -1,14 +1,83 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
+
 	"github.com/rvben/vedetta/internal/camera"
 )
+
+func TestPlaybackSeeksKeepEarlierChunkURLsStable(t *testing.T) {
+	srv, db := newTestServer(t)
+	srv.cameras.RegisterForTest(camera.NewTestCamera("front"))
+	const path = "../media/testdata/sample_segment.mp4"
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	seedSegment(t, db, "front", path, start, start.Add(197800*time.Millisecond), info.Size())
+	get := func(url string) []byte {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", url, w.Code, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	firstURL := func(at time.Time) string {
+		t.Helper()
+		playlist := get("/api/cameras/front/playback.m3u8?start=" + at.Format(time.RFC3339) + "&duration=3600")
+		for line := range strings.Lines(string(playlist)) {
+			if strings.HasPrefix(line, "/") {
+				return strings.TrimSpace(line)
+			}
+		}
+		t.Fatal("no media URL in playlist")
+		return ""
+	}
+	first := firstURL(start)
+	before := get(first)
+	later := firstURL(start.Add(91 * time.Second))
+	var parts fmp4.Parts
+	if err := parts.Unmarshal(get(later)); err != nil {
+		t.Fatal(err)
+	}
+	if tick := parts[0].Tracks[0].BaseTime; tick < 80*90000 || tick > 91*90000 {
+		t.Fatalf("seek to 91s starts at %d ticks", tick)
+	}
+	if first == later {
+		t.Errorf("two different playback positions share URL %q", first)
+	}
+	if !bytes.Equal(get(first), before) {
+		t.Error("second viewer changed the first viewer's media")
+	}
+}
+
+func TestPlaybackRejectsMissingMovieHeader(t *testing.T) {
+	srv, db := newTestServer(t)
+	path := filepath.Join(t.TempDir(), "partial.mp4")
+	if err := os.WriteFile(path, []byte("\x00\x00\x00\x08ftyp"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	seedSegment(t, db, "front", path, start, start.Add(time.Minute), 8)
+	w := httptest.NewRecorder()
+	srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/cameras/front/segments/1/hls/init.mp4", nil))
+	if w.Code != http.StatusInternalServerError || w.Header().Get("Cache-Control") != "" {
+		t.Fatalf("incomplete init returned %d with headers %v", w.Code, w.Header())
+	}
+}
 
 func TestRecordingRoutesRejectEmptyRequiredTimestamps(t *testing.T) {
 	srv, _ := newTestServer(t)

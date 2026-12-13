@@ -8,14 +8,11 @@ import (
 	"io"
 	"os"
 	"reflect"
-	"slices"
 	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mp4/codecs"
-
-	"github.com/rvben/vedetta/internal/h264au"
 )
 
 // ClipInput selects a half-open interval relative to one recording's start.
@@ -87,7 +84,7 @@ func (w *clipWriter) appendInput(ctx context.Context, input ClipInput) error {
 
 	// A growing segment can end inside a box. The walker seeks over mdat
 	// payloads, so even a successful walk can include an incomplete GOP.
-	fragments, scales, err := completeClipFragments(in, info.Size())
+	fragments, scales, err := completeRecordingFragments(in, info.Size())
 	if err != nil {
 		return err
 	}
@@ -180,7 +177,7 @@ func (w *clipWriter) copyAVCFragment(in *os.File, frag fragment, videoID uint32,
 			if uint32(track.ID) != videoID {
 				continue
 			}
-			changed, err := cleanClipSamples(track)
+			changed, err := cleanAVCSamples(track, false)
 			if err != nil {
 				return err
 			}
@@ -195,46 +192,6 @@ func (w *clipWriter) copyAVCFragment(in *os.File, frag fragment, videoID uint32,
 	}
 	_, err := w.out.Write(data)
 	return err
-}
-
-func cleanClipSamples(track *fmp4.PartTrack) (bool, error) {
-	changed := false
-	kept := track.Samples[:0]
-	for _, sample := range track.Samples {
-		var au h264.AVCC
-		if err := au.Unmarshal(sample.Payload); err != nil {
-			return false, err
-		}
-		if !slices.ContainsFunc(au, func(nal []byte) bool {
-			kind := h264.NALUType(nal[0] & 31)
-			return kind >= h264.NALUTypeNonIDR && kind <= h264.NALUTypeIDR
-		}) {
-			// Hold the preceding picture across metadata-only samples so
-			// later pictures and the audio clock stay in sync.
-			changed = true
-			if len(kept) == 0 {
-				track.BaseTime += uint64(sample.Duration)
-			} else {
-				kept[len(kept)-1].Duration += sample.Duration
-			}
-			continue
-		}
-		clean := h264au.DropSEI(au)
-		if len(clean) != len(au) {
-			changed = true
-			payload, err := h264.AVCC(clean).Marshal()
-			if err != nil {
-				return false, err
-			}
-			sample.Payload = payload
-		}
-		kept = append(kept, sample)
-	}
-	if len(kept) == 0 {
-		return false, fmt.Errorf("video fragment contains no pictures")
-	}
-	track.Samples = kept
-	return changed, nil
 }
 
 // A clip has one initialization segment. Every track used by a later
@@ -253,22 +210,4 @@ func compatibleClipTracks(header, tracks []*fmp4.InitTrack) bool {
 		}
 	}
 	return true
-}
-
-func completeClipFragments(in *os.File, size int64) ([]fragment, map[uint32]uint32, error) {
-	_, fragments, scales, err := indexFile(io.NewSectionReader(in, 0, size))
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return nil, nil, err
-	}
-	for i, frag := range fragments {
-		var payload uint64
-		for _, tr := range frag.trafs {
-			payload += tr.payloadBytes
-		}
-		if frag.mdatSize > size-frag.mdatOffset || frag.mdatSize < frag.mdatHeader || payload > uint64(frag.mdatSize-frag.mdatHeader) {
-			fragments = fragments[:i]
-			break
-		}
-	}
-	return fragments, scales, nil
 }

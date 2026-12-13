@@ -2,18 +2,14 @@ package api
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"time"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
-
-	"github.com/rvben/vedetta/internal/media"
 )
 
 // resolveTZ maps an optional IANA timezone name to a *time.Location,
@@ -205,22 +201,16 @@ func (s *Server) GetCameraPlayback(w http.ResponseWriter, r *http.Request, name 
 		offset = 0
 	}
 
-	result, err := media.GenerateHLSPlaylist(paths, uris, fileStarts, offset)
+	playlist, err := s.hlsCache.Playlist(paths, uris, fileStarts, offset)
 	if err != nil {
 		slog.Error("HLS playlist generation failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "playlist generation failed"})
 		return
 	}
 
-	// Cache the segment refs so GetSegmentHLS can look them up
-	for _, seg := range segments {
-		cacheKey := fmt.Sprintf("%s:%d", name, seg.ID)
-		s.hlsSegmentCache.Store(cacheKey, result.Segments)
-	}
-
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-cache")
-	if _, err := w.Write([]byte(result.Playlist)); err != nil {
+	if _, err := w.Write([]byte(playlist)); err != nil {
 		slog.Error("HLS playlist write failed", "error", err)
 	}
 }
@@ -239,8 +229,17 @@ func (s *Server) GetSegment(w http.ResponseWriter, r *http.Request, name string,
 	http.ServeFile(w, r, seg.Path)
 }
 
-// GetSegmentInit serves the fMP4 init segment (ftyp+moov) for HLS playback.
-func (s *Server) GetSegmentInit(w http.ResponseWriter, r *http.Request, name string, id int64) {
+func (s *Server) GetSegmentInit(w http.ResponseWriter, r *http.Request, name string, id int64, params GetSegmentInitParams) {
+	s.serveHLS(w, r, name, id, params.V, nil)
+}
+
+func (s *Server) GetSegmentHLS(w http.ResponseWriter, r *http.Request, name string, id int64, segNum int, params GetSegmentHLSParams) {
+	s.serveHLS(w, r, name, id, params.V, &segNum)
+}
+
+// Resolve the recording on every request. Another viewer can seek or load a
+// different playlist without changing what this URL returns.
+func (s *Server) serveHLS(w http.ResponseWriter, r *http.Request, name string, id int64, version *string, first *int) {
 	seg, err := s.db.GetSegmentByID(id)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -251,78 +250,26 @@ func (s *Server) GetSegmentInit(w http.ResponseWriter, r *http.Request, name str
 		return
 	}
 
-	// Read just the ftyp+moov init segment from the start of the file.
-	// Served directly (not via byte-range) for Safari/iOS native HLS compatibility.
-	f, err := os.Open(seg.Path)
+	var data []byte
+	if first == nil {
+		data, err = s.hlsCache.ReadInit(seg.Path, version)
+	} else {
+		data, err = s.hlsCache.ReadSegment(seg.Path, *first, version)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "recording version or fragment not found"})
+		return
+	}
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "open segment file"})
+		s.serverErrorMsg(w, r, err, "cannot read recording")
 		return
 	}
-	defer f.Close()
-
-	// Read the init segment size by scanning ftyp+moov box headers
-	var initSize int64
-	for {
-		var hdr [8]byte
-		if _, err := io.ReadFull(f, hdr[:]); err != nil {
-			break
-		}
-		boxSize := int64(binary.BigEndian.Uint32(hdr[:4]))
-		boxType := string(hdr[4:8])
-		if boxType == "moof" || boxType == "mdat" {
-			break // past init segment
-		}
-		initSize += boxSize
-		if _, err := f.Seek(initSize, io.SeekStart); err != nil {
-			break
-		}
-	}
-	if initSize == 0 {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "no init segment found"})
-		return
-	}
-
-	// Read and serve the init bytes
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seek failed"})
-		return
-	}
-	initData := make([]byte, initSize)
-	if _, err := io.ReadFull(f, initData); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read init segment"})
-		return
-	}
-
 	w.Header().Set("Content-Type", "video/mp4")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.Write(initData)
-}
-
-// GetSegmentHLS serves a re-segmented fMP4 chunk for HLS playback.
-// It reads the raw moof+mdat bytes from disk, unmarshals them, and re-marshals
-// as clean fMP4 that MSE/hls.js can consume.
-func (s *Server) GetSegmentHLS(w http.ResponseWriter, r *http.Request, name string, id int64, segNum int) {
-	// Look up cached segment refs
-	cacheKey := fmt.Sprintf("%s:%d", name, id)
-	refsVal, ok := s.hlsSegmentCache.Load(cacheKey)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "playlist not found, request m3u8 first"})
-		return
+	if version != nil {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
 	}
-	refs := refsVal.([]media.HLSSegmentRef)
-
-	if segNum < 0 || segNum >= len(refs) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "segment number out of range"})
-		return
-	}
-
-	ref := refs[segNum]
-
-	w.Header().Set("Content-Type", "video/mp4")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-
-	if err := media.ServeHLSSegment(w, ref.FilePath, ref.ByteStart, ref.ByteEnd); err != nil {
-		slog.Error("HLS segment serve failed", "error", err, "file", ref.FilePath, "segment", segNum)
+	if _, err := w.Write(data); err != nil {
+		slog.Error("HLS write failed", "error", err)
 	}
 }
 

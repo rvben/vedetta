@@ -1876,6 +1876,11 @@ paths:
           schema:
             type: integer
             format: int64
+        - name: v
+          in: query
+          description: Recording version from the playback playlist
+          schema:
+            type: string
       responses:
         "200":
           description: fMP4 init segment
@@ -1886,6 +1891,12 @@ paths:
                 format: binary
         "400":
           description: Invalid segment ID
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: Recording could not be read
           content:
             application/json:
               schema:
@@ -1915,10 +1926,16 @@ paths:
             type: integer
             format: int64
         - name: segNum
+          description: First fragment number within this recording, as given in the playlist
           in: path
           required: true
           schema:
             type: integer
+        - name: v
+          in: query
+          description: Recording version from the playback playlist
+          schema:
+            type: string
       responses:
         "200":
           description: fMP4 media segment
@@ -1933,8 +1950,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "500":
+          description: Recording could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          description: Playlist or segment not found
+          description: Recording version or fragment not found
           content:
             application/json:
               schema:

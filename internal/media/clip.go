@@ -18,6 +18,7 @@ import (
 // ClipInput selects a half-open interval relative to one recording's start.
 // Applying the window before joining keeps gaps from shifting the cutoff.
 type ClipInput struct {
+	Root       *os.Root // When set, Path is relative to this verified recording directory.
 	Path       string
 	Start, End time.Duration
 }
@@ -53,7 +54,11 @@ func WriteClip(ctx context.Context, out io.Writer, inputs []ClipInput) error {
 }
 
 func (w *clipWriter) appendInput(ctx context.Context, input ClipInput) error {
-	in, err := os.Open(input.Path)
+	open := os.Open
+	if input.Root != nil {
+		open = input.Root.Open
+	}
+	in, err := open(input.Path)
 	if err != nil {
 		return err
 	}

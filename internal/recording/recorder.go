@@ -131,10 +131,6 @@ func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []conf
 		slog.Error("failed to create recording directory", "path", cfg.Path, "error", err)
 	}
 
-	// Clean up stale export temp files from previous runs
-	exportDir := filepath.Join(cfg.Path, ".exports")
-	os.RemoveAll(exportDir)
-
 	r := &Recorder{
 		config:               cfg,
 		eventConfig:          eventCfg,
@@ -148,6 +144,11 @@ func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []conf
 		snapshotFallbackPath: snapshotFallbackPath,
 		snapshotSaver:        snapshotSaver,
 		exportProcess:        media.WriteClip,
+	}
+	// Discard stale exports only on the paired drive.
+	if root, err := r.segments.openVolume(); err == nil {
+		_ = root.RemoveAll(".exports")
+		root.Close()
 	}
 	r.recompressor = NewRecompressor(cfg.TieredStorage, cameras, r.segments, &r.segmentOpMu)
 	return r
@@ -231,21 +232,26 @@ func (r *Recorder) SaveClip(ctx context.Context, event camera.Event) (ClipStats,
 	r.segmentOpMu.Lock()
 	defer r.segmentOpMu.Unlock()
 
-	clipPath, stats, err := r.ExtractClip(ctx, event)
+	root, err := r.segments.openVolume()
+	if err != nil {
+		return ClipStats{}, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+	}
+	defer root.Close()
+	clipPath, stats, err := r.extractClip(ctx, root, event)
 	if err != nil {
 		return stats, fmt.Errorf("extract clip: %w", err)
 	}
 
 	previous, err := r.db.SetEventClip(event.ID, clipPath, stats.OutputBytes)
 	if err != nil {
-		removeClipFile(clipPath)
+		removeClipFile(root, clipPath)
 		return stats, fmt.Errorf("record event clip: %w", err)
 	}
 	// A retry loaded from SQLite uses UTC and can land in a different
 	// date directory. Only retire MP4s under this camera's clips directory.
 	if previous != clipPath && filepath.Ext(previous) == ".mp4" &&
 		filepath.Dir(filepath.Dir(previous)) == filepath.Dir(filepath.Dir(clipPath)) {
-		removeClipFile(previous)
+		removeClipFile(root, previous)
 	}
 
 	slog.Info("clip saved",

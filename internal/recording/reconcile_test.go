@@ -48,7 +48,7 @@ func TestReconcile_SkipsUnchanged(t *testing.T) {
 		{ID: "e1", SnapshotPath: snap, SnapshotAvailable: true, ClipPath: "", ClipAvailable: false},
 	}}
 
-	ReconcileEventMediaAvailability(store)
+	reconcileEventMediaAvailability(store, os.Stat)
 
 	if len(store.writes) != 0 {
 		t.Errorf("expected no writes when availability is unchanged, got %v", store.writes)
@@ -65,7 +65,7 @@ func TestReconcile_WritesWhenSnapshotMissing(t *testing.T) {
 		{ID: "e1", SnapshotPath: missing, SnapshotAvailable: true, ClipPath: "", ClipAvailable: false},
 	}}
 
-	ReconcileEventMediaAvailability(store)
+	reconcileEventMediaAvailability(store, os.Stat)
 
 	want := []mediaWrite{{id: "e1", snap: false, clip: false}}
 	if len(store.writes) != 1 || store.writes[0] != want[0] {
@@ -87,7 +87,7 @@ func TestReconcile_WritesWhenClipMissing(t *testing.T) {
 		{ID: "e1", SnapshotPath: snap, SnapshotAvailable: true, ClipPath: missingClip, ClipAvailable: true},
 	}}
 
-	ReconcileEventMediaAvailability(store)
+	reconcileEventMediaAvailability(store, os.Stat)
 
 	want := mediaWrite{id: "e1", snap: true, clip: false}
 	if len(store.writes) != 1 || store.writes[0] != want {
@@ -105,7 +105,7 @@ func TestReconcile_SkipsAlreadyUnavailable(t *testing.T) {
 		{ID: "e1", SnapshotPath: missing, SnapshotAvailable: false, ClipPath: "", ClipAvailable: false},
 	}}
 
-	ReconcileEventMediaAvailability(store)
+	reconcileEventMediaAvailability(store, os.Stat)
 
 	if len(store.writes) != 0 {
 		t.Errorf("expected no writes for an already-unavailable row, got %v", store.writes)
@@ -128,13 +128,13 @@ func TestEmptyClipsLeaveBackfillAndStayUnavailable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n, err := db.BackfillClipSizes(batch); err != nil || n != batch {
+	if n, _, err := db.BackfillClipSizes(batch, "", os.Stat); err != nil || n != batch {
 		t.Fatalf("first batch = %d, %v", n, err)
 	}
-	if n, err := db.BackfillClipSizes(batch); err != nil || n != 0 {
+	if n, _, err := db.BackfillClipSizes(batch, "", os.Stat); err != nil || n != 0 {
 		t.Errorf("second batch = %d, %v, want no remaining candidates", n, err)
 	}
-	ReconcileEventMediaAvailability(db)
+	reconcileEventMediaAvailability(db, os.Stat)
 	event, err := db.GetEventByID("0")
 	if err != nil || event == nil || event.ClipAvailable {
 		t.Fatalf("empty clip after reconciliation: %+v, %v", event, err)
@@ -142,8 +142,8 @@ func TestEmptyClipsLeaveBackfillAndStayUnavailable(t *testing.T) {
 	if err := os.WriteFile(event.ClipPath, []byte("restored"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ReconcileEventMediaAvailability(db)
-	if n, err := db.BackfillClipSizes(batch); err != nil || n != 1 {
+	reconcileEventMediaAvailability(db, os.Stat)
+	if n, _, err := db.BackfillClipSizes(batch, "", os.Stat); err != nil || n != 1 {
 		t.Errorf("restored clip: batch = %d, %v, want one", n, err)
 	}
 }
@@ -176,7 +176,7 @@ func TestReconcileDoesNotHideReplacement(t *testing.T) {
 	if _, err := db.SetEventClip(event.ID, path, fi.Size()); err != nil {
 		t.Fatal(err)
 	}
-	ReconcileEventMediaAvailability(staleMediaRefs{db, refs})
+	reconcileEventMediaAvailability(staleMediaRefs{db, refs}, os.Stat)
 	got, err := db.GetEventByID(event.ID)
 	if err != nil || got == nil || !got.ClipAvailable || got.ClipPath != path {
 		t.Fatalf("replacement after stale scan: %+v, %v", got, err)

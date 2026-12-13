@@ -13,7 +13,6 @@ import (
 	"github.com/rvben/vedetta/internal/auth"
 	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/media"
-	"github.com/rvben/vedetta/internal/recording"
 	"github.com/rvben/vedetta/internal/storage"
 	"github.com/rvben/vedetta/internal/stream"
 	"github.com/rvben/vedetta/internal/tracing"
@@ -70,10 +69,6 @@ func runFullMode(ctx context.Context, cancel context.CancelFunc, cfg *config.Con
 			slog.Error("failed to seed auth user", "username", user.Username, "error", err)
 		}
 	}
-
-	// Reconcile event media availability with the filesystem without deleting
-	// metadata.
-	go recording.ReconcileEventMediaAvailability(db)
 
 	authChecker := auth.NewFromDB(cfg.Auth, cfg.API, db)
 	defer authChecker.Close()

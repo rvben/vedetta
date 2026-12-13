@@ -354,6 +354,7 @@ func (s *Server) handleActivitiesGalleryPartial(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	s.filterActivities(activities)
 	if err := activitiesGalleryTmpl.Execute(w, activities); err != nil {
 		slog.Error("activity gallery template error", "error", err)
 		return
@@ -380,6 +381,7 @@ func (s *Server) handleActivityDetailPartial(w http.ResponseWriter, r *http.Requ
 	}
 
 	w.Header().Set("Content-Type", "text/html")
+	s.filterActivity(activity)
 	// activityEvidenceURL is the one helper that depends on this request, so the
 	// parsed template is cloned and the real function bound over the placeholder.
 	// Clone copies the already-parsed tree; it never re-parses.
@@ -444,6 +446,7 @@ func (s *Server) handleEventsGalleryPartial(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	s.filterEvents(events)
 	if err := eventsGalleryTmpl.Execute(w, events); err != nil {
 		slog.Error("template error", "error", err)
 	}
@@ -500,16 +503,17 @@ func (s *Server) handleEventDetailPartial(w http.ResponseWriter, r *http.Request
 
 	type eventDetailData struct {
 		camera.Event
-		PrevID       string
-		NextID       string
-		RecordingURL string
-		HasRecording bool
-		Duration     string
-		Sightings    []storage.ObjectSighting
-		KnownObjects []storage.KnownObject
-		NamedPeople  []namedPerson
-		PrevURL      string
-		NextURL      string
+		PrevID           string
+		NextID           string
+		RecordingURL     string
+		RecordingOffline bool
+		HasRecording     bool
+		Duration         string
+		Sightings        []storage.ObjectSighting
+		KnownObjects     []storage.KnownObject
+		NamedPeople      []namedPerson
+		PrevURL          string
+		NextURL          string
 	}
 
 	recURL := fmt.Sprintf("/camera.html?name=%s&t=%s",
@@ -523,18 +527,20 @@ func (s *Server) handleEventDetailPartial(w http.ResponseWriter, r *http.Request
 		duration = d.String()
 	}
 
-	hasRecording := s.recorder.HasSegments(event.CameraName, event.Timestamp)
+	online := s.filterEvent(event)
+	hasRecording := online && s.recorder.HasSegments(event.CameraName, event.Timestamp)
 
 	data := eventDetailData{
-		Event:        *event,
-		PrevID:       prevID,
-		NextID:       nextID,
-		RecordingURL: recURL,
-		HasRecording: hasRecording,
-		Duration:     duration,
-		Sightings:    sightings,
-		KnownObjects: knownObjects,
-		NamedPeople:  namedPeople,
+		Event:            *event,
+		PrevID:           prevID,
+		NextID:           nextID,
+		RecordingURL:     recURL,
+		RecordingOffline: !online,
+		HasRecording:     hasRecording,
+		Duration:         duration,
+		Sightings:        sightings,
+		KnownObjects:     knownObjects,
+		NamedPeople:      namedPeople,
 	}
 	reviewQuery := eventReviewQuery(r.URL.Query())
 	if prevID != "" {

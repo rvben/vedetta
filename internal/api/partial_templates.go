@@ -138,7 +138,7 @@ var eventDetailTmpl = template.Must(template.New("detail").Funcs(partialFuncs).P
 		`data-score="{{scorePercent .Score}}" data-event-id="{{.ID}}" ` +
 		`data-render-detection-overlay="true">` +
 		`</div>` +
-		`{{else}}<img id="event-snapshot" src="/api/cameras/{{.CameraName}}/snapshot" alt="event">{{end}}` +
+		`{{else if .RecordingOffline}}<p class="empty-state">Recording drive unavailable</p>{{else}}<img id="event-snapshot" src="/api/cameras/{{.CameraName}}/snapshot" alt="event">{{end}}` +
 		// Prefer the pre-generated per-event clip (a plain MP4 file)
 		// over the HLS re-segmenter path when both are available. The
 		// clip plays natively in every browser including iOS Safari;

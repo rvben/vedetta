@@ -118,7 +118,7 @@ func (r *Recompressor) Start(ctx context.Context) {
 	// lock, before the worker starts. The largest-first query orders by
 	// clip_size_bytes, so legacy rows at 0 would otherwise lose to any
 	// positive-size candidate until nothing else was eligible.
-	r.backfillClipSizes()
+	backfilled := r.backfillClipSizes()
 
 	go func() {
 		interval := r.cfg.Interval
@@ -132,6 +132,9 @@ func (r *Recompressor) Start(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if !backfilled {
+					backfilled = r.backfillClipSizes()
+				}
 				inWindow, err := config.InScheduleWindow(r.cfg.Schedule, time.Now())
 				if err != nil {
 					slog.Warn("recompression: invalid schedule", "schedule", r.cfg.Schedule, "error", err)
@@ -200,17 +203,21 @@ func (r *Recompressor) safeTranscode(path string) (result media.TranscodeResult,
 // backfillClipSizes runs the one-time clip size backfill in bounded batches.
 // Each batch is taken under the shared lock so it cannot race manual delete /
 // re-extract / cleanup into a stale size.
-func (r *Recompressor) backfillClipSizes() {
+func (r *Recompressor) backfillClipSizes() bool {
 	const batch = 200
 	total := 0
+	var after string
+	complete := true
 	for {
-		r.lock.Lock()
-		examined, err := r.db.BackfillClipSizes(batch)
-		r.lock.Unlock()
+		examined, next, err := r.backfillBatch(batch, after)
 		if err != nil {
-			slog.Warn("recompression: clip size backfill failed", "error", err)
-			return
+			slog.Warn("recompression: clip size backfill incomplete", "error", err)
+			complete = false
+			if next == "" {
+				return false
+			}
 		}
+		after = next
 		total += examined
 		if examined < batch {
 			break
@@ -219,6 +226,20 @@ func (r *Recompressor) backfillClipSizes() {
 	if total > 0 {
 		slog.Info("recompression: backfilled clip sizes", "examined", total)
 	}
+	return complete
+}
+
+func (r *Recompressor) backfillBatch(batch int, after string) (int, string, error) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	root, err := r.segments.openVolume()
+	if err != nil {
+		return 0, "", err
+	}
+	defer root.Close()
+	return r.db.BackfillClipSizes(batch, after, func(path string) (os.FileInfo, error) {
+		return r.segments.mediaStat(root, path)
+	})
 }
 
 type recompressKind int
@@ -244,14 +265,15 @@ func (k recompressKind) String() string {
 // int64 and clip (event) IDs are string, so the target carries both rather than
 // a lossy stringly-typed id; behavior is selected by kind.
 type recompressTarget struct {
-	kind      recompressKind
-	segID     int64  // valid when kind == kindSegment
-	eventID   string // valid when kind == kindClip
-	camera    string
-	path      string
-	sizeBytes int64
-	endTime   time.Time
-	failures  int
+	clipModTime time.Time
+	kind        recompressKind
+	segID       int64  // valid when kind == kindSegment
+	eventID     string // valid when kind == kindClip
+	camera      string
+	path        string
+	sizeBytes   int64
+	endTime     time.Time
+	failures    int
 }
 
 // processOne picks the single best eligible artifact (segment or clip) across
@@ -399,19 +421,16 @@ func (r *Recompressor) processTarget(best *recompressTarget) bool {
 		return true
 	}
 
-	// Clip retention deletes by file mtime, so capture the clip's mtime before
-	// transcoding and restore it afterward. Recompression rewrites the file
-	// (temp + rename), which would otherwise reset the retention clock and keep
-	// the clip far longer than event_retain_days.
-	var clipModTime time.Time
-	if best.kind == kindClip {
-		if fi, statErr := os.Stat(best.path); statErr == nil {
-			clipModTime = fi.ModTime()
-		}
-	}
-
 	start := time.Now()
 	result, err := r.safeTranscode(best.path)
+	// A disconnected disk is not an encoder failure. Recheck after the
+	// child exits before charging retries or touching the published file.
+	root, volumeErr := r.segments.openVolume()
+	if volumeErr != nil {
+		slog.Warn("recompression: drive unavailable after transcode", "error", volumeErr)
+		return false
+	}
+	defer root.Close()
 	if err != nil {
 		failureKind := failureKindOf(err)
 		r.recordTranscodeFailure(err)
@@ -440,8 +459,13 @@ func (r *Recompressor) processTarget(best *recompressTarget) bool {
 		slog.Error("recompression: failed to mark recompressed", "kind", best.kind, "path", best.path, "error", err)
 		return true
 	}
-	if best.kind == kindClip && !result.Skipped && !clipModTime.IsZero() {
-		if cherr := os.Chtimes(best.path, clipModTime, clipModTime); cherr != nil {
+	if best.kind == kindClip && !result.Skipped && !best.clipModTime.IsZero() {
+		path, local := recordingRelative(root.Name(), best.path)
+		chtimes := root.Chtimes
+		if !local {
+			path, chtimes = best.path, os.Chtimes
+		}
+		if cherr := chtimes(path, best.clipModTime, best.clipModTime); cherr != nil {
 			slog.Warn("recompression: failed to preserve clip mtime", "id", best.eventID, "path", best.path, "error", cherr)
 		}
 	}
@@ -514,17 +538,20 @@ func (r *Recompressor) revalidate(t *recompressTarget) (bool, error) {
 		if !ok || !st.ClipAvailable || st.Recompressed || st.ClipPath != t.path {
 			return false, nil
 		}
-		// Missing-file check: cleanup may have deleted the file after
-		// selection, or a legacy row may carry a stale clip_available. Flip
-		// availability off and skip rather than waste a transcode or record a
-		// spurious failure. Relevant under priority=oldest, which ignores size
-		// and could otherwise pick a size-0 missing clip.
-		if _, err := os.Stat(t.path); err != nil {
-			if uerr := r.db.UpdateEventClipAvailability(t.eventID, false); uerr != nil {
-				slog.Warn("recompression: clear stale clip availability", "id", t.eventID, "error", uerr)
-			}
-			return false, nil
+		root, err := r.segments.openVolume()
+		if err != nil {
+			return false, err
 		}
+		defer root.Close()
+		info, err := r.segments.mediaStat(root, t.path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return false, r.db.UpdateEventClipAvailability(t.eventID, false)
+		}
+		// Expiration uses the original clip mtime even after transcoding.
+		t.clipModTime = info.ModTime()
 		return true, nil
 	}
 	return false, nil

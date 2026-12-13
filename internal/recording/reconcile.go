@@ -1,6 +1,7 @@
 package recording
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 
@@ -15,12 +16,22 @@ type eventMediaStore interface {
 	UpdateEventMediaAvailability(ref storage.EventMediaRef, snapshotAvailable, clipAvailable bool) error
 }
 
-// ReconcileEventMediaAvailability brings each event's snapshot/clip availability
-// flags back in sync with the filesystem. It stats the referenced files and
-// writes a single combined update ONLY when the computed availability differs
-// from what is already stored, so a steady state (files present) issues no
-// writes at all.
-func ReconcileEventMediaAvailability(store eventMediaStore) {
+// A failed drive check says nothing about whether an individual file
+// still exists. Keep its last observation until the next successful pass.
+func reconcileEventMediaAvailability(store eventMediaStore, stat func(string) (os.FileInfo, error)) {
+	available := func(path string, previous bool) bool {
+		if path == "" {
+			return false
+		}
+		fi, err := stat(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+			return previous
+		}
+		return fi.Mode().IsRegular() && fi.Size() > 0
+	}
 	refs, err := store.EventMediaRefs()
 	if err != nil {
 		slog.Error("failed to query events for media reconciliation", "error", err)
@@ -28,8 +39,8 @@ func ReconcileEventMediaAvailability(store eventMediaStore) {
 	}
 
 	for _, ref := range refs {
-		snapshotAvailable := ref.SnapshotPath != "" && nonemptyMediaFile(ref.SnapshotPath)
-		clipAvailable := ref.ClipPath != "" && nonemptyMediaFile(ref.ClipPath)
+		snapshotAvailable := available(ref.SnapshotPath, ref.SnapshotAvailable)
+		clipAvailable := available(ref.ClipPath, ref.ClipAvailable)
 
 		if snapshotAvailable == ref.SnapshotAvailable && clipAvailable == ref.ClipAvailable {
 			continue // nothing changed; avoid a needless row write
@@ -39,9 +50,4 @@ func ReconcileEventMediaAvailability(store eventMediaStore) {
 			slog.Error("failed to update media availability", "id", ref.ID, "error", err)
 		}
 	}
-}
-
-func nonemptyMediaFile(path string) bool {
-	fi, err := os.Stat(path)
-	return err == nil && fi.Mode().IsRegular() && fi.Size() > 0
 }

@@ -63,6 +63,7 @@ func (s *Server) ListActivities(w http.ResponseWriter, r *http.Request, params L
 	if activities == nil {
 		activities = []storage.Activity{}
 	}
+	s.filterActivities(activities)
 	total, err := s.db.CountActivitiesFiltered(filters)
 	if err != nil {
 		s.serverError(w, r, err)
@@ -117,6 +118,7 @@ func (s *Server) GetActivity(w http.ResponseWriter, r *http.Request, id string) 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "activity not found"})
 		return
 	}
+	s.filterActivity(activity)
 	writeJSON(w, http.StatusOK, activity)
 }
 
@@ -148,6 +150,7 @@ func (s *Server) ExcludeActivityEvidence(w http.ResponseWriter, r *http.Request,
 		s.serverError(w, r, err)
 		return
 	}
+	s.filterActivity(activity)
 	s.BroadcastActivitySSE("activity_updated", *activity)
 	writeJSON(w, http.StatusOK, activity)
 }
@@ -162,6 +165,34 @@ func (s *Server) RestoreActivityEvidence(w http.ResponseWriter, r *http.Request,
 		s.serverError(w, r, err)
 		return
 	}
+	s.filterActivity(activity)
 	s.BroadcastActivitySSE("activity_updated", *activity)
 	writeJSON(w, http.StatusOK, activity)
+}
+
+func (s *Server) filterActivities(activities []storage.Activity) {
+	if s.recorder != nil && len(activities) > 0 {
+		if filter := s.recorder.EventMediaFilter(); filter != nil {
+			for i := range activities {
+				filter(&activities[i].PrimaryEvent)
+			}
+		}
+	}
+}
+
+func (s *Server) filterActivity(activity *storage.Activity) {
+	if s.recorder == nil {
+		return
+	}
+	filter := s.recorder.EventMediaFilter()
+	if filter == nil {
+		return
+	}
+	filter(&activity.PrimaryEvent)
+	for i := range activity.Events {
+		filter(&activity.Events[i])
+	}
+	for i := range activity.ExcludedEvidence {
+		filter(&activity.ExcludedEvidence[i].Event)
+	}
 }

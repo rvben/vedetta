@@ -75,7 +75,7 @@ func (s *Server) CreateObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	img, err := loadSnapshotImage(event.SnapshotPath)
+	img, err := s.loadSnapshotImage(event.SnapshotPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load snapshot"})
 		return
@@ -325,7 +325,7 @@ func (s *Server) GetObjectCrop(w http.ResponseWriter, r *http.Request, id int64,
 		refID := *params.Ref
 		for _, ref := range refs {
 			if ref.ID == refID && ref.CropPath != "" && fileExists(ref.CropPath) {
-				http.ServeFile(w, r, ref.CropPath)
+				s.serveEventMedia(w, r, ref.CropPath)
 				return
 			}
 		}
@@ -339,7 +339,7 @@ func (s *Server) GetObjectCrop(w http.ResponseWriter, r *http.Request, id int64,
 		return
 	}
 	if obj.CropPath != "" && fileExists(obj.CropPath) {
-		http.ServeFile(w, r, obj.CropPath)
+		s.serveEventMedia(w, r, obj.CropPath)
 		return
 	}
 
@@ -349,7 +349,7 @@ func (s *Server) GetObjectCrop(w http.ResponseWriter, r *http.Request, id int64,
 	if refs, refErr := s.db.ListObjectReferences(id); refErr == nil {
 		for _, ref := range refs {
 			if ref.CropPath != "" && fileExists(ref.CropPath) {
-				http.ServeFile(w, r, ref.CropPath)
+				s.serveEventMedia(w, r, ref.CropPath)
 				return
 			}
 		}
@@ -359,7 +359,7 @@ func (s *Server) GetObjectCrop(w http.ResponseWriter, r *http.Request, id int64,
 	// Walk newest-first; the first event whose snapshot is on disk wins.
 	if s.objectEmbedder != nil {
 		if newPath := s.regenerateObjectCrop(id); newPath != "" {
-			http.ServeFile(w, r, newPath)
+			s.serveEventMedia(w, r, newPath)
 			return
 		}
 	}
@@ -387,7 +387,7 @@ func (s *Server) regenerateObjectCrop(id int64) string {
 		if !fileExists(event.SnapshotPath) {
 			continue
 		}
-		img, err := loadSnapshotImage(event.SnapshotPath)
+		img, err := s.loadSnapshotImage(event.SnapshotPath)
 		if err != nil {
 			continue
 		}
@@ -456,7 +456,7 @@ func (s *Server) AddObjectReference(w http.ResponseWriter, r *http.Request, id i
 		return
 	}
 
-	img, err := loadSnapshotImage(event.SnapshotPath)
+	img, err := s.loadSnapshotImage(event.SnapshotPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load snapshot"})
 		return
@@ -549,7 +549,7 @@ func (s *Server) SetObjectThumbnail(w http.ResponseWriter, r *http.Request, id i
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "event snapshot not on disk"})
 			return
 		}
-		img, err := loadSnapshotImage(event.SnapshotPath)
+		img, err := s.loadSnapshotImage(event.SnapshotPath)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load snapshot"})
 			return
@@ -640,7 +640,7 @@ func (s *Server) rematchRecentEvents(objectID int64) {
 		if !ev.SnapshotAvailable || ev.SnapshotPath == "" {
 			continue
 		}
-		img, err := loadSnapshotImage(ev.SnapshotPath)
+		img, err := s.loadSnapshotImage(ev.SnapshotPath)
 		if err != nil {
 			continue
 		}

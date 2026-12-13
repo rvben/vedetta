@@ -143,10 +143,20 @@ Mount the intended drive before the first start. Vedetta pairs the recording
 directory with its SQLite index using a hidden `.vedetta-volume-*` file.
 Include that file when backing up or moving the directory. An upgrade from
 an older index needs at least one matching recording to pair automatically.
+If only event media remains in the index, Vedetta checks for a playable clip
+or a readable snapshot under `recording.path`. If all indexed files have
+expired, verify the mount and follow the manual pairing steps below.
 
 If the marker is missing, segment recording waits and retries. The health
 check reports a pause and segment cleanup preserves the index. Remount the
 original drive or restore the complete directory, including its marker.
+
+Clips and snapshots under `recording.path` appear unavailable until the drive
+returns. Vedetta keeps their links, pauses media cleanup on that drive and
+saves new snapshots to the local reserve when possible. Event metadata still
+expires according to `events.retain_days`. Snapshot directories outside
+`recording.path` operate independently. If snapshots share the removable
+drive, put them inside `recording.path` so the same marker protects them.
 
 For a permanent disk replacement, stop Vedetta and back up the index and
 any recoverable footage first. Verify the new mount and restore the footage

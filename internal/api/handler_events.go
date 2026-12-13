@@ -82,6 +82,7 @@ func (s *Server) ListEvents(w http.ResponseWriter, r *http.Request, params ListE
 		s.serverError(w, r, err)
 		return
 	}
+	s.filterEvents(events)
 	hasMore := offset+len(events) < total
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -103,7 +104,57 @@ func (s *Server) GetEvent(w http.ResponseWriter, r *http.Request, id string) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "event not found"})
 		return
 	}
+	s.filterEvent(event)
 	writeJSON(w, http.StatusOK, event)
+}
+
+func (s *Server) filterEvents(events []camera.Event) {
+	if s.recorder != nil && len(events) > 0 {
+		if filter := s.recorder.EventMediaFilter(); filter != nil {
+			for i := range events {
+				filter(&events[i])
+			}
+		}
+	}
+}
+
+func (s *Server) filterEvent(event *camera.Event) bool {
+	if s.recorder != nil {
+		if filter := s.recorder.EventMediaFilter(); filter != nil {
+			filter(event)
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) openEventMedia(path string) (*os.File, error) {
+	if s.recorder == nil {
+		return os.Open(path)
+	}
+	return s.recorder.OpenEventMedia(path)
+}
+
+func (s *Server) serveEventMedia(w http.ResponseWriter, r *http.Request, path string) {
+	// An offline response must not inherit the cache lifetime of a
+	// successful crop or become an attachment in the downloads folder.
+	unavailable := func() {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Del("Content-Disposition")
+		http.NotFound(w, r)
+	}
+	file, err := s.openEventMedia(path)
+	if err != nil {
+		unavailable()
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		unavailable()
+		return
+	}
+	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
 }
 
 func (s *Server) GetEventSnapshot(w http.ResponseWriter, r *http.Request, id string, params GetEventSnapshotParams) {
@@ -123,14 +174,14 @@ func (s *Server) GetEventSnapshot(w http.ResponseWriter, r *http.Request, id str
 		if params.Download != nil {
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 		}
-		http.ServeFile(w, r, event.SnapshotPath)
+		s.serveEventMedia(w, r, event.SnapshotPath)
 		return
 	}
 
 	// Draw bounding box on-the-fly
-	img, err := loadSnapshotImage(event.SnapshotPath)
+	img, err := s.loadSnapshotImage(event.SnapshotPath)
 	if err != nil {
-		http.ServeFile(w, r, event.SnapshotPath)
+		s.serveEventMedia(w, r, event.SnapshotPath)
 		return
 	}
 
@@ -174,7 +225,7 @@ func (s *Server) GetEventClip(w http.ResponseWriter, r *http.Request, id string)
 		filename := safepath.FileComponent(event.ID+"_"+event.Label) + ".mp4"
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	}
-	http.ServeFile(w, r, event.ClipPath)
+	s.serveEventMedia(w, r, event.ClipPath)
 }
 
 func (s *Server) GetEventDetectionCrop(w http.ResponseWriter, r *http.Request, id string) {
@@ -184,7 +235,7 @@ func (s *Server) GetEventDetectionCrop(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 
-	img, err := loadSnapshotImage(event.SnapshotPath)
+	img, err := s.loadSnapshotImage(event.SnapshotPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load snapshot"})
 		return
@@ -345,7 +396,7 @@ func (s *Server) IdentifyEvent(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 
-	img, err := loadSnapshotImage(event.SnapshotPath)
+	img, err := s.loadSnapshotImage(event.SnapshotPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load snapshot"})
 		return
@@ -425,7 +476,7 @@ func (s *Server) TrackPerson(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 
-	img, err := loadSnapshotImage(event.SnapshotPath)
+	img, err := s.loadSnapshotImage(event.SnapshotPath)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load snapshot"})
 		return
@@ -556,7 +607,7 @@ func (s *Server) AssignPersonToEvent(w http.ResponseWriter, r *http.Request, id 
 
 	// Try face detection if snapshot available
 	if event.SnapshotAvailable && event.SnapshotPath != "" && s.faceRecognizer != nil {
-		if img, err := loadSnapshotImage(event.SnapshotPath); err == nil {
+		if img, err := s.loadSnapshotImage(event.SnapshotPath); err == nil {
 			results := s.faceRecognizer.DetectAndEmbed(img, event.Box, s.faceCropDir)
 			if len(results) > 0 {
 				face := storage.Face{
@@ -586,8 +637,8 @@ func (s *Server) AssignPersonToEvent(w http.ResponseWriter, r *http.Request, id 
 }
 
 // loadSnapshotImage loads a JPEG snapshot and returns it as *image.RGBA.
-func loadSnapshotImage(path string) (*image.RGBA, error) {
-	f, err := os.Open(path)
+func (s *Server) loadSnapshotImage(path string) (*image.RGBA, error) {
+	f, err := s.openEventMedia(path)
 	if err != nil {
 		return nil, err
 	}

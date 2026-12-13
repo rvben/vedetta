@@ -805,7 +805,7 @@ func TestRecompressor_ConcurrentWithCleanup(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 10; i++ {
 			lock.Lock()
-			_, _ = db.BackfillClipSizes(5)
+			_, _, _ = db.BackfillClipSizes(5, "", os.Stat)
 			lock.Unlock()
 		}
 	}()

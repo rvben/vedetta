@@ -8,7 +8,7 @@ import (
 )
 
 // SaveEventSnapshot writes img to primaryPath via the recorder's snapshot
-// saver (falling back to local disk on ENOSPC), persists the resolved path
+// saver (using the local reserve on ENOSPC or drive loss), persists the resolved path
 // on the event row, and sets snapshot_available to true.
 //
 // The caller MUST have already inserted the event row via db.SaveEvent before
@@ -30,7 +30,7 @@ func (r *Recorder) SaveEventSnapshot(event camera.Event, img *image.RGBA, primar
 		return "", fmt.Errorf("recorder: snapshot saver not configured")
 	}
 
-	resolved, err := r.snapshotSaver.Save(img, primaryPath)
+	resolved, err := r.saveSnapshot(img, primaryPath)
 	if err != nil {
 		return "", fmt.Errorf("save snapshot: %w", err)
 	}
@@ -42,4 +42,22 @@ func (r *Recorder) SaveEventSnapshot(event camera.Event, img *image.RGBA, primar
 		return resolved, fmt.Errorf("persist snapshot availability: %w", err)
 	}
 	return resolved, nil
+}
+
+func (r *Recorder) saveSnapshot(img *image.RGBA, path string) (string, error) {
+	if r.segments == nil {
+		return r.snapshotSaver.Save(img, path)
+	}
+	if _, local := recordingRelative(r.segments.baseDir, path); !local {
+		return r.snapshotSaver.Save(img, path)
+	}
+	root, err := r.segments.openVolume()
+	if err != nil {
+		if _, local := recordingRelative(r.segments.baseDir, r.snapshotFallbackPath); local || r.snapshotFallbackPath == "" {
+			return "", fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+		}
+		return r.snapshotSaver.SaveFallback(img, path)
+	}
+	defer root.Close()
+	return r.snapshotSaver.SaveAt(root, img, path)
 }

@@ -2430,7 +2430,7 @@ func TestBackfillClipSizes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	examined, err := db.BackfillClipSizes(100)
+	examined, _, err := db.BackfillClipSizes(100, "", os.Stat)
 	if err != nil {
 		t.Fatalf("BackfillClipSizes: %v", err)
 	}
@@ -2452,7 +2452,7 @@ func TestBackfillClipSizes(t *testing.T) {
 	}
 
 	// A second pass examines nothing (real now has a size, ghost is unavailable).
-	examined, err = db.BackfillClipSizes(100)
+	examined, _, err = db.BackfillClipSizes(100, "", os.Stat)
 	if err != nil {
 		t.Fatal(err)
 	}

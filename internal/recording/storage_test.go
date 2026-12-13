@@ -78,15 +78,14 @@ func mustInsertEvent(t *testing.T, db *storage.DB, cam string, start, end time.T
 }
 
 func TestDeleteStorage_Clips_NoWindow(t *testing.T) {
-	tmp := t.TempDir()
-	db := openTestStorageDB(t)
+	r, db := newTestRecorder(t)
+	tmp := r.config.Path
 	clipFile := filepath.Join(tmp, "clip-1.mp4")
 	snapFile := filepath.Join(tmp, "snap-1.jpg")
 	os.WriteFile(clipFile, []byte("c"), 0o644)
 	os.WriteFile(snapFile, []byte("s"), 0o644)
 
 	mustInsertEvent(t, db, "cam-a", time.Now().UTC(), time.Time{}, clipFile, snapFile)
-	r := &Recorder{db: db, segments: &SegmentRecorder{db: db}, config: newTestRecConfig(tmp)}
 
 	res, err := r.DeleteStorage(DeleteRequest{Target: DeleteClips, Camera: "cam-a"})
 	if err != nil {
@@ -128,7 +127,6 @@ func TestDeleteStorage_Segments_OlderThanDays(t *testing.T) {
 	recentFile := writeDummySegment(t, tmp, "cam-a", recent, 2048)
 	mustSaveSegmentRecord(t, db, "cam-a", oldFile, old, 1024)
 	mustSaveSegmentRecord(t, db, "cam-a", recentFile, recent, 2048)
-
 
 	result, err := r.DeleteStorage(DeleteRequest{
 		Target:        DeleteSegments,
@@ -294,8 +292,7 @@ func TestTryRunCleanupAsync_BusyReturnsError(t *testing.T) {
 }
 
 func TestTryRunCleanupAsync_SpawnsGoroutine(t *testing.T) {
-	db := openTestStorageDB(t)
-	r := &Recorder{db: db}
+	r, _ := newTestRecorder(t)
 	if err := r.TryRunCleanupAsync(); err != nil {
 		t.Fatal(err)
 	}

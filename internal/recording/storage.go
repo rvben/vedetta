@@ -502,38 +502,38 @@ func (r *Recorder) deleteClipsScoped(req DeleteRequest, _ map[string]struct{}) (
 		return nil, err
 	}
 	res := &DeleteResult{Cameras: []string{req.Camera}}
+	root, err := r.segments.openVolume()
+	if err != nil {
+		return res, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+	}
+	defer root.Close()
 	var refErrs []error
 	for _, ev := range events {
-		clipBytes := statSize(ev.ClipPath)
-		snapBytes := statSize(ev.SnapshotPath)
-		if req.DryRun {
-			if ev.ClipPath != "" {
-				res.Clips++
-				res.Bytes += clipBytes
-			}
-			if ev.SnapshotPath != "" {
-				res.Snapshots++
-				res.Bytes += snapBytes
-			}
-			continue
-		}
 		if ev.ClipPath != "" {
-			if err := os.Remove(ev.ClipPath); err == nil || errors.Is(err, os.ErrNotExist) {
+			size, err := deleteEventFile(root, ev.ClipPath, req.DryRun)
+			if err != nil {
+				return res, errors.Join(err, errors.Join(refErrs...))
+			}
+			if !req.DryRun {
 				if err := clearClipRef(r.db, ev.ID); err != nil {
 					refErrs = append(refErrs, fmt.Errorf("event %s clip ref: %w", ev.ID, err))
 				}
-				res.Clips++
-				res.Bytes += clipBytes
 			}
+			res.Clips++
+			res.Bytes += size
 		}
 		if ev.SnapshotPath != "" {
-			if err := os.Remove(ev.SnapshotPath); err == nil || errors.Is(err, os.ErrNotExist) {
+			size, err := deleteEventFile(root, ev.SnapshotPath, req.DryRun)
+			if err != nil {
+				return res, errors.Join(err, errors.Join(refErrs...))
+			}
+			if !req.DryRun {
 				if err := clearSnapshotRef(r.db, ev.ID); err != nil {
 					refErrs = append(refErrs, fmt.Errorf("event %s snapshot ref: %w", ev.ID, err))
 				}
-				res.Snapshots++
-				res.Bytes += snapBytes
 			}
+			res.Snapshots++
+			res.Bytes += size
 		}
 	}
 	if len(refErrs) > 0 {
@@ -564,17 +564,26 @@ func (r *Recorder) fetchEventsForDelete(req DeleteRequest) ([]camera.Event, erro
 	return r.db.ClipsByCameraInRange(req.Camera, from, to)
 }
 
-// statSize returns the size of the file at path, or 0 if the file does not
-// exist or cannot be stat'd.
-func statSize(path string) int64 {
-	if path == "" {
-		return 0
+// A missing file is an orphan only on a verified drive. Snapshot files
+// can also live in a separate primary or fallback directory.
+func deleteEventFile(root *os.Root, path string, dryRun bool) (int64, error) {
+	stat, remove := os.Lstat, os.Remove
+	if rel, ok := recordingRelative(root.Name(), path); ok {
+		stat, remove, path = root.Lstat, root.Remove, rel
 	}
-	fi, err := os.Stat(path)
+	info, err := stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return fi.Size()
+	if !dryRun {
+		if err := remove(path); err != nil {
+			return 0, err
+		}
+	}
+	return info.Size(), nil
 }
 
 func (r *Recorder) deleteAllScoped(req DeleteRequest, openPaths map[string]struct{}) (*DeleteResult, error) {

@@ -3,6 +3,7 @@ package recording
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -92,11 +93,21 @@ func (r *Recorder) runCleanupLocked() {
 	// runs only when its retain window is positive; otherwise computing
 	// now.Add(-0) == now would expire and delete every record.
 	r.cleanSegments()
-	if r.config.EventRetain > 0 {
-		eventCutoff := now.Add(-time.Duration(r.config.EventRetain) * 24 * time.Hour)
-		r.cleanClips(eventCutoff)
-		r.cleanSnapshots(eventCutoff)
+	root, err := r.segments.openVolume()
+	if err != nil {
+		slog.Warn("recording drive unavailable during event cleanup", "error", err)
+	} else {
+		defer root.Close()
 	}
+	var eventCutoff time.Time
+	if r.config.EventRetain > 0 {
+		eventCutoff = now.Add(-time.Duration(r.config.EventRetain) * 24 * time.Hour)
+	}
+	if root != nil {
+		cleanMediaDir(root, eventCutoff, false, "")
+	}
+	r.cleanSnapshotDir(root, r.snapshotPath, eventCutoff)
+	r.cleanSnapshotDir(root, r.snapshotFallbackPath, eventCutoff)
 	if r.eventConfig.RetainDays > 0 {
 		eventMetadataCutoff := now.Add(-time.Duration(r.eventConfig.RetainDays) * 24 * time.Hour)
 		r.cleanEventMetadata(eventMetadataCutoff)
@@ -105,9 +116,10 @@ func (r *Recorder) runCleanupLocked() {
 		segmentCutoff := now.Add(-time.Duration(r.config.RetainDays) * 24 * time.Hour)
 		r.cleanMotionActivity(segmentCutoff)
 	}
-	r.reconcileEventMediaAvailability()
+	reconcileEventMediaAvailability(r.db, func(path string) (os.FileInfo, error) {
+		return r.segments.mediaStat(root, path)
+	})
 	r.enforceStorageCap()
-	r.cleanEmptyDirs()
 }
 
 // enforceStorageCap deletes the oldest segments until total storage is under the configured cap.
@@ -251,72 +263,81 @@ func (r *Recorder) cleanSegments() {
 	}
 }
 
-func (r *Recorder) cleanClips(cutoff time.Time) {
-	clipsBase := r.config.Path
-
-	// Walk clips directories and remove files older than the cutoff
-	err := filepath.Walk(clipsBase, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil // Skip files we can't access
-		}
-		if info.IsDir() {
-			return nil
-		}
-
-		// Only clean clip files (not segments)
-		if filepath.Ext(path) != ".mp4" {
-			return nil
-		}
-
-		// Check if this is in a "clips" directory
-		dir := filepath.Dir(path)
-		if filepath.Base(filepath.Dir(dir)) != "clips" {
-			return nil
-		}
-
-		if info.ModTime().Before(cutoff) {
-			slog.Debug("removing expired clip", "path", path, "age", time.Since(info.ModTime()).Round(time.Hour))
-			if err := os.Remove(path); err != nil {
-				slog.Warn("failed to remove expired clip", "path", path, "error", err)
-			}
-		}
-
-		return nil
-	})
-
-	if err != nil {
-		slog.Error("error walking clips directory", "error", err)
-	}
-}
-
-func (r *Recorder) cleanSnapshots(cutoff time.Time) {
-	cleanSnapshotDir(r.snapshotPath, cutoff)
-	cleanSnapshotDir(r.snapshotFallbackPath, cutoff)
-}
-
-// cleanSnapshotDir removes .jpg files older than cutoff from dir. It is a
-// no-op when dir is empty or does not exist.
-func cleanSnapshotDir(dir string, cutoff time.Time) {
+func (r *Recorder) cleanSnapshotDir(recordings *os.Root, dir string, cutoff time.Time) {
 	if dir == "" {
 		return
 	}
-
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return nil
+	var root *os.Root
+	var err error
+	var skip string
+	if rel, local := recordingRelative(r.segments.baseDir, dir); local {
+		if recordings == nil {
+			return
 		}
-		if filepath.Ext(path) != ".jpg" {
-			return nil
+		root, err = recordings.OpenRoot(rel)
+	} else {
+		// A snapshot parent must not walk into a separate recording mount.
+		var base string
+		base, err = filepath.Abs(dir)
+		if err != nil {
+			return
 		}
-		if info.ModTime().Before(cutoff) {
-			slog.Debug("removing expired snapshot", "path", path)
-			_ = os.Remove(path)
+		if rel, local := recordingRelative(base, r.segments.baseDir); local {
+			skip = rel
 		}
-		return nil
-	})
-	if err != nil && !os.IsNotExist(err) {
-		slog.Error("error walking snapshots directory", "path", dir, "error", err)
+		root, err = os.OpenRoot(dir)
 	}
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("open snapshots for cleanup", "path", dir, "error", err)
+		}
+		return
+	}
+	defer root.Close()
+	cleanMediaDir(root, cutoff, true, skip)
+}
+
+// Walk and remove through the same directory handle. An empty cutoff
+// disables age-based expiry but still allows empty directory cleanup.
+func cleanMediaDir(root *os.Root, cutoff time.Time, snapshots bool, skip string) {
+	var clean func(string)
+	clean = func(dir string) {
+		entries, err := fs.ReadDir(root.FS(), dir)
+		if err != nil {
+			slog.Warn("read event media directory", "path", dir, "error", err)
+			return
+		}
+		for _, entry := range entries {
+			path := filepath.Join(dir, entry.Name())
+			if entry.IsDir() {
+				if path != skip {
+					clean(path)
+				}
+				continue
+			}
+			if cutoff.IsZero() {
+				continue
+			}
+			if snapshots {
+				if filepath.Ext(path) != ".jpg" {
+					continue
+				}
+			} else if filepath.Ext(path) != ".mp4" || filepath.Base(filepath.Dir(dir)) != "clips" {
+				continue
+			}
+			info, err := entry.Info()
+			if err == nil && info.Mode().IsRegular() && info.ModTime().Before(cutoff) {
+				if err := root.Remove(path); err != nil {
+					slog.Warn("remove expired event media", "path", path, "error", err)
+				}
+			}
+		}
+		if dir != "." && filepath.Base(dir) != "segments" && filepath.Base(dir) != "clips" {
+			// Remove succeeds only if no files remain.
+			_ = root.Remove(dir)
+		}
+	}
+	clean(".")
 }
 
 func (r *Recorder) cleanEventMetadata(cutoff time.Time) {
@@ -332,42 +353,4 @@ func (r *Recorder) cleanMotionActivity(cutoff time.Time) {
 	if err := r.db.DeleteMotionActivityBefore(cutoff); err != nil {
 		slog.Error("failed to delete expired motion activity", "error", err)
 	}
-}
-
-func (r *Recorder) reconcileEventMediaAvailability() {
-	ReconcileEventMediaAvailability(r.db)
-}
-
-// cleanEmptyDirs removes empty directories left after cleanup,
-// but preserves structural directories used by active recording (e.g. "segments").
-func (r *Recorder) cleanEmptyDirs() {
-	r.removeEmptyDirsIn(r.config.Path)
-	if r.snapshotPath != "" {
-		r.removeEmptyDirsIn(r.snapshotPath)
-	}
-}
-
-func (r *Recorder) removeEmptyDirsIn(root string) {
-	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil || !info.IsDir() || path == root {
-			return nil
-		}
-
-		// Never remove structural directories used by active cameras
-		base := filepath.Base(path)
-		if base == "segments" || base == "clips" {
-			return nil
-		}
-
-		entries, err := os.ReadDir(path)
-		if err != nil {
-			return nil
-		}
-		if len(entries) == 0 {
-			slog.Debug("removing empty directory", "path", path)
-			_ = os.Remove(path)
-		}
-
-		return nil
-	})
 }

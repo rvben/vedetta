@@ -300,7 +300,7 @@ func (s *Server) GetPushSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	http.ServeFile(w, r, ev.SnapshotPath)
+	s.serveEventMedia(w, r, ev.SnapshotPath)
 }
 
 // cameraNames returns the list of configured camera names used by the prefs

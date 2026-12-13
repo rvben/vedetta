@@ -2,9 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"image"
-	"image/draw"
-	"image/jpeg"
 	"log/slog"
 	"math"
 	"net/http"
@@ -361,7 +358,7 @@ func (s *Server) GetFaceCrop(w http.ResponseWriter, r *http.Request, id int64) {
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
-	http.ServeFile(w, r, cropPath)
+	s.serveEventMedia(w, r, cropPath)
 }
 
 func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
@@ -436,26 +433,10 @@ func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 		default:
 		}
 
-		f, err := os.Open(snap.path)
+		rgba, err := s.loadSnapshotImage(snap.path)
 		if err != nil {
 			continue
 		}
-
-		img, err := jpeg.Decode(f)
-		f.Close()
-		if err != nil {
-			continue
-		}
-
-		// Convert to RGBA
-		rgba, ok := img.(*image.RGBA)
-		if !ok {
-			bounds := img.Bounds()
-			rgba = image.NewRGBA(bounds)
-			draw.Draw(rgba, bounds, img, bounds.Min, draw.Src)
-		}
-
-		// Use full image — let SCRFD find all faces
 		bounds := rgba.Bounds()
 		fullBox := [4]int{bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Max.Y}
 

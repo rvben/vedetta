@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -1243,15 +1244,15 @@ func (d *DB) GetClipRecompressState(eventID string) (ClipRecompressState, bool, 
 
 // BackfillClipSizes examines up to batch clips that are available but have no
 // recorded size (legacy rows at clip_size_bytes = 0) and persists their on-disk
-// size. Missing and empty files become unavailable so every examined row
-// leaves the candidate set. Returns the number of rows examined.
-func (d *DB) BackfillClipSizes(batch int) (int, error) {
+// size. Continue after the returned ID even when a stat failure leaves
+// a row pending for a later pass. A database error ends the pass.
+func (d *DB) BackfillClipSizes(batch int, after string, stat func(string) (os.FileInfo, error)) (int, string, error) {
 	rows, err := d.db.Query(`
 		SELECT id, clip_path FROM events
 		WHERE clip_available = TRUE AND clip_size_bytes = 0 AND clip_path != ''
-		LIMIT ?`, batch)
+		AND id > ? ORDER BY id LIMIT ?`, after, batch)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	type pending struct{ id, path string }
 	var todo []pending
@@ -1259,29 +1260,38 @@ func (d *DB) BackfillClipSizes(batch int) (int, error) {
 		var p pending
 		if err := rows.Scan(&p.id, &p.path); err != nil {
 			_ = rows.Close()
-			return 0, err
+			return 0, "", err
 		}
 		todo = append(todo, p)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, err
+		return 0, "", err
 	}
 	_ = rows.Close()
 
+	var last string
+	var firstErr error
 	for _, p := range todo {
-		fi, statErr := os.Stat(p.path)
-		if statErr != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
-			if _, err := d.db.Exec("UPDATE events SET clip_available = FALSE WHERE id = ?", p.id); err != nil {
-				return len(todo), err
+		last = p.id
+		fi, statErr := stat(p.path)
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			if firstErr == nil {
+				firstErr = statErr
 			}
 			continue
 		}
-		if _, err := d.db.Exec("UPDATE events SET clip_size_bytes = ? WHERE id = ?", fi.Size(), p.id); err != nil {
-			return len(todo), err
+		if statErr != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+			if _, err := d.db.Exec("UPDATE events SET clip_available = FALSE WHERE id = ? AND clip_path = ? AND clip_size_bytes = 0", p.id, p.path); err != nil {
+				return len(todo), "", err
+			}
+			continue
+		}
+		if _, err := d.db.Exec("UPDATE events SET clip_size_bytes = ? WHERE id = ? AND clip_path = ? AND clip_size_bytes = 0", fi.Size(), p.id, p.path); err != nil {
+			return len(todo), "", err
 		}
 	}
-	return len(todo), nil
+	return len(todo), last, firstErr
 }
 
 // GetRecordingDays returns sorted day numbers (in loc) that have recording

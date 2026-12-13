@@ -4,11 +4,13 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/media"
 	"github.com/rvben/vedetta/internal/storage"
 )
@@ -53,6 +55,15 @@ func recordingMarker(dir string, db *storage.DB) (string, error) {
 	// A pending marker can also be restored by an operator who has
 	// verified a replacement disk or after a crash during initial pairing.
 	if info, err := root.Lstat(marker); errors.Is(err, os.ErrNotExist) {
+		if len(samples) == 0 {
+			matched, err := matchesEventMedia(root, db, found)
+			if err != nil {
+				return "", err
+			}
+			if !matched {
+				return "", fmt.Errorf("no indexed event media matches this volume, expected marker %q", marker)
+			}
+		}
 		for len(samples) > 0 && !containsRecording(root, samples) {
 			samples, err = db.RecordingVolumeSamples(samples[len(samples)-1].ID)
 			if err != nil {
@@ -74,6 +85,40 @@ func recordingMarker(dir string, db *storage.DB) (string, error) {
 		return "", err
 	}
 	return marker, nil
+}
+
+// Event clips and snapshots can outlive every continuous recording.
+// An empty index may pair immediately. Otherwise require a readable
+// example of the media indexed on this drive, ignoring local reserves.
+func matchesEventMedia(root *os.Root, db *storage.DB, pending bool) (bool, error) {
+	refs, err := db.EventMediaRefs()
+	if err != nil {
+		return false, err
+	}
+	// A pending upgrade still needs evidence if retention has expired
+	// the last row. Old availability flags can reflect an earlier outage.
+	required := pending
+	for _, ref := range refs {
+		if rel, local := recordingRelative(root.Name(), ref.ClipPath); local {
+			required = true
+			if duration, err := probeSegment(root, rel); err == nil && duration > 0 {
+				return true, nil
+			}
+		}
+		if rel, local := recordingRelative(root.Name(), ref.SnapshotPath); local {
+			required = true
+			file, err := root.Open(rel)
+			if err != nil {
+				continue
+			}
+			_, err = jpeg.DecodeConfig(file)
+			file.Close()
+			if err == nil {
+				return true, nil
+			}
+		}
+	}
+	return !required, nil
 }
 
 func createVolumeMarker(root *os.Root, marker string) error {
@@ -214,4 +259,63 @@ func (sr *SegmentRecorder) reconcileSegment(root *os.Root, seg storage.SegmentRe
 		return false, fmt.Errorf("segment %q is not a regular file", seg.Path)
 	}
 	return true, nil
+}
+
+// Stored media paths can be relative even when the recorder root is absolute.
+func recordingRelative(base, path string) (string, bool) {
+	if path == "" {
+		return "", false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(base, abs)
+	return rel, err == nil && filepath.IsLocal(rel)
+}
+
+// Snapshot paths may be outside the recording tree. Only files within
+// that tree depend on its marker, including when a mount is absent.
+func (sr *SegmentRecorder) mediaStat(root *os.Root, path string) (os.FileInfo, error) {
+	rel, local := recordingRelative(sr.baseDir, path)
+	if !local {
+		return os.Stat(path)
+	}
+	if root == nil {
+		return nil, errVolumeUnavailable
+	}
+	return root.Stat(rel)
+}
+
+// OpenEventMedia opens a download on the same drive that supplied the
+// marker. A separately stored snapshot does not need the recording drive.
+func (r *Recorder) OpenEventMedia(path string) (*os.File, error) {
+	rel, local := recordingRelative(r.segments.baseDir, path)
+	if !local {
+		return os.Open(path)
+	}
+	root, err := r.segments.openVolume()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+	}
+	defer root.Close()
+	return root.Open(rel)
+}
+
+// EventMediaFilter checks the drive once per page. During an outage the
+// returned function masks only the response copies of affected events.
+func (r *Recorder) EventMediaFilter() func(*camera.Event) {
+	root, err := r.segments.openVolume()
+	if err == nil {
+		root.Close()
+		return nil
+	}
+	return func(ev *camera.Event) {
+		if _, local := recordingRelative(r.segments.baseDir, ev.ClipPath); local {
+			ev.ClipAvailable = false
+		}
+		if _, local := recordingRelative(r.segments.baseDir, ev.SnapshotPath); local {
+			ev.SnapshotAvailable = false
+		}
+	}
 }

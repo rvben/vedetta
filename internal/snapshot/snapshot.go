@@ -260,10 +260,10 @@ func drawLabel(img *image.RGBA, x, y int, text string, c color.RGBA) {
 // what a new snapshot is readable by. os.CreateTemp forces 0600 and leaves the
 // caller to invent a mode, which is how an operator's stricter umask ends up
 // widened to a fixed 0644.
-func createSnapshotTemp(dir, base string) (*os.File, error) {
+func createSnapshotTemp(dir *os.Root, base string) (*os.File, error) {
 	for attempt := 0; attempt < 10000; attempt++ {
-		name := filepath.Join(dir, fmt.Sprintf(".%s.tmp%d", base, rand.Uint32()))
-		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+		name := fmt.Sprintf(".%s.tmp%d", base, rand.Uint32())
+		f, err := dir.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 		if err == nil {
 			return f, nil
 		}
@@ -271,7 +271,7 @@ func createSnapshotTemp(dir, base string) (*os.File, error) {
 			return nil, err
 		}
 	}
-	return nil, fmt.Errorf("no free temporary name beside %s", filepath.Join(dir, base))
+	return nil, fmt.Errorf("no free temporary name beside %s", filepath.Join(dir.Name(), base))
 }
 
 // SaveSnapshot encodes an image as JPEG and replaces the file at path with it.
@@ -282,25 +282,37 @@ func createSnapshotTemp(dir, base string) (*os.File, error) {
 // the API and the notification dispatcher read it at arbitrary times, so that
 // window is reached in normal operation rather than only under a crash.
 func SaveSnapshot(img *image.RGBA, path string, quality int) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	return saveSnapshot(nil, img, path, quality)
+}
+
+func saveSnapshot(root *os.Root, img *image.RGBA, path string, quality int) error {
+	mkdir, open := os.MkdirAll, os.OpenRoot
+	if root != nil {
+		mkdir, open = root.MkdirAll, root.OpenRoot
+	}
+	if err := mkdir(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create directory: %w", err)
 	}
-
+	dir, err := open(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("open snapshot directory: %w", err)
+	}
+	defer dir.Close()
+	base := filepath.Base(path)
 	if quality <= 0 || quality > 100 {
 		quality = 85
 	}
 
-	f, err := createSnapshotTemp(dir, filepath.Base(path))
+	f, err := createSnapshotTemp(dir, base)
 	if err != nil {
 		return fmt.Errorf("create file: %w", err)
 	}
-	tmpPath := f.Name()
+	tmpPath := filepath.Base(f.Name())
 	committed := false
 	defer func() {
 		if !committed {
 			_ = f.Close()
-			_ = os.Remove(tmpPath)
+			_ = dir.Remove(tmpPath)
 		}
 	}()
 
@@ -309,7 +321,7 @@ func SaveSnapshot(img *image.RGBA, path string, quality int) error {
 	// was. A camera overwrites one path every few seconds, so an operator who
 	// tightened a snapshot's mode would otherwise have every capture widen it
 	// again.
-	if info, statErr := os.Stat(path); statErr == nil {
+	if info, statErr := dir.Stat(base); statErr == nil {
 		if err := f.Chmod(info.Mode().Perm()); err != nil {
 			return fmt.Errorf("set permissions: %w", err)
 		}
@@ -325,7 +337,7 @@ func SaveSnapshot(img *image.RGBA, path string, quality int) error {
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close file: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := dir.Rename(tmpPath, base); err != nil {
 		return fmt.Errorf("replace file: %w", err)
 	}
 	committed = true

@@ -130,3 +130,23 @@ func TestSaverENOSPCDetection(t *testing.T) {
 		t.Error("expected errors.Is to find ENOSPC through wrapped PathError")
 	}
 }
+
+func TestSaverDriveFailureWithRelativeConfig(t *testing.T) {
+	t.Chdir(t.TempDir())
+	path, err := filepath.Abs("photos/cam/event.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cause := range []error{syscall.ENOSPC, syscall.EIO, syscall.EROFS, syscall.ENODEV, syscall.ENXIO} {
+		s := NewSaver("photos", "reserve", 85)
+		s.writeFunc = func(img *image.RGBA, p string, q int) error {
+			if p == path {
+				return &os.PathError{Op: "write", Path: p, Err: cause}
+			}
+			return SaveSnapshot(img, p, q)
+		}
+		if got, err := s.Save(testFrame(16, 16), path); err != nil || got != filepath.Join("reserve", "cam", "event.jpg") {
+			t.Errorf("%v: %q, %v", cause, got, err)
+		}
+	}
+}

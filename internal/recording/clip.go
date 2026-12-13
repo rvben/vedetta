@@ -2,10 +2,12 @@ package recording
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/rvben/vedetta/internal/camera"
@@ -28,6 +30,15 @@ type ClipStats struct {
 // is populated up to the point extraction reached, so a partial failure (e.g. a
 // trim error) still reports the segment count and window that were resolved.
 func (r *Recorder) ExtractClip(ctx context.Context, event camera.Event) (string, ClipStats, error) {
+	root, err := r.segments.openVolume()
+	if err != nil {
+		return "", ClipStats{}, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+	}
+	defer root.Close()
+	return r.extractClip(ctx, root, event)
+}
+
+func (r *Recorder) extractClip(ctx context.Context, root *os.Root, event camera.Event) (string, ClipStats, error) {
 	var stats ClipStats
 	if err := ctx.Err(); err != nil {
 		return "", stats, err
@@ -36,8 +47,12 @@ func (r *Recorder) ExtractClip(ctx context.Context, event camera.Event) (string,
 	if err != nil {
 		return "", stats, fmt.Errorf("resolve clip dir: %w", err)
 	}
-	if err := os.MkdirAll(clipDir, 0o755); err != nil {
-		return "", stats, fmt.Errorf("create clip dir: %w", err)
+	dir, err := filepath.Rel(root.Name(), clipDir)
+	if err != nil {
+		return "", stats, err
+	}
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return "", stats, &os.PathError{Op: "mkdir", Path: clipDir, Err: err}
 	}
 
 	from := event.Timestamp.Add(-r.config.PreCapture)
@@ -57,7 +72,7 @@ func (r *Recorder) ExtractClip(ctx context.Context, event camera.Event) (string,
 	// Filter out segments whose files no longer exist
 	valid := segments[:0]
 	for _, seg := range segments {
-		if _, err := os.Stat(seg.Path); err == nil {
+		if _, err := r.segments.mediaStat(root, seg.Path); err == nil {
 			valid = append(valid, seg)
 		}
 	}
@@ -76,24 +91,30 @@ func (r *Recorder) ExtractClip(ctx context.Context, event camera.Event) (string,
 
 	// The event row is the publication point. A separate path keeps the
 	// previous download intact until both writing and publication succeed.
-	pattern := fmt.Sprintf("%s_%s_%s_*.mp4", event.Timestamp.Format("15-04-05"),
-		safepath.FileComponent(event.Label), safepath.FileComponent(event.ID))
-	file, err := os.CreateTemp(clipDir, pattern)
+	name := fmt.Sprintf("%s_%s_%s_%s.mp4", event.Timestamp.Format("15-04-05"),
+		safepath.FileComponent(event.Label), safepath.FileComponent(event.ID), rand.Text())
+	file, err := root.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return "", stats, fmt.Errorf("create clip: %w", err)
 	}
-	clipPath := file.Name()
-	err = media.WriteClip(ctx, file, clipInputs(segments, from, to))
+	clipPath := filepath.Join(clipDir, name)
+	inputs := clipInputs(segments, from, to)
+	for i := range inputs {
+		if rel, ok := recordingRelative(root.Name(), inputs[i].Path); ok {
+			inputs[i].Root, inputs[i].Path = root, rel
+		}
+	}
+	err = media.WriteClip(ctx, file, inputs)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		removeClipFile(clipPath)
+		removeClipFile(root, clipPath)
 		return "", stats, fmt.Errorf("write clip: %w", err)
 	}
-	fi, err := os.Stat(clipPath)
+	fi, err := root.Stat(filepath.Join(dir, name))
 	if err != nil {
-		removeClipFile(clipPath)
+		removeClipFile(root, clipPath)
 		return "", stats, fmt.Errorf("stat clip: %w", err)
 	}
 	stats.OutputBytes = fi.Size()
@@ -112,8 +133,12 @@ func clipInputs(segments []Segment, from, to time.Time) []media.ClipInput {
 	return inputs
 }
 
-func removeClipFile(path string) {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+func removeClipFile(root *os.Root, path string) {
+	rel, ok := recordingRelative(root.Name(), path)
+	if !ok {
+		return
+	}
+	if err := root.Remove(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
 		slog.Warn("remove clip", "path", path, "error", err)
 	}
 }

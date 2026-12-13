@@ -16,7 +16,7 @@ import (
 
 func TestEventClipReextraction(t *testing.T) {
 	srv, db := newTestServer(t)
-	dir := t.TempDir()
+	dir := srv.recorder.Path()
 	cfg := config.Defaults().Recording
 	cfg.Path = dir
 	srv.recorder = recording.New(cfg, config.EventConfig{}, nil, db, nil, "", "", nil)

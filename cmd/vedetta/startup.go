@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"time"
 
 	"github.com/rvben/vedetta/internal/api"
@@ -156,7 +155,7 @@ func runFullMode(ctx context.Context, cancel context.CancelFunc, cfg *config.Con
 	// Wire subsystems into the API server now that everything is initialized.
 	server.SetDetector(sub.detector)
 	server.SetSubsystems(sub.manager, sub.recorder, sub.hub, sub.faceRecognizer, sub.objectEmbedder,
-		cfg.Events.SnapshotPath, filepath.Join(cfg.Events.SnapshotPath, "faces"),
+		cfg.Events.SnapshotPath,
 		cfg.Cameras, sub.ptzClients, cfg.WebRTC)
 	server.ObjectMatchThreshold = cfg.Detect.ObjectMatchThreshold
 	if cfg.MQTT.Enabled {

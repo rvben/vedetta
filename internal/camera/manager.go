@@ -66,13 +66,12 @@ type Manager struct {
 	recordingPath   string
 	faceRecognizer  *detect.FaceRecognizer
 	faceEvents      chan<- FaceEvent
-	faceCropDir     string
 	motionActivity  chan<- MotionActivity
 	detections      chan<- DetectionFrame
 	mu              sync.RWMutex
 }
 
-func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion config.MotionConfig, events chan<- Event, eventEnds chan<- EventEnd, presenceEvents chan<- PresenceEvent, hub *rtsp.Hub, snapshotPath string, snapshotQuality int, recordingPath string, faceRecognizer *detect.FaceRecognizer, faceEvents chan<- FaceEvent, faceCropDir string, motionActivity chan<- MotionActivity, detections chan<- DetectionFrame) *Manager {
+func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion config.MotionConfig, events chan<- Event, eventEnds chan<- EventEnd, presenceEvents chan<- PresenceEvent, hub *rtsp.Hub, snapshotPath string, snapshotQuality int, recordingPath string, faceRecognizer *detect.FaceRecognizer, faceEvents chan<- FaceEvent, motionActivity chan<- MotionActivity, detections chan<- DetectionFrame) *Manager {
 	m := &Manager{
 		cameras:         make(map[string]*Camera),
 		running:         make(map[string]*runningCamera),
@@ -87,7 +86,6 @@ func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion
 		recordingPath:   recordingPath,
 		faceRecognizer:  faceRecognizer,
 		faceEvents:      faceEvents,
-		faceCropDir:     faceCropDir,
 		motionActivity:  motionActivity,
 		detections:      detections,
 	}
@@ -103,7 +101,7 @@ func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion
 			slog.Error("duplicate camera name in configuration, ignoring the later entry", "name", cfg.Name)
 			continue
 		}
-		cam := NewCamera(cfg, detector, motion, events, eventEnds, presenceEvents, hub, snapshotPath, snapshotQuality, recordingPath, faceRecognizer, faceEvents, faceCropDir, motionActivity, detections)
+		cam := NewCamera(cfg, detector, motion, events, eventEnds, presenceEvents, hub, snapshotPath, snapshotQuality, recordingPath, faceRecognizer, faceEvents, motionActivity, detections)
 		m.cameras[cfg.Name] = cam
 		m.order = append(m.order, cfg.Name)
 	}
@@ -207,7 +205,7 @@ func (m *Manager) AddCamera(cfg config.CameraConfig) {
 	}
 	cam := NewCamera(cfg, m.detector, m.motionCfg, m.events, m.eventEnds, m.presenceEvents,
 		m.hub, m.snapshotPath, m.snapshotQuality, m.recordingPath,
-		m.faceRecognizer, m.faceEvents, m.faceCropDir, m.motionActivity, m.detections)
+		m.faceRecognizer, m.faceEvents, m.motionActivity, m.detections)
 	m.cameras[cfg.Name] = cam
 	m.order = append(m.order, cfg.Name)
 }
@@ -388,9 +386,8 @@ func (m *Manager) SubmitDoorbellPress(cameraName string) (string, bool) {
 	if m.faceRecognizer != nil {
 		fr := m.faceRecognizer
 		fe := m.faceEvents
-		cropDir := m.faceCropDir
 		go func() {
-			results := fr.DetectAndEmbed(rgba, [4]int{0, 0, w, h}, cropDir)
+			results := fr.DetectAndEmbed(rgba, [4]int{0, 0, w, h})
 			if len(results) == 0 {
 				return
 			}

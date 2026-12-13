@@ -202,7 +202,6 @@ type Camera struct {
 
 	faceRecognizer *detect.FaceRecognizer
 	faceEvents     chan<- FaceEvent
-	faceCropDir    string
 	faceProcessed  map[int]time.Time
 	detections     chan<- DetectionFrame
 	degradedReason string
@@ -257,7 +256,7 @@ type CameraStatus struct {
 	StreamError string `json:"stream_error,omitempty"`
 }
 
-func NewCamera(cfg config.CameraConfig, detector *detect.Detector, motion config.MotionConfig, events chan<- Event, eventEnds chan<- EventEnd, presenceEvents chan<- PresenceEvent, hub *rtsp.Hub, snapshotPath string, snapshotQuality int, recordingPath string, faceRecognizer *detect.FaceRecognizer, faceEvents chan<- FaceEvent, faceCropDir string, motionActivity chan<- MotionActivity, detections chan<- DetectionFrame) *Camera {
+func NewCamera(cfg config.CameraConfig, detector *detect.Detector, motion config.MotionConfig, events chan<- Event, eventEnds chan<- EventEnd, presenceEvents chan<- PresenceEvent, hub *rtsp.Hub, snapshotPath string, snapshotQuality int, recordingPath string, faceRecognizer *detect.FaceRecognizer, faceEvents chan<- FaceEvent, motionActivity chan<- MotionActivity, detections chan<- DetectionFrame) *Camera {
 	if snapshotQuality <= 0 {
 		snapshotQuality = 85
 	}
@@ -285,7 +284,6 @@ func NewCamera(cfg config.CameraConfig, detector *detect.Detector, motion config
 		presenceTracker:      NewPresenceTracker(),
 		faceRecognizer:       faceRecognizer,
 		faceEvents:           faceEvents,
-		faceCropDir:          faceCropDir,
 		faceProcessed:        make(map[int]time.Time),
 		detections:           detections,
 	}
@@ -1060,7 +1058,7 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 			if rgbaFrame == nil {
 				rgbaFrame = rawToRGBA(frame.RGB24(), w, h)
 			}
-			results := c.faceRecognizer.DetectAndEmbed(rgbaFrame, obj.Box, c.faceCropDir)
+			results := c.faceRecognizer.DetectAndEmbed(rgbaFrame, obj.Box)
 			c.faceProcessed[obj.TrackID] = now
 			if len(results) > 0 {
 				select {

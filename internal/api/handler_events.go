@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/rvben/vedetta/internal/camera"
@@ -138,23 +137,26 @@ func (s *Server) openEventMedia(path string) (*os.File, error) {
 func (s *Server) serveEventMedia(w http.ResponseWriter, r *http.Request, path string) {
 	// An offline response must not inherit the cache lifetime of a
 	// successful crop or become an attachment in the downloads folder.
-	unavailable := func() {
+	if !s.tryServeEventMedia(w, r, path) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Del("Content-Disposition")
 		http.NotFound(w, r)
 	}
+}
+
+// Leave the response untouched if the caller can try another crop.
+func (s *Server) tryServeEventMedia(w http.ResponseWriter, r *http.Request, path string) bool {
 	file, err := s.openEventMedia(path)
 	if err != nil {
-		unavailable()
-		return
+		return false
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		unavailable()
-		return
+		return false
 	}
 	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+	return true
 }
 
 func (s *Server) GetEventSnapshot(w http.ResponseWriter, r *http.Request, id string, params GetEventSnapshotParams) {
@@ -486,7 +488,7 @@ func (s *Server) TrackPerson(w http.ResponseWriter, r *http.Request, id string) 
 	var faceEmbedding []float32
 	var faceCropPath string
 	if s.faceRecognizer != nil {
-		results := s.faceRecognizer.DetectAndEmbed(img, event.Box, s.faceCropDir)
+		results := s.faceRecognizer.DetectAndEmbed(img, event.Box)
 		if len(results) > 0 {
 			faceEmbedding = results[0].Embedding
 			faceCropPath = results[0].CropPath
@@ -533,8 +535,7 @@ func (s *Server) TrackPerson(w http.ResponseWriter, r *http.Request, id string) 
 			}
 			objID, objErr := s.db.SaveKnownObject(obj)
 			if objErr == nil {
-				cropDir := filepath.Join(s.snapshotPath, "objects")
-				cropPath := s.objectEmbedder.SaveCrop(img, event.Box, cropDir, objID)
+				cropPath := s.recorder.SaveObjectCrop(img, event.Box, objID)
 				if cropPath != "" {
 					_ = s.db.UpdateKnownObjectCrop(objID, cropPath)
 				}
@@ -608,7 +609,7 @@ func (s *Server) AssignPersonToEvent(w http.ResponseWriter, r *http.Request, id 
 	// Try face detection if snapshot available
 	if event.SnapshotAvailable && event.SnapshotPath != "" && s.faceRecognizer != nil {
 		if img, err := s.loadSnapshotImage(event.SnapshotPath); err == nil {
-			results := s.faceRecognizer.DetectAndEmbed(img, event.Box, s.faceCropDir)
+			results := s.faceRecognizer.DetectAndEmbed(img, event.Box)
 			if len(results) > 0 {
 				face := storage.Face{
 					EventID:    eventID,

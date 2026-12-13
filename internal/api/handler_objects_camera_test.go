@@ -3,29 +3,152 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rvben/vedetta/internal/camera"
+	"github.com/rvben/vedetta/internal/detect"
 	"github.com/rvben/vedetta/internal/storage"
 )
 
+func TestObjectCropRegenerationStopsOnUnavailableDestination(t *testing.T) {
+	fixture := newRecognitionEventFixture(t, "crop-source")
+	srv := fixture.server
+	for i := range 3 {
+		_, err := srv.db.SaveObjectSighting(storage.ObjectSighting{
+			ObjectID: fixture.bestID, EventID: fixture.event.ID, Camera: fixture.event.CameraName,
+			Similarity: 0.9, Timestamp: fixture.event.Timestamp.Add(time.Duration(i) * time.Second),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := srv.recorder.Path()
+	if err := os.Rename(root, root+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	get := func() int {
+		w := httptest.NewRecorder()
+		srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/objects/%d/crop", fixture.bestID), nil))
+		return w.Code
+	}
+	if code := get(); code != http.StatusNotFound {
+		t.Fatalf("offline crop returned %d", code)
+	}
+	if n := strings.Count(logs.String(), "save identification crop"); n != 1 {
+		t.Errorf("one request logged %d failed saves, want one", n)
+	}
+	if err := os.Rename(root, root+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root+".saved", root); err != nil {
+		t.Fatal(err)
+	}
+	if code := get(); code != http.StatusOK {
+		t.Errorf("crop after remount returned %d", code)
+	}
+}
+
+func TestObjectThumbnailDuringRecordingDriveSwap(t *testing.T) {
+	fixture := newRecognitionEventFixture(t, "crop-source")
+	srv := fixture.server
+	root := srv.recorder.Path()
+	snapshots := filepath.Join(root, "snapshots")
+	srv.objectEmbedder = &detect.ObjectEmbedder{}
+	url := fmt.Sprintf("/api/objects/%d/thumbnail", fixture.bestID)
+	set := func(want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"event_id":"crop-source"}`)))
+		if w.Code != want {
+			t.Errorf("thumbnail: got %d %s, want %d", w.Code, w.Body, want)
+		}
+	}
+	read := func() string {
+		t.Helper()
+		obj, err := srv.db.GetKnownObject(fixture.bestID)
+		if err != nil || obj == nil {
+			t.Fatalf("read object: %v, %v", obj, err)
+		}
+		return obj.CropPath
+	}
+	set(http.StatusOK)
+	refPath := read()
+	refID, err := srv.db.SaveObjectReference(storage.ObjectReference{ObjectID: fixture.bestID, CropPath: refPath, Embedding: []byte{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectRef := func(want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"reference_id":%d}`, refID)
+		srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, url, strings.NewReader(body)))
+		if w.Code != want {
+			t.Errorf("reference thumbnail: got %d %s, want %d", w.Code, w.Body, want)
+		}
+	}
+	set(http.StatusOK)
+	original := read()
+	if err := os.Rename(root, root+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	set(http.StatusInternalServerError)
+	if path := read(); path != original {
+		t.Errorf("changed thumbnail from %q to %q", original, path)
+	}
+	if _, err := os.Stat(snapshots); !os.IsNotExist(err) {
+		t.Errorf("wrote to replacement drive: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(refPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeRecognitionTestSnapshot(t, refPath)
+	selectRef(http.StatusNotFound)
+	if path := read(); path != original {
+		t.Errorf("selected a reference on the replacement drive: %q", path)
+	}
+	if err := os.Rename(root, root+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root+".saved", root); err != nil {
+		t.Fatal(err)
+	}
+	selectRef(http.StatusOK)
+	if read() != refPath {
+		t.Error("could not select the original reference after drive recovery")
+	}
+	w := httptest.NewRecorder()
+	srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/objects/%d/crop", fixture.bestID), nil))
+	if _, err := jpeg.Decode(w.Body); w.Code != http.StatusOK || err != nil {
+		t.Errorf("read new crop: %d, %v", w.Code, err)
+	}
+}
+
 // stubObjectEmbedder satisfies the api.objectEmbedder interface without
-// loading the real OSNet model. The recorded box/objectID let tests assert
+// loading the real OSNet model. The recorded box lets tests assert
 // the handler forwarded the correct pixel-space box to the embedder.
 type stubObjectEmbedder struct {
 	mu       sync.Mutex
 	embedded [4]int
 	embedRes []float32
 	embedErr error
-	cropDir  string
-	cropID   int64
-	cropOut  string
 }
 
 func (s *stubObjectEmbedder) Embed(_ *image.RGBA, box [4]int) ([]float32, error) {
@@ -39,14 +162,6 @@ func (s *stubObjectEmbedder) Embed(_ *image.RGBA, box [4]int) ([]float32, error)
 		return s.embedRes, nil
 	}
 	return []float32{0.1, 0.2, 0.3}, nil
-}
-
-func (s *stubObjectEmbedder) SaveCrop(_ *image.RGBA, _ [4]int, dir string, id int64) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cropDir = dir
-	s.cropID = id
-	return s.cropOut
 }
 
 // postCreateObjectFromCameraTrack drives the endpoint through the registered
@@ -156,10 +271,9 @@ func TestCreateObjectFromCameraTrack_HappyPath(t *testing.T) {
 	cam.SetTestFrame(frame)
 	srv.cameras.RegisterForTest(cam)
 
-	// Stub embedder so the handler can complete the embed/crop steps.
+	// Only the model is stubbed. The handler writes a real crop.
 	stub := &stubObjectEmbedder{
 		embedRes: []float32{0.5, 0.4, 0.3, 0.2, 0.1},
-		cropOut:  "/tmp/test-crop.jpg",
 	}
 	srv.objectEmbedder = stub
 	// Block the rematch goroutine so the test stays deterministic.
@@ -189,16 +303,22 @@ func TestCreateObjectFromCameraTrack_HappyPath(t *testing.T) {
 	if obj.Label != "car" {
 		t.Errorf("expected label=car, got %q", obj.Label)
 	}
-	if obj.CropPath != "/tmp/test-crop.jpg" {
-		t.Errorf("expected crop path forwarded from stub, got %q", obj.CropPath)
+	if filepath.Dir(obj.CropPath) != filepath.Join(srv.snapshotPath, "objects") || !strings.HasPrefix(filepath.Base(obj.CropPath), fmt.Sprintf("object_%d_", obj.ID)) {
+		t.Fatalf("unexpected object crop location %q", obj.CropPath)
+	}
+	f, err := os.Open(obj.CropPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	cfg, err := jpeg.DecodeConfig(f)
+	if err != nil || cfg.Width != 128 || cfg.Height != 144 {
+		t.Errorf("crop dimensions %dx%d, want 128x144: %v", cfg.Width, cfg.Height, err)
 	}
 
 	// Pixel-space box: 320*0.10..320*0.50, 240*0.20..240*0.80 = (32,48,160,192).
 	if stub.embedded != [4]int{32, 48, 160, 192} {
 		t.Errorf("expected embed box {32,48,160,192}, got %v", stub.embedded)
-	}
-	if stub.cropID != obj.ID {
-		t.Errorf("expected SaveCrop objectID=%d, got %d", obj.ID, stub.cropID)
 	}
 
 	// DB should now hold the object plus a reference row.
@@ -206,7 +326,7 @@ func TestCreateObjectFromCameraTrack_HappyPath(t *testing.T) {
 	if err != nil || saved == nil {
 		t.Fatalf("expected saved object, got %v err=%v", saved, err)
 	}
-	if saved.CropPath != "/tmp/test-crop.jpg" {
+	if saved.CropPath != obj.CropPath {
 		t.Errorf("expected DB crop path persisted, got %q", saved.CropPath)
 	}
 }

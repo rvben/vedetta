@@ -87,7 +87,6 @@ type Server struct {
 	restartRequired      bool
 	hlsCache             media.HLSCache
 	snapshotPath         string
-	faceCropDir          string
 	ptzClients           map[string]*camera.PTZClient
 	cameraConfigs        []config.CameraConfig
 
@@ -615,7 +614,7 @@ func (s *Server) reconcileWarmHLS() {
 	s.hls.SetWarmURLs(s.cameras.RunningCameraDetectURLs())
 }
 
-func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Recorder, hub *rtsp.Hub, faceRecognizer *detect.FaceRecognizer, objectEmbedder *detect.ObjectEmbedder, snapshotPath string, faceCropDir string, cameraConfigs []config.CameraConfig, ptzClients map[string]*camera.PTZClient, webrtcCfg config.WebRTCConfig) {
+func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Recorder, hub *rtsp.Hub, faceRecognizer *detect.FaceRecognizer, objectEmbedder *detect.ObjectEmbedder, snapshotPath string, cameraConfigs []config.CameraConfig, ptzClients map[string]*camera.PTZClient, webrtcCfg config.WebRTCConfig) {
 	s.cameras = cameras
 	s.recorder = recorder
 	s.hlsCache.OpenFile = recorder.OpenSegment
@@ -634,7 +633,6 @@ func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Reco
 		s.objectEmbedder = nil
 	}
 	s.snapshotPath = snapshotPath
-	s.faceCropDir = faceCropDir
 	s.cameraConfigs = cameraConfigs
 	s.ptzClients = ptzClients
 	s.ready.Store(true)

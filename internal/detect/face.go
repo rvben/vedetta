@@ -3,14 +3,10 @@ package detect
 import (
 	"fmt"
 	"image"
-	"image/jpeg"
 	"log/slog"
 	"math"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
-	"time"
 
 	"github.com/rvben/vedetta/internal/detect/onnxruntime"
 )
@@ -36,6 +32,7 @@ type FaceResult struct {
 // Safe for concurrent use — serializes access via mutex.
 type FaceRecognizer struct {
 	mu             sync.Mutex
+	saveCrop       func(*image.RGBA) string
 	detector       *onnxruntime.Session
 	embedder       *onnxruntime.Session
 	detInputNames  []string
@@ -50,11 +47,11 @@ type FaceRecognizer struct {
 
 // FaceRecognizerConfig holds configuration for the face recognition pipeline.
 type FaceRecognizerConfig struct {
-	SCRFDModelPath    string  // path to SCRFD ONNX model (optional, auto-download)
-	MobileFaceNetPath string  // path to MobileFaceNet ONNX model (optional, auto-download)
-	MinFaceSize       int     // minimum face height in pixels (default 60)
-	MatchThreshold    float64 // cosine similarity threshold (default 0.55)
-	CropDir           string  // directory to save aligned face crops
+	SCRFDModelPath    string                   // path to SCRFD ONNX model (optional, auto-download)
+	MobileFaceNetPath string                   // path to MobileFaceNet ONNX model (optional, auto-download)
+	MinFaceSize       int                      // minimum face height in pixels (default 60)
+	MatchThreshold    float64                  // cosine similarity threshold (default 0.55)
+	SaveCrop          func(*image.RGBA) string // Optional writer for aligned face images.
 }
 
 // NewFaceRecognizer creates a face recognition pipeline with SCRFD + MobileFaceNet.
@@ -98,6 +95,7 @@ func NewFaceRecognizer(cfg FaceRecognizerConfig) (*FaceRecognizer, error) {
 		embOutputNames: embSession.OutputNames(),
 		minFaceSize:    minFace,
 		matchThreshold: matchThresh,
+		saveCrop:       cfg.SaveCrop,
 	}
 
 	slog.Info("face recognizer initialized",
@@ -122,8 +120,7 @@ func (fr *FaceRecognizer) MatchThreshold() float64 {
 
 // DetectAndEmbed detects faces within a person bounding box and computes embeddings.
 // frame is the full-resolution RGBA frame, personBox is [x1,y1,x2,y2] of the person.
-// cropDir is the directory to save aligned face crops (empty string to skip saving).
-func (fr *FaceRecognizer) DetectAndEmbed(frame *image.RGBA, personBox [4]int, cropDir string) (results []FaceResult) {
+func (fr *FaceRecognizer) DetectAndEmbed(frame *image.RGBA, personBox [4]int) (results []FaceResult) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("face recognition panic recovered", "error", r)
@@ -173,10 +170,8 @@ func (fr *FaceRecognizer) DetectAndEmbed(frame *image.RGBA, personBox [4]int, cr
 			Embedding:  embedding,
 		}
 
-		// Save aligned crop as JPEG
-		if cropDir != "" {
-			cropPath := fr.saveCrop(aligned, cropDir)
-			result.CropPath = cropPath
+		if fr.saveCrop != nil {
+			result.CropPath = fr.saveCrop(aligned)
 		}
 
 		results = append(results, result)
@@ -575,30 +570,4 @@ func cropRegion(frame *image.RGBA, box [4]int) *image.RGBA {
 	}
 
 	return frame.SubImage(image.Rect(x1, y1, x2, y2)).(*image.RGBA)
-}
-
-// saveCrop writes the aligned face crop as a JPEG file.
-func (fr *FaceRecognizer) saveCrop(aligned *image.RGBA, dir string) string {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		slog.Error("create face crop dir", "error", err)
-		return ""
-	}
-
-	filename := fmt.Sprintf("face_%d.jpg", time.Now().UnixNano())
-	path := filepath.Join(dir, filename)
-
-	f, err := os.Create(path)
-	if err != nil {
-		slog.Error("create face crop file", "error", err)
-		return ""
-	}
-	defer f.Close()
-
-	if err := jpeg.Encode(f, aligned, &jpeg.Options{Quality: 90}); err != nil {
-		slog.Error("encode face crop JPEG", "error", err)
-		os.Remove(path)
-		return ""
-	}
-
-	return path
 }

@@ -97,28 +97,49 @@ func matchesEventMedia(root *os.Root, db *storage.DB, pending bool) (bool, error
 	}
 	// A pending upgrade still needs evidence if retention has expired
 	// the last row. Old availability flags can reflect an earlier outage.
-	required := pending
+	hasEventMedia := false
 	for _, ref := range refs {
 		if rel, local := recordingRelative(root.Name(), ref.ClipPath); local {
-			required = true
+			hasEventMedia = true
 			if duration, err := probeSegment(root, rel); err == nil && duration > 0 {
 				return true, nil
 			}
 		}
 		if rel, local := recordingRelative(root.Name(), ref.SnapshotPath); local {
-			required = true
-			file, err := root.Open(rel)
-			if err != nil {
-				continue
-			}
-			_, err = jpeg.DecodeConfig(file)
-			file.Close()
-			if err == nil {
+			hasEventMedia = true
+			if readableJPEG(root, rel) {
 				return true, nil
 			}
 		}
 	}
-	return !required, nil
+	if hasEventMedia {
+		return false, nil
+	}
+
+	// A live track can have a saved crop without ever creating an event.
+	paths, err := db.RecognitionCropPaths()
+	if err != nil {
+		return false, err
+	}
+	for _, path := range paths {
+		if rel, local := recordingRelative(root.Name(), path); local {
+			if readableJPEG(root, rel) {
+				return true, nil
+			}
+			pending = true
+		}
+	}
+	return !pending, nil
+}
+
+func readableJPEG(root *os.Root, path string) bool {
+	file, err := root.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	_, err = jpeg.DecodeConfig(file)
+	return err == nil
 }
 
 func createVolumeMarker(root *os.Root, marker string) error {
@@ -305,16 +326,46 @@ func (r *Recorder) OpenSegment(path string) (*os.File, error) {
 // OpenEventMedia opens a download on the same drive that supplied the
 // marker. A separately stored snapshot does not need the recording drive.
 func (r *Recorder) OpenEventMedia(path string) (*os.File, error) {
+	root, name, err := r.eventMediaPath(path)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil {
+		return os.Open(name)
+	}
+	defer root.Close()
+	return root.Open(name)
+}
+
+// RemoveCrop deletes a known object's image after its database row is gone.
+func (r *Recorder) RemoveCrop(path string) error {
+	root, name, err := r.eventMediaPath(path)
+	if err != nil {
+		return err
+	}
+	remove := os.Remove
+	if root != nil {
+		defer root.Close()
+		remove = root.Remove
+	}
+	if err := remove(name); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Media stored separately from recordings uses its own path. For nested
+// media the caller owns the verified root and must use the relative name.
+func (r *Recorder) eventMediaPath(path string) (*os.Root, string, error) {
 	rel, local := recordingRelative(r.segments.baseDir, path)
 	if !local {
-		return os.Open(path)
+		return nil, path, nil
 	}
 	root, err := r.segments.openVolume()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+		return nil, "", fmt.Errorf("%w: %w", errVolumeUnavailable, err)
 	}
-	defer root.Close()
-	return root.Open(rel)
+	return root, rel, nil
 }
 
 // EventMediaFilter checks the drive once per page. During an outage the

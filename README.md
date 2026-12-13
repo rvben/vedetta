@@ -143,9 +143,12 @@ Mount the intended drive before the first start. Vedetta pairs the recording
 directory with its SQLite index using a hidden `.vedetta-volume-*` file.
 Include that file when backing up or moving the directory. An upgrade from
 an older index needs at least one matching recording to pair automatically.
-If only event media remains in the index, Vedetta checks for a playable clip
-or a readable snapshot under `recording.path`. If all indexed files have
-expired, verify the mount and follow the manual pairing steps below.
+If there are no indexed recordings, Vedetta checks for a playable event clip
+or an indexed snapshot with a readable JPEG header under `recording.path`.
+If only recognition crops remain there, it checks the JPEG header of an
+indexed face or object image.
+If all indexed files have expired, verify the mount and follow the manual
+pairing steps below.
 
 If the marker is missing, segment recording waits and retries. The health
 check reports a pause and segment cleanup preserves the index. Remount the
@@ -163,6 +166,12 @@ saves new snapshots to the local reserve when possible. Event metadata still
 expires according to `events.retain_days`. Snapshot directories outside
 `recording.path` operate independently. If snapshots share the removable
 drive, put them inside `recording.path` so the same marker protects them.
+
+Face and object recognition can continue without saving new crops while
+the recording drive is unavailable. Existing thumbnails on that drive
+become available again when it returns. Deleting a known object still
+removes it from the index. If its crop is offline, the file can remain on
+the original drive until snapshot retention removes it.
 
 For a permanent disk replacement, stop Vedetta and back up the index and
 any recoverable footage first. Verify the new mount and restore the footage

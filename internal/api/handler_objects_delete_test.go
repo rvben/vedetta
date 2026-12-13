@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +10,55 @@ import (
 
 	"github.com/rvben/vedetta/internal/storage"
 )
+
+func TestDeleteObjectLeavesReplacementDriveUntouched(t *testing.T) {
+	srv, db := newTestServer(t)
+	root := srv.recorder.Path()
+	crop := filepath.Join(root, "snapshots", "objects", "crop.jpg")
+	write := func(data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(crop), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(crop, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(name string) {
+		t.Helper()
+		id, err := db.SaveKnownObject(storage.KnownObject{Name: name, Label: "car", CropPath: crop})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/objects/%d", id), nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("delete: %d %s", w.Code, w.Body)
+		}
+		if obj, err := db.GetKnownObject(id); err != nil || obj != nil {
+			t.Fatalf("object survived delete: %v, %v", obj, err)
+		}
+	}
+	write("original")
+	if err := os.Rename(root, root+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	write("unrelated")
+	remove("first")
+	if data, err := os.ReadFile(crop); err != nil || string(data) != "unrelated" {
+		t.Errorf("replacement crop changed: %q, %v", data, err)
+	}
+	if err := os.Rename(root, root+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root+".saved", root); err != nil {
+		t.Fatal(err)
+	}
+	remove("second")
+	if _, err := os.Stat(crop); !os.IsNotExist(err) {
+		t.Errorf("original drive crop not removed: %v", err)
+	}
+}
 
 // seedObjectWithCrop stores a known object together with the crop file the row
 // points at, which is the state a real object reaches once a reference image

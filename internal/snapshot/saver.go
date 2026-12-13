@@ -64,7 +64,7 @@ func (s *Saver) SaveAt(root *os.Root, img *image.RGBA, primaryPath string) (stri
 	if err != nil {
 		return "", err
 	}
-	return s.finishSave(img, primaryPath, saveSnapshot(root, img, rel, s.quality))
+	return s.finishSave(img, primaryPath, SaveSnapshotAt(root, img, rel, s.quality))
 }
 
 func (s *Saver) finishSave(img *image.RGBA, primaryPath string, err error) (string, error) {

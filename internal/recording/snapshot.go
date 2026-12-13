@@ -1,11 +1,47 @@
 package recording
 
 import (
+	"crypto/rand"
 	"fmt"
 	"image"
+	"log/slog"
+	"path/filepath"
 
 	"github.com/rvben/vedetta/internal/camera"
+	"github.com/rvben/vedetta/internal/snapshot"
 )
+
+// SaveFaceCrop stores an aligned face. Recognition can still use the
+// embedding when the optional image cannot be saved.
+func (r *Recorder) SaveFaceCrop(img *image.RGBA) string {
+	return r.saveCrop(img, "faces", "face")
+}
+
+// SaveObjectCrop saves the part of the detection box inside the frame.
+func (r *Recorder) SaveObjectCrop(frame *image.RGBA, box [4]int, id int64) string {
+	rect := image.Rectangle{Min: image.Pt(box[0], box[1]), Max: image.Pt(box[2], box[3])}
+	crop := frame.SubImage(rect).(*image.RGBA)
+	return r.saveCrop(crop, "objects", fmt.Sprintf("object_%d", id))
+}
+
+func (r *Recorder) saveCrop(img *image.RGBA, dir, prefix string) string {
+	if r.snapshotPath == "" || img.Bounds().Empty() {
+		return ""
+	}
+	path := filepath.Join(r.snapshotPath, dir, prefix+"_"+rand.Text()+".jpg")
+	root, name, err := r.eventMediaPath(path)
+	if err == nil {
+		if root != nil {
+			defer root.Close()
+		}
+		err = snapshot.SaveSnapshotAt(root, img, name, 90)
+	}
+	if err != nil {
+		slog.Warn("save identification crop", "path", path, "error", err)
+		return ""
+	}
+	return path
+}
 
 // SaveEventSnapshot writes img to primaryPath via the recorder's snapshot
 // saver (using the local reserve on ENOSPC or drive loss), persists the resolved path

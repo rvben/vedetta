@@ -2,14 +2,10 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"image"
-	"io/fs"
 	"log/slog"
 	"math"
 	"net/http"
-	"os"
-	"path/filepath"
 
 	"github.com/rvben/vedetta/internal/detect"
 	"github.com/rvben/vedetta/internal/reid"
@@ -20,7 +16,6 @@ import (
 // Defined as an interface so tests can substitute a stub.
 type objectEmbedder interface {
 	Embed(frame *image.RGBA, box [4]int) ([]float32, error)
-	SaveCrop(frame *image.RGBA, box [4]int, dir string, objectID int64) string
 }
 
 func (s *Server) ListObjects(w http.ResponseWriter, r *http.Request) {
@@ -98,8 +93,7 @@ func (s *Server) CreateObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cropDir := filepath.Join(s.snapshotPath, "objects")
-	cropPath := s.objectEmbedder.SaveCrop(img, event.Box, cropDir, objID)
+	cropPath := s.recorder.SaveObjectCrop(img, event.Box, objID)
 	if cropPath != "" {
 		_ = s.db.UpdateKnownObjectCrop(objID, cropPath)
 	}
@@ -194,8 +188,7 @@ func (s *Server) CreateObjectFromCameraTrack(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	cropDir := filepath.Join(s.snapshotPath, "objects")
-	cropPath := s.objectEmbedder.SaveCrop(frame, box, cropDir, objID)
+	cropPath := s.recorder.SaveObjectCrop(frame, box, objID)
 	if cropPath != "" {
 		_ = s.db.UpdateKnownObjectCrop(objID, cropPath)
 	}
@@ -285,7 +278,7 @@ func (s *Server) DeleteObject(w http.ResponseWriter, r *http.Request, id int64) 
 		// else leaves a file nothing references, which no later pass will
 		// collect, so report it rather than failing a delete that has already
 		// taken effect.
-		if err := os.Remove(obj.CropPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := s.recorder.RemoveCrop(obj.CropPath); err != nil {
 			slog.Warn("failed to remove object crop", "object", id, "path", obj.CropPath, "error", err)
 		}
 	}
@@ -324,11 +317,11 @@ func (s *Server) GetObjectCrop(w http.ResponseWriter, r *http.Request, id int64,
 		}
 		refID := *params.Ref
 		for _, ref := range refs {
-			if ref.ID == refID && ref.CropPath != "" && fileExists(ref.CropPath) {
-				s.serveEventMedia(w, r, ref.CropPath)
+			if ref.ID == refID && ref.CropPath != "" && s.tryServeEventMedia(w, r, ref.CropPath) {
 				return
 			}
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "reference crop not found"})
 		return
 	}
@@ -338,18 +331,14 @@ func (s *Server) GetObjectCrop(w http.ResponseWriter, r *http.Request, id int64,
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "crop not found"})
 		return
 	}
-	if obj.CropPath != "" && fileExists(obj.CropPath) {
-		s.serveEventMedia(w, r, obj.CropPath)
+	if obj.CropPath != "" && s.tryServeEventMedia(w, r, obj.CropPath) {
 		return
 	}
 
-	// Canonical crop file is missing — fall back to the first reference whose
-	// crop is still on disk. This keeps thumbnails working when the snapshots
-	// volume has been pruned but the database still has the old absolute path.
+	// A reference on separate storage can outlive the canonical crop.
 	if refs, refErr := s.db.ListObjectReferences(id); refErr == nil {
 		for _, ref := range refs {
-			if ref.CropPath != "" && fileExists(ref.CropPath) {
-				s.serveEventMedia(w, r, ref.CropPath)
+			if ref.CropPath != "" && s.tryServeEventMedia(w, r, ref.CropPath) {
 				return
 			}
 		}
@@ -364,6 +353,7 @@ func (s *Server) GetObjectCrop(w http.ResponseWriter, r *http.Request, id int64,
 		}
 	}
 
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "crop not found"})
 }
 
@@ -375,7 +365,7 @@ func (s *Server) regenerateObjectCrop(id int64) string {
 	if err != nil || len(sightings) == 0 {
 		return ""
 	}
-	cropDir := filepath.Join(s.snapshotPath, "objects")
+
 	for _, sg := range sightings {
 		if sg.EventID == "" {
 			continue
@@ -384,16 +374,19 @@ func (s *Server) regenerateObjectCrop(id int64) string {
 		if err != nil || event == nil || !event.SnapshotAvailable || event.SnapshotPath == "" {
 			continue
 		}
-		if !fileExists(event.SnapshotPath) {
-			continue
-		}
 		img, err := s.loadSnapshotImage(event.SnapshotPath)
 		if err != nil {
 			continue
 		}
-		newPath := s.objectEmbedder.SaveCrop(img, event.Box, cropDir, id)
-		if newPath == "" {
+		box := event.Box
+		rect := image.Rectangle{Min: image.Pt(box[0], box[1]), Max: image.Pt(box[2], box[3])}
+		if !rect.Overlaps(img.Bounds()) {
 			continue
+		}
+		newPath := s.recorder.SaveObjectCrop(img, box, id)
+		if newPath == "" {
+			// Older sightings share the same unavailable destination.
+			return ""
 		}
 		if err := s.db.UpdateKnownObjectCrop(id, newPath); err != nil {
 			slog.Warn("regenerateObjectCrop: persist crop_path", "object_id", id, "error", err)
@@ -405,9 +398,14 @@ func (s *Server) regenerateObjectCrop(id int64) string {
 	return ""
 }
 
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+func (s *Server) eventMediaAvailable(path string) bool {
+	file, err := s.openEventMedia(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	return err == nil && info.Mode().IsRegular()
 }
 
 func (s *Server) ListObjectReferences(w http.ResponseWriter, r *http.Request, id int64) {
@@ -468,8 +466,7 @@ func (s *Server) AddObjectReference(w http.ResponseWriter, r *http.Request, id i
 		return
 	}
 
-	cropDir := filepath.Join(s.snapshotPath, "objects")
-	cropPath := s.objectEmbedder.SaveCrop(img, event.Box, cropDir, objectID)
+	cropPath := s.recorder.SaveObjectCrop(img, event.Box, objectID)
 
 	refID, err := s.db.SaveObjectReference(storage.ObjectReference{
 		ObjectID:  objectID,
@@ -530,7 +527,7 @@ func (s *Server) SetObjectThumbnail(w http.ResponseWriter, r *http.Request, id i
 				break
 			}
 		}
-		if match == nil || match.CropPath == "" || !fileExists(match.CropPath) {
+		if match == nil || match.CropPath == "" || !s.eventMediaAvailable(match.CropPath) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "reference crop not found"})
 			return
 		}
@@ -545,7 +542,7 @@ func (s *Server) SetObjectThumbnail(w http.ResponseWriter, r *http.Request, id i
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "event snapshot not found"})
 			return
 		}
-		if !fileExists(event.SnapshotPath) {
+		if !s.eventMediaAvailable(event.SnapshotPath) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "event snapshot not on disk"})
 			return
 		}
@@ -554,8 +551,8 @@ func (s *Server) SetObjectThumbnail(w http.ResponseWriter, r *http.Request, id i
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load snapshot"})
 			return
 		}
-		cropDir := filepath.Join(s.snapshotPath, "objects")
-		newPath = s.objectEmbedder.SaveCrop(img, event.Box, cropDir, id)
+
+		newPath = s.recorder.SaveObjectCrop(img, event.Box, id)
 		if newPath == "" {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save crop"})
 			return

@@ -440,7 +440,7 @@ func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 		bounds := rgba.Bounds()
 		fullBox := [4]int{bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Max.Y}
 
-		results := s.faceRecognizer.DetectAndEmbed(rgba, fullBox, s.faceCropDir)
+		results := s.faceRecognizer.DetectAndEmbed(rgba, fullBox)
 		totalScanned++
 
 		if len(results) > 0 {

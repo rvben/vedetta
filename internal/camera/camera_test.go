@@ -63,7 +63,6 @@ func newTestCamera(cfg config.CameraConfig, hub *rtsp.Hub) *Camera {
 		"",
 		nil,
 		nil,
-		"",
 		nil,
 		nil,
 	)
@@ -374,7 +373,7 @@ func TestManager_AddCamera(t *testing.T) {
 	eventEnds := make(chan EventEnd, 10)
 	presenceEvents := make(chan PresenceEvent, 10)
 	faceEvents := make(chan FaceEvent, 10)
-	m := NewManager(nil, nil, config.MotionConfig{}, events, eventEnds, presenceEvents, nil, "", 85, "", nil, faceEvents, "", nil, nil)
+	m := NewManager(nil, nil, config.MotionConfig{}, events, eventEnds, presenceEvents, nil, "", 85, "", nil, faceEvents, nil, nil)
 	if len(m.ListCameras()) != 0 {
 		t.Fatal("expected 0 cameras initially")
 	}
@@ -450,7 +449,6 @@ func TestRunTrackingPipeline_TrackDecaysAcrossQuietPeriods(t *testing.T) {
 		"",
 		nil,
 		nil,
-		"",
 		nil,
 		nil,
 	)
@@ -543,7 +541,7 @@ func TestRunTrackingPipeline_NoEventWithoutMotion(t *testing.T) {
 		events,
 		eventEnds,
 		make(chan PresenceEvent, 1),
-		nil, "", 85, "", nil, nil, "", nil, nil,
+		nil, "", 85, "", nil, nil, nil, nil,
 	)
 
 	for i := 0; i < 50; i++ {
@@ -584,7 +582,7 @@ func TestProcessFrame_DrivesPipelineDuringQuietFrames(t *testing.T) {
 		// This keeps the nil detector from being dereferenced in processFrame.
 		config.MotionConfig{PixelThreshold: 25, MinArea: 200, BackgroundAlpha: 0.05, MinRegionScore: 2.0},
 		events, eventEnds, make(chan PresenceEvent, 1),
-		nil, "", 85, "", nil, nil, "", nil, nil,
+		nil, "", 85, "", nil, nil, nil, nil,
 	)
 
 	car := []detect.Detection{{Label: "car", Score: 0.9, Box: [4]int{1, 1, 10, 10}}}
@@ -628,7 +626,7 @@ func TestRunTrackingPipeline_StableTrackEmitsExactlyOnce(t *testing.T) {
 		events,
 		eventEnds,
 		make(chan PresenceEvent, 1),
-		nil, "", 85, "", nil, nil, "", nil, nil,
+		nil, "", 85, "", nil, nil, nil, nil,
 	)
 
 	person := []detect.Detection{{Label: "person", Score: 0.9, Box: [4]int{30, 30, 70, 70}}}
@@ -676,7 +674,7 @@ func TestSetTrackName_PropagatesToBroadcast(t *testing.T) {
 		nil,
 		config.MotionConfig{},
 		events, eventEnds, presenceEvents,
-		nil, "", 85, "", nil, nil, "", nil, detections,
+		nil, "", 85, "", nil, nil, nil, detections,
 	)
 
 	car := []detect.Detection{{Label: "car", Score: 0.9, Box: [4]int{10, 10, 50, 50}}}
@@ -738,7 +736,7 @@ func TestSetTrackName_ClearedOnTrackDelete(t *testing.T) {
 		nil,
 		config.MotionConfig{},
 		events, eventEnds, presenceEvents,
-		nil, "", 85, "", nil, nil, "", nil, detections,
+		nil, "", 85, "", nil, nil, nil, detections,
 	)
 
 	car := []detect.Detection{{Label: "car", Score: 0.9, Box: [4]int{10, 10, 50, 50}}}

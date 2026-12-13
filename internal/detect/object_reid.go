@@ -3,13 +3,9 @@ package detect
 import (
 	"fmt"
 	"image"
-	"image/jpeg"
 	"log/slog"
 	"math"
-	"os"
-	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/rvben/vedetta/internal/detect/onnxruntime"
 )
@@ -123,32 +119,6 @@ func (oe *ObjectEmbedder) Embed(frame *image.RGBA, box [4]int) (embedding []floa
 	}
 
 	return emb, nil
-}
-
-// SaveCrop saves a JPEG crop of the object bounding box and returns the file path.
-func (oe *ObjectEmbedder) SaveCrop(frame *image.RGBA, box [4]int, dir string, objectID int64) string {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		slog.Error("create object crop dir", "error", err)
-		return ""
-	}
-
-	crop := cropRegion(frame, box)
-	filename := fmt.Sprintf("object_%d_%d.jpg", objectID, time.Now().UnixNano())
-	path := filepath.Join(dir, filename)
-
-	f, err := os.Create(path)
-	if err != nil {
-		slog.Error("create object crop file", "error", err)
-		return ""
-	}
-	defer f.Close()
-
-	if err := jpeg.Encode(f, crop, &jpeg.Options{Quality: 90}); err != nil {
-		slog.Error("encode object crop", "error", err)
-		os.Remove(path)
-		return ""
-	}
-	return path
 }
 
 // Close releases model resources.

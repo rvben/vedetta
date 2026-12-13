@@ -13,6 +13,7 @@ import (
 	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/media"
 	"github.com/rvben/vedetta/internal/snapshot"
+	"github.com/rvben/vedetta/internal/storage"
 )
 
 func eventVolumeFixture(t *testing.T) (*Recorder, camera.Event, func()) {
@@ -210,6 +211,76 @@ func TestEventSnapshotUsesReserveDuringDriveLoss(t *testing.T) {
 	got, err = r.SaveEventSnapshot(ev, img, primary)
 	if err != nil || got != primary {
 		t.Fatalf("primary after remount: %q, %v", got, err)
+	}
+}
+
+func TestCropOnlyUpgradeWaitsForOriginalDrive(t *testing.T) {
+	for _, kind := range []string{"face", "object", "reference"} {
+		t.Run(kind, func(t *testing.T) {
+			db := openTestStorageDB(t)
+			cfg := newTestRecConfig(t.TempDir())
+			dir := filepath.Join(cfg.Path, "snapshots")
+			path := filepath.Join(dir, "objects", "object_1_100.jpg")
+			var err error
+			switch kind {
+			case "face":
+				path = filepath.Join(dir, "faces", "face_100.jpg")
+				_, err = db.SaveFace(storage.Face{Camera: "front", Timestamp: time.Now(), Embedding: []byte{1}, CropPath: path})
+			case "object":
+				_, err = db.SaveKnownObject(storage.KnownObject{Name: "car", Label: "car", CropPath: path})
+			case "reference":
+				id, saveErr := db.SaveKnownObject(storage.KnownObject{Name: "car", Label: "car"})
+				if saveErr != nil {
+					t.Fatal(saveErr)
+				}
+				_, err = db.SaveObjectReference(storage.ObjectReference{ObjectID: id, Embedding: []byte{1}, CropPath: path})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			img := image.NewRGBA(image.Rect(0, 0, 112, 112))
+			r := New(cfg, config.EventConfig{}, nil, db, nil, dir, "", nil)
+			if got := r.SaveFaceCrop(img); got != "" {
+				t.Errorf("paired empty mount and wrote %q", got)
+			}
+			if err := os.Rename(cfg.Path, cfg.Path+".empty"); err != nil {
+				t.Fatal(err)
+			}
+			if err := snapshot.SaveSnapshot(img, path, 90); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.SaveFaceCrop(img); got == "" {
+				t.Error("did not resume after mounting the indexed crop")
+			}
+		})
+	}
+}
+
+func TestCropCannotOverrideMissingEventDuringUpgrade(t *testing.T) {
+	db := openTestStorageDB(t)
+	cfg := newTestRecConfig(t.TempDir())
+	dir := filepath.Join(cfg.Path, "snapshots")
+	path := filepath.Join(dir, "objects", "object_1_100.jpg")
+	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	if err := snapshot.SaveSnapshot(img, path, 90); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SaveKnownObject(storage.KnownObject{Name: "car", Label: "car", CropPath: path}); err != nil {
+		t.Fatal(err)
+	}
+	event := camera.Event{ID: "event", CameraName: "front", Timestamp: time.Now(), SnapshotPath: filepath.Join(dir, "missing.jpg"), SnapshotAvailable: true}
+	if err := db.SaveEvent(event); err != nil {
+		t.Fatal(err)
+	}
+	r := New(cfg, config.EventConfig{}, nil, db, nil, dir, "", nil)
+	if err := r.RemoveCrop(path); !errors.Is(err, errVolumeUnavailable) {
+		t.Errorf("crop authorized deletion without the indexed snapshot: %v", err)
+	}
+	if err := snapshot.SaveSnapshot(img, event.SnapshotPath, 90); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RemoveCrop(path); err != nil {
+		t.Fatal(err)
 	}
 }
 

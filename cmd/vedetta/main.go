@@ -8,7 +8,6 @@ import (
 
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime/debug"
 	"sync"
 	"syscall"
@@ -433,9 +432,9 @@ func initSubsystems(ctx context.Context, cfg *config.Config, db *storage.DB) *su
 	var sub subsystems
 
 	initMQTTClient(ctx, cfg, &sub)
-	initDetection(cfg, &sub)
 	initHub(ctx, cfg, &sub)
 	stoppedCameras := initRecording(ctx, cfg, db, &sub)
+	initDetection(cfg, &sub)
 	initCameraManager(cfg, &sub)
 	initCryRecognition(cfg, db, &sub)
 
@@ -521,7 +520,7 @@ func initDetection(cfg *config.Config, sub *subsystems) {
 	sub.detector = detect.New(cfg.Detect)
 
 	fr, frErr := detect.NewFaceRecognizer(detect.FaceRecognizerConfig{
-		CropDir: filepath.Join(cfg.Events.SnapshotPath, "faces"),
+		SaveCrop: sub.recorder.SaveFaceCrop,
 	})
 	if frErr != nil {
 		slog.Warn("face recognition disabled", "error", frErr)
@@ -605,7 +604,7 @@ func initCameraManager(cfg *config.Config, sub *subsystems) {
 	sub.manager = camera.NewManager(cfg.Cameras, sub.detector, cfg.Detect.Motion,
 		sub.events, sub.eventEnds, sub.presenceEvents, sub.hub,
 		cfg.Events.SnapshotPath, cfg.Events.SnapshotQuality, cfg.Recording.Path,
-		sub.faceRecognizer, sub.faceEvents, filepath.Join(cfg.Events.SnapshotPath, "faces"),
+		sub.faceRecognizer, sub.faceEvents,
 		sub.motionActivity, sub.detections)
 }
 

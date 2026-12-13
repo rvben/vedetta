@@ -282,10 +282,12 @@ func createSnapshotTemp(dir *os.Root, base string) (*os.File, error) {
 // the API and the notification dispatcher read it at arbitrary times, so that
 // window is reached in normal operation rather than only under a crash.
 func SaveSnapshot(img *image.RGBA, path string, quality int) error {
-	return saveSnapshot(nil, img, path, quality)
+	return SaveSnapshotAt(nil, img, path, quality)
 }
 
-func saveSnapshot(root *os.Root, img *image.RGBA, path string, quality int) error {
+// SaveSnapshotAt publishes a JPEG relative to an open directory.
+// With a nil root the path is resolved as in SaveSnapshot.
+func SaveSnapshotAt(root *os.Root, img *image.RGBA, path string, quality int) error {
 	mkdir, open := os.MkdirAll, os.OpenRoot
 	if root != nil {
 		mkdir, open = root.MkdirAll, root.OpenRoot

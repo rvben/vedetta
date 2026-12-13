@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,15 +29,17 @@ func newTestServer(t *testing.T) (*Server, *storage.DB) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, "", nil, nil, "", nil, nil)
+	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, "", nil, nil, nil, nil)
+	root := t.TempDir()
+	snapshots := filepath.Join(root, "snapshots")
 	rec := recording.New(config.RecordingConfig{
-		Path: t.TempDir(),
-	}, config.EventConfig{RetainDays: 90}, nil, db, nil, "", "", nil)
+		Path: root,
+	}, config.EventConfig{RetainDays: 90}, nil, db, nil, snapshots, "", nil)
 
 	apiCfg := config.APIConfig{Host: "127.0.0.1", Port: 0}
 	srv := New(apiCfg, nil, db)
 	srv.SetVersion("test")
-	srv.SetSubsystems(mgr, rec, nil, nil, nil, "", "", nil, nil, config.WebRTCConfig{})
+	srv.SetSubsystems(mgr, rec, nil, nil, nil, snapshots, nil, nil, config.WebRTCConfig{})
 	return srv, db
 }
 
@@ -1545,7 +1548,7 @@ func newTestServerWithPTZ(t *testing.T) (*Server, *storage.DB) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, "", nil, nil, "", nil, nil)
+	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, "", nil, nil, nil, nil)
 	mgr.AddCamera(config.CameraConfig{Name: "ptz_cam", URL: "rtsp://localhost/stream"})
 	mgr.AddCamera(config.CameraConfig{Name: "no_ptz_cam", URL: "rtsp://localhost/stream2"})
 
@@ -1566,7 +1569,7 @@ func newTestServerWithPTZ(t *testing.T) (*Server, *storage.DB) {
 
 	apiCfg := config.APIConfig{Host: "127.0.0.1", Port: 0}
 	srv := New(apiCfg, nil, db)
-	srv.SetSubsystems(mgr, rec, nil, nil, nil, "", "", nil, ptzClients, config.WebRTCConfig{})
+	srv.SetSubsystems(mgr, rec, nil, nil, nil, "", nil, ptzClients, config.WebRTCConfig{})
 	return srv, db
 }
 

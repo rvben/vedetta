@@ -191,7 +191,7 @@ func (sw *SegmentWriter) writeG711Audio(pkt *rtp.Packet) error {
 				}
 			}
 			sw.finishRecordingAudio()
-			if err := sw.flushGOP(); err != nil {
+			if err := sw.flushVideoPrefix(true); err != nil {
 				return err
 			}
 			if sw.audioErr != nil {

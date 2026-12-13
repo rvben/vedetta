@@ -201,7 +201,14 @@ func (idx *recordingIndex) chunk(first int) (hlsPlaylistSegment, int) {
 				continue
 			}
 			seg.first = i
-			seg.byteStart = frag.moofOffset
+			// An audio discontinuity can finish an AAC run while the
+			// corresponding video pictures are still being reordered.
+			// The preceding chunk ends at its last video fragment.
+			start := i
+			for start > 0 && idx.fragments[start-1].traf(idx.videoID) == nil {
+				start--
+			}
+			seg.byteStart = idx.fragments[start].moofOffset
 			seg.startTick = v.decodeTime
 		}
 		seg.byteEnd = frag.mdatOffset + frag.mdatSize

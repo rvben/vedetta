@@ -48,21 +48,29 @@ func HLSPathInUse(path string) bool {
 	return hlsReaders.counts[path] > 0
 }
 
-// HLSCache holds immutable recording indexes. Eviction only costs another
-// index scan. A chunk URL identifies the same fragment across all playlists.
+// HLSCache shares immutable recording indexes between playback and timeline previews.
+// A chunk URL identifies the same fragment across all playlists.
 type HLSCache struct {
 	// OpenFile binds reads to the recorder's verified drive. The zero value uses os.Open.
 	OpenFile func(string) (*os.File, error)
 
-	mu    sync.Mutex
-	files [64]*recordingIndex
-	next  int
+	mu            sync.Mutex
+	files         [64]*recordingIndex
+	next          int
+	thumbnails    [200]thumbnail
+	nextThumbnail int
+}
+
+// Recompression replaces the file at the same path. An active recorder
+// can also append more fragments to the same file.
+func sameRecordingVersion(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 func (c *HLSCache) index(f *os.File, info os.FileInfo) (*recordingIndex, error) {
 	c.mu.Lock()
 	for _, idx := range c.files {
-		if idx != nil && os.SameFile(info, idx.info) && info.Size() == idx.info.Size() && info.ModTime().Equal(idx.info.ModTime()) {
+		if idx != nil && sameRecordingVersion(info, idx.info) {
 			c.mu.Unlock()
 			return idx, nil
 		}

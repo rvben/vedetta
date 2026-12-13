@@ -9,7 +9,6 @@ import (
 
 	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/cry"
-	"github.com/rvben/vedetta/internal/media"
 	"github.com/rvben/vedetta/internal/storage"
 )
 
@@ -228,6 +227,8 @@ func setSnapshotNoCacheHeaders(w http.ResponseWriter) {
 }
 
 func (s *Server) GetCameraThumbnail(w http.ResponseWriter, r *http.Request, name string, params GetCameraThumbnailParams) {
+	// Recompression can change the picture behind the same timestamp.
+	w.Header().Set("Cache-Control", "no-store")
 	cam := s.cameras.GetCamera(name)
 	if cam == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
@@ -259,7 +260,7 @@ func (s *Server) GetCameraThumbnail(w http.ResponseWriter, r *http.Request, name
 		return
 	}
 	defer file.Close()
-	jpegData, err := media.ExtractThumbnail(file, offset)
+	jpegData, err := s.hlsCache.ExtractThumbnail(file, offset)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "thumbnail extraction failed"})
 		slog.Error("thumbnail extraction failed", "camera", name, "path", seg.Path, "offset", offset, "error", err)
@@ -267,7 +268,6 @@ func (s *Server) GetCameraThumbnail(w http.ResponseWriter, r *http.Request, name
 	}
 
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
 	w.Write(jpegData)
 }
 

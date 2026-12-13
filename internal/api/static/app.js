@@ -2754,7 +2754,9 @@ function initTimeline() {
       preview.style.display = 'none';
       noteImageLoadFailure('thumbnail:' + name, url);
     };
-    previewImg.src = url;
+    // A browser can reuse the decoded image for an identical src even with
+    // no-store. Revisit the recording when the pointer returns to this time.
+    previewImg.src = url + '&v=' + Date.now();
   }
 
   function handleTrackHover(e) {

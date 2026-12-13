@@ -36,6 +36,57 @@ func seedPlayback(t *testing.T, srv *Server, db *storage.DB) []byte {
 	return original
 }
 
+func TestTimelineThumbnailAfterSegmentReplacement(t *testing.T) {
+	if !media.OpenH264Available() {
+		t.Skip("OpenH264 not available")
+	}
+	srv, db := newTestServer(t)
+	seedPlayback(t, srv, db)
+	path := filepath.Join(srv.recorder.Path(), "segment.mp4")
+	// These two one-GOP clips have the same size and keyframe offset.
+	// Keep their timestamps equal too, as when restoring a recording.
+	replace := func(start time.Duration) int {
+		t.Helper()
+		var clip bytes.Buffer
+		input := media.ClipInput{Path: playbackSample, Start: start, End: start + time.Second}
+		if err := media.WriteClip(t.Context(), &clip, []media.ClipInput{input}); err != nil {
+			t.Fatal(err)
+		}
+		stage := path + ".tmp"
+		if err := os.WriteFile(stage, clip.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(1700000000, 0)
+		if err := os.Chtimes(stage, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(stage, path); err != nil {
+			t.Fatal(err)
+		}
+		return clip.Len()
+	}
+	preview := func() []byte {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/cameras/front/thumbnail?t=2026-06-10T12:00:00Z", nil))
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/jpeg" || w.Body.Len() == 0 {
+			t.Fatalf("thumbnail: %d (%d bytes)", w.Code, w.Body.Len())
+		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("thumbnail cache policy = %q, want no-store", got)
+		}
+		return w.Body.Bytes()
+	}
+	size := replace(0)
+	before := preview()
+	if n := replace(19 * time.Second); n != size {
+		t.Fatalf("clip lengths differ: %d and %d", size, n)
+	}
+	if bytes.Equal(before, preview()) {
+		t.Fatal("timeline still shows the previous recording")
+	}
+}
+
 func TestPlaybackRequiresPairedDrive(t *testing.T) {
 	srv, db := newTestServer(t)
 	original := seedPlayback(t, srv, db)

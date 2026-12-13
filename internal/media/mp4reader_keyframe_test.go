@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -214,5 +215,42 @@ func TestWriteClip_Trim_NoKeyframeAnywhereKeepsTheRequestedWindow(t *testing.T) 
 	// eight, prepending six seconds of equally undecodable video.
 	if len(fragments) != 2 {
 		t.Errorf("trimmed clip has %d fragments, want 2: with no keyframe to back up to, the window itself is the lower bound", len(fragments))
+	}
+}
+
+func TestSeekAtFractionalSecondKeyframe(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "source.mp4")
+	const boundary = 1001 * time.Millisecond
+	const ticks = 90090
+	writeSyntheticFMP4(t, path, 3, ticks)
+
+	playlist, err := new(HLSCache).Playlist([]string{path}, []string{"/test"}, nil, boundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts fmp4.Parts
+	if err := parts.Unmarshal(readPlaylistChunks(t, path, playlist)[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := parts[0].Tracks[0].BaseTime; got != ticks {
+		t.Errorf("HLS starts at tick %d, want %d", got, ticks)
+	}
+
+	out := filepath.Join(dir, "clip.mp4")
+	for _, tc := range []struct {
+		end  time.Duration
+		want int
+	}{
+		{2 * boundary, 1},
+		{2*boundary + time.Nanosecond, 2},
+	} {
+		if err := writeTestClip(t, out, ClipInput{Path: path, Start: boundary, End: tc.end}); err != nil {
+			t.Fatal(err)
+		}
+		_, clipped := recordingParts(t, out)
+		if len(clipped) != tc.want || !bytes.Equal(clipped[0].Tracks[0].Samples[0].Payload, parts[0].Tracks[0].Samples[0].Payload) {
+			t.Errorf("clip ending at %s: got %d fragments, want %d starting at the second picture", tc.end, len(clipped), tc.want)
+		}
 	}
 }

@@ -23,6 +23,16 @@ type ClipInput struct {
 	Start, End time.Duration
 }
 
+// An exclusive end between ticks still includes the fragment starting
+// on the preceding tick.
+func firstTickAtOrAfter(end time.Duration, scale uint32) uint64 {
+	tick := tickAt(end, scale)
+	if end > 0 && uint64(end%time.Second)*uint64(scale)%uint64(time.Second) != 0 {
+		tick++
+	}
+	return tick
+}
+
 type clipWriter struct {
 	out      io.Writer
 	sequence uint32
@@ -99,7 +109,7 @@ func (w *clipWriter) appendInput(ctx context.Context, input ClipInput) error {
 	}
 	// Only back up to a sync sample if video overlaps the window. An
 	// audio-only tail must not resurrect video from before the start.
-	startTick, endTick := uint64(input.Start.Seconds()*float64(scale)), uint64(input.End.Seconds()*float64(scale))
+	startTick, endTick := tickAt(input.Start, scale), firstTickAtOrAfter(input.End, scale)
 	overlap := false
 	for _, frag := range fragments {
 		v := frag.traf(videoID)
@@ -127,7 +137,7 @@ func (w *clipWriter) appendInput(ctx context.Context, input ClipInput) error {
 			return err
 		}
 		ref := refTrafForWindow(&frag, videoID)
-		if ref == nil || ref.decodeTime >= uint64(input.End.Seconds()*float64(scales[ref.trackID])) {
+		if ref == nil || ref.decodeTime >= firstTickAtOrAfter(input.End, scales[ref.trackID]) {
 			continue
 		}
 		bases := adjustedFragmentTimes(frag, scales, origin, originTS, offset)
@@ -154,24 +164,33 @@ func (w *clipWriter) appendInput(ctx context.Context, input ClipInput) error {
 	return nil
 }
 
-// Legacy recordings can contain camera metadata as separate video samples.
-// Inspect one GOP at a time and only remux fragments that need cleaning.
-func (w *clipWriter) copyAVCFragment(in *os.File, frag fragment, videoID uint32, bases map[uint32]uint64) error {
+func (frag fragment) readAVCFragment(in *os.File, buf []byte) ([]byte, error) {
 	// Allow a full buffered GOP, a final access unit and box overhead.
 	size := frag.moofSize + frag.mdatSize
 	if size > maxPendingPartBytes+h264.MaxAccessUnitSize+(1<<20) {
-		return fmt.Errorf("recording fragment too large: %d bytes", size)
+		return nil, fmt.Errorf("recording fragment too large: %d bytes", size)
 	}
-	if int64(cap(w.buffer)) < size {
-		w.buffer = make([]byte, size)
+	if int64(cap(buf)) < size {
+		buf = make([]byte, size)
 	}
-	data := w.buffer[:size]
+	data := buf[:size]
 	if _, err := in.ReadAt(data[:frag.moofSize], frag.moofOffset); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := in.ReadAt(data[frag.moofSize:], frag.mdatOffset); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// Legacy recordings can contain camera metadata as separate video samples.
+// Inspect one GOP at a time and only remux fragments that need cleaning.
+func (w *clipWriter) copyAVCFragment(in *os.File, frag fragment, videoID uint32, bases map[uint32]uint64) error {
+	data, err := frag.readAVCFragment(in, w.buffer)
+	if err != nil {
 		return err
 	}
+	w.buffer = data
 	patchMoof(data[:frag.moofSize], w.sequence, bases)
 	var parts fmp4.Parts
 	if err := parts.Unmarshal(data); err != nil {
@@ -195,7 +214,7 @@ func (w *clipWriter) copyAVCFragment(in *os.File, frag fragment, videoID uint32,
 			}
 		}
 	}
-	_, err := w.out.Write(data)
+	_, err = w.out.Write(data)
 	return err
 }
 

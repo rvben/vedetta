@@ -14,6 +14,7 @@ import (
 	gomp4 "github.com/abema/go-mp4"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
+	"github.com/bluenviron/mediacommon/v2/pkg/formats/mp4/codecs"
 
 	"github.com/rvben/vedetta/internal/h264au"
 )
@@ -285,6 +286,16 @@ func refTrafForWindow(frag *fragment, videoTrackID uint32) *trafEntry {
 	return nil
 }
 
+// tickAt rounds down to the media clock. Split off whole seconds to avoid
+// overflowing the nanosecond product or rounding an exact seek back a tick.
+func tickAt(offset time.Duration, scale uint32) uint64 {
+	if offset <= 0 {
+		return 0
+	}
+	return uint64(offset/time.Second)*uint64(scale) +
+		uint64(offset%time.Second)*uint64(scale)/uint64(time.Second)
+}
+
 // firstFragmentForStart returns the index of the fragment a trim starting at
 // start must begin copying from.
 //
@@ -316,7 +327,7 @@ func firstFragmentForStart(fragments []fragment, videoTrackID uint32, timeScales
 		if ts == 0 {
 			ts = 90000
 		}
-		if refTraf.decodeTime+uint64(refTraf.duration) <= uint64(start.Seconds()*float64(ts)) {
+		if refTraf.decodeTime+uint64(refTraf.duration) <= tickAt(start, ts) {
 			continue
 		}
 		overlap = i
@@ -639,6 +650,7 @@ type recordingIndex struct {
 	fragments []fragment
 	scales    map[uint32]uint32
 	videoID   uint32
+	avc       *codecs.H264
 }
 
 func indexRecording(f *os.File, info os.FileInfo) (*recordingIndex, error) {
@@ -651,16 +663,18 @@ func indexRecording(f *os.File, info os.FileInfo) (*recordingIndex, error) {
 		return nil, err
 	}
 	var videoID uint32
+	var avc *codecs.H264
 	for _, track := range init.Tracks {
 		if track.Codec.IsVideo() {
 			videoID = uint32(track.ID)
+			avc, _ = track.Codec.(*codecs.H264)
 			break
 		}
 	}
 	if videoID == 0 || scales[videoID] == 0 {
 		return nil, errNoUsableFragments
 	}
-	return &recordingIndex{info: info, fragments: frags, scales: scales, videoID: videoID}, nil
+	return &recordingIndex{info: info, fragments: frags, scales: scales, videoID: videoID, avc: avc}, nil
 }
 
 // RecordedVideoDuration returns the end of the last complete video

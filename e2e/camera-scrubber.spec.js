@@ -142,3 +142,34 @@ test('dragging recording progress seeks to the precise position', async ({ page 
   expect(result.ariaValue).toBe(`Recording at ${result.label}`);
   expect(result.paused).toBe(false);
 });
+
+test('returning to the same timeline position refreshes a replaced preview', async ({ page }) => {
+  await page.route('**/api/cameras/test/timeline?*', route => route.fulfill({
+    json: {
+      segments: [{ start_time: '2026-08-10T00:00:00Z', end_time: '2026-08-15T00:00:00Z' }],
+      activity: [], events: [],
+    },
+  }));
+  let width = 320;
+  await page.route('**/api/cameras/test/thumbnail?*', route => route.fulfill({
+    headers: { 'Cache-Control': 'no-store' },
+    contentType: 'image/svg+xml',
+    body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="180"/>`,
+  }));
+  await page.goto(`/camera.html?name=test&t=${encodeURIComponent(requestedTime.toISOString())}`);
+  const track = page.locator('#timeline-track');
+  const preview = page.locator('.timeline-preview-img');
+  await track.hover();
+  await expect(preview).toBeVisible();
+  await expect(preview).toHaveJSProperty('naturalWidth', 320);
+  const timestamp = () => preview.evaluate(img => new URL(img.src).searchParams.get('t'));
+  const first = await timestamp();
+
+  await page.mouse.move(0, 0);
+  await expect(preview).toBeHidden();
+  width = 240;
+  await track.hover();
+  await expect(preview).toBeVisible();
+  expect(await timestamp()).toBe(first);
+  await expect(preview).toHaveJSProperty('naturalWidth', 240);
+});

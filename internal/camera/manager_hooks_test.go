@@ -101,7 +101,7 @@ func TestDuplicateCameraNamesAreRejected(t *testing.T) {
 		{Name: "front", URL: "rtsp://192.0.2.10:554/one"},
 		{Name: "front", URL: "rtsp://192.0.2.11:554/two"},
 	}
-	m := NewManager(configs, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 80, "", nil, nil, nil, nil)
+	m := NewManager(configs, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 80, config.RecordingConfig{}, nil, nil, nil, nil)
 
 	if len(m.order) != 1 {
 		t.Fatalf("start order = %v, want one entry: a duplicate name must not be started twice", m.order)

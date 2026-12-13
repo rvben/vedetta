@@ -115,13 +115,19 @@ func (d *DB) SaveEvent(event camera.Event) error {
 	return tx.Commit()
 }
 
-func (d *DB) UpdateEventEndTime(eventID string, endTime time.Time) error {
+// FinishEvent commits the final priority and time together so the activity
+// summary and notification queue see the same evidence.
+func (d *DB) FinishEvent(eventID string, endTime time.Time, vehicleMoved bool) error {
 	tx, err := d.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec("UPDATE events SET end_time = ? WHERE id = ?", utc(endTime), eventID); err != nil {
+	query := "UPDATE events SET end_time = ? WHERE id = ?"
+	if vehicleMoved {
+		query = "UPDATE events SET end_time = ?, category = 'alert' WHERE id = ?"
+	}
+	if _, err := tx.Exec(query, utc(endTime), eventID); err != nil {
 		return err
 	}
 	var activityID string

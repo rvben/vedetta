@@ -45,6 +45,10 @@ type Event struct {
 	SnapshotImage     *image.RGBA `json:"-"`                     // clean frame for disk/embeddings
 	NotificationJPEG  []byte      `json:"-"`                     // immutable, bounded inline notification attachment
 	AnnotatedImage    *image.RGBA `json:"-"`                     // annotated frame for MQTT display
+
+	// Only the tracker and event processor share these lifecycle fields.
+	VehicleMotion       *VehicleMotion `json:"-"`
+	PreviousDetectionID string         `json:"-"`
 }
 
 // WithoutImages returns a copy for consumers that need only event metadata.
@@ -93,6 +97,49 @@ func eventCategory(label string, moved bool) string {
 		return CategoryDetection
 	}
 	return CategoryAlert
+}
+
+type confirmedTrack struct {
+	eventID string
+	motion  *VehicleMotion
+}
+
+// VehicleMotion links the camera's first qualifying movement to the event
+// processor's decision to close or decline the parked detection.
+type VehicleMotion struct {
+	deadline time.Time
+	state    atomic.Uint32
+}
+
+const (
+	vehicleParked uint32 = iota
+	vehicleMoved
+	vehicleClosed
+)
+
+// NewVehicleMotion fixes the deadline before the event enters the queue.
+func NewVehicleMotion(deadline time.Time) *VehicleMotion {
+	return &VehicleMotion{deadline: deadline}
+}
+
+// MarkMoved reports whether the existing event covers this movement.
+// Once recorded, movement stays with that event even after its timeout.
+func (m *VehicleMotion) MarkMoved() bool {
+	if m.state.Load() == vehicleParked && !time.Now().After(m.deadline) {
+		m.state.CompareAndSwap(vehicleParked, vehicleMoved)
+	}
+	return m.state.Load() == vehicleMoved
+}
+
+// Finish closes the observation window and reports whether the vehicle moved.
+func (m *VehicleMotion) Finish() bool {
+	m.state.CompareAndSwap(vehicleParked, vehicleClosed)
+	return m.state.Load() == vehicleMoved
+}
+
+// Discard detaches a track whose start was suppressed or failed to persist.
+func (m *VehicleMotion) Discard() {
+	m.state.Store(vehicleClosed)
 }
 
 // EventEnd signals that a tracked object has left the frame.
@@ -194,7 +241,8 @@ type Camera struct {
 	// can show "last seen". It is deliberately separate from lastFrameTime so a
 	// stale disk frame never counts toward IsOnline.
 	cachedSnapshotTime time.Time
-	confirmedTracks    map[int]string // trackID → eventID
+	confirmedTracks    map[int]confirmedTrack
+	maxEventDuration   time.Duration
 	trackNames         map[int]string // trackID → display name (from re-ID match or click-to-name); guarded by mu
 
 	zones           []Zone
@@ -256,16 +304,17 @@ type CameraStatus struct {
 	StreamError string `json:"stream_error,omitempty"`
 }
 
-func NewCamera(cfg config.CameraConfig, detector *detect.Detector, motion config.MotionConfig, events chan<- Event, eventEnds chan<- EventEnd, presenceEvents chan<- PresenceEvent, hub *rtsp.Hub, snapshotPath string, snapshotQuality int, recordingPath string, faceRecognizer *detect.FaceRecognizer, faceEvents chan<- FaceEvent, motionActivity chan<- MotionActivity, detections chan<- DetectionFrame) *Camera {
+func NewCamera(cfg config.CameraConfig, detector *detect.Detector, motion config.MotionConfig, events chan<- Event, eventEnds chan<- EventEnd, presenceEvents chan<- PresenceEvent, hub *rtsp.Hub, snapshotPath string, snapshotQuality int, recording config.RecordingConfig, faceRecognizer *detect.FaceRecognizer, faceEvents chan<- FaceEvent, motionActivity chan<- MotionActivity, detections chan<- DetectionFrame) *Camera {
 	if snapshotQuality <= 0 {
 		snapshotQuality = 85
 	}
-	latestSnapshotPath, err := safepath.Join(recordingPath, cfg.Name, "latest.jpg")
+	latestSnapshotPath, err := safepath.Join(recording.Path, cfg.Name, "latest.jpg")
 	if err != nil {
 		slog.Error("invalid latest snapshot path", "camera", cfg.Name, "error", err)
 	}
 	cam := &Camera{
 		config:               cfg,
+		maxEventDuration:     recording.MaxEventDuration,
 		detector:             detector,
 		tracker:              detect.NewTracker(30, 3),
 		motionDetector:       detect.NewMotionDetector(motion.PixelThreshold, motion.MinArea, motion.BackgroundAlpha),
@@ -279,7 +328,7 @@ func NewCamera(cfg config.CameraConfig, detector *detect.Detector, motion config
 		detectEnabled:        cfg.DetectEnabled(),
 		motionMinRegionScore: motion.MinRegionScore,
 		motionActivity:       motionActivity,
-		confirmedTracks:      make(map[int]string),
+		confirmedTracks:      make(map[int]confirmedTrack),
 		trackNames:           make(map[int]string),
 		presenceTracker:      NewPresenceTracker(),
 		faceRecognizer:       faceRecognizer,
@@ -964,67 +1013,82 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 		}
 	}
 
-	// Emit events for newly confirmed tracks
+	// A confirmed vehicle can cross the movement threshold several frames
+	// after its start. Movement requires a fresh match and respects zones.
 	for _, obj := range tracked {
-		if _, active := c.confirmedTracks[obj.TrackID]; !active {
-			// If zones are configured, only emit events for objects in at least one zone
-			if len(zones) > 0 && len(trackZones[obj.TrackID]) == 0 {
+		if len(zones) > 0 && len(trackZones[obj.TrackID]) == 0 {
+			continue
+		}
+		track, active := c.confirmedTracks[obj.TrackID]
+		if active {
+			if track.motion == nil || !obj.Detected || !obj.Moved || !stationaryTierLabels[obj.Label] {
 				continue
 			}
-
-			// This track qualifies for an event: capture the shared full-resolution
-			// snapshot once, reused by every new event in this frame.
-			if c.eventSnapDir != "" && cleanFrame == nil {
-				cleanFrame, annotatedFrame = c.captureEventSnapshot(tracked, frame)
+			if track.motion.MarkMoved() {
+				continue
 			}
+		}
 
-			eventID := fmt.Sprintf("%s-t%d-%d", c.config.Name, obj.TrackID, time.Now().UnixMilli())
+		// This track qualifies for an event: capture the shared full-resolution
+		// snapshot once, reused by every new event in this frame.
+		if c.eventSnapDir != "" && cleanFrame == nil {
+			cleanFrame, annotatedFrame = c.captureEventSnapshot(tracked, frame)
+		}
 
-			// Pick the first matched zone name for the event
-			var zoneName string
-			if matched := trackZones[obj.TrackID]; len(matched) > 0 {
-				zoneName = matched[0].Name
+		eventID := fmt.Sprintf("%s-t%d-%d", c.config.Name, obj.TrackID, time.Now().UnixMilli())
+
+		// Pick the first matched zone name for the event
+		var zoneName string
+		if matched := trackZones[obj.TrackID]; len(matched) > 0 {
+			zoneName = matched[0].Name
+		}
+
+		box := obj.Box
+		ev := Event{
+			ID:                eventID,
+			CameraName:        c.config.Name,
+			Label:             obj.Label,
+			Score:             obj.Score,
+			TrackID:           obj.TrackID,
+			Box:               box,
+			Timestamp:         time.Now(),
+			ZoneName:          zoneName,
+			Category:          eventCategory(obj.Label, obj.Moved),
+			SnapshotAvailable: false,
+			ClipAvailable:     false,
+		}
+
+		if active {
+			// A departure after the recording limit needs fresh evidence.
+			ev.PreviousDetectionID = track.eventID
+			if ev.ID == track.eventID {
+				ev.ID += "-movement"
 			}
+		}
 
-			box := obj.Box
-			ev := Event{
-				ID:                eventID,
-				CameraName:        c.config.Name,
-				Label:             obj.Label,
-				Score:             obj.Score,
-				TrackID:           obj.TrackID,
-				Box:               box,
-				Timestamp:         time.Now(),
-				ZoneName:          zoneName,
-				Category:          eventCategory(obj.Label, obj.Moved),
-				SnapshotAvailable: false,
-				ClipAvailable:     false,
-			}
-
-			if cleanFrame != nil {
-				snapFile, err := safepath.Join(c.eventSnapDir, c.config.Name, safepath.FileComponent(eventID)+".jpg")
-				if err != nil {
-					slog.Error("invalid event snapshot path", "camera", c.config.Name, "event", eventID, "error", err)
-				} else {
-					ev.SnapshotPath = snapFile
-					ev.SnapshotImage = cleanFrame      // clean frame for disk (embeddings, crops)
-					ev.AnnotatedImage = annotatedFrame // annotated for MQTT display
-					// Scale box to snapshot resolution if different from detect resolution
-					snapW := cleanFrame.Bounds().Dx()
-					snapH := cleanFrame.Bounds().Dy()
-					if snapW != w || snapH != h {
-						ev.Box = [4]int{
-							box[0] * snapW / w,
-							box[1] * snapH / h,
-							box[2] * snapW / w,
-							box[3] * snapH / h,
-						}
+		if cleanFrame != nil {
+			snapFile, err := safepath.Join(c.eventSnapDir, c.config.Name, safepath.FileComponent(ev.ID)+".jpg")
+			if err != nil {
+				slog.Error("invalid event snapshot path", "camera", c.config.Name, "event", eventID, "error", err)
+			} else {
+				ev.SnapshotPath = snapFile
+				ev.SnapshotImage = cleanFrame      // clean frame for disk (embeddings, crops)
+				ev.AnnotatedImage = annotatedFrame // annotated for MQTT display
+				// Scale box to snapshot resolution if different from detect resolution
+				snapW := cleanFrame.Bounds().Dx()
+				snapH := cleanFrame.Bounds().Dy()
+				if snapW != w || snapH != h {
+					ev.Box = [4]int{
+						box[0] * snapW / w,
+						box[1] * snapH / h,
+						box[2] * snapW / w,
+						box[3] * snapH / h,
 					}
 				}
 			}
-
-			c.confirmTrack(obj.TrackID, ev)
 		}
+
+		c.confirmTrack(obj.TrackID, ev)
 	}
 
 	// Face recognition for person detections in face_recognition zones.
@@ -1051,7 +1115,7 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 			if !inFaceZone {
 				continue
 			}
-			eventID, ok := c.confirmedTracks[obj.TrackID]
+			track, ok := c.confirmedTracks[obj.TrackID]
 			if !ok {
 				continue
 			}
@@ -1064,7 +1128,7 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 				select {
 				case c.faceEvents <- FaceEvent{
 					Camera:  c.config.Name,
-					EventID: eventID,
+					EventID: track.eventID,
 					Results: results,
 				}:
 				default:
@@ -1081,9 +1145,9 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 
 	// Notify when tracked objects leave the frame
 	for _, obj := range c.tracker.DeletedTracks() {
-		if eventID, ok := c.confirmedTracks[obj.TrackID]; ok {
+		if track, ok := c.confirmedTracks[obj.TrackID]; ok {
 			c.emitEventEnd(EventEnd{
-				EventID:    eventID,
+				EventID:    track.eventID,
 				CameraName: c.config.Name,
 				EndTime:    time.Now(),
 			})
@@ -1159,8 +1223,16 @@ func (c *Camera) captureEventSnapshot(tracked []detect.TrackedObject, frame *det
 // orphan the track - the manager never saves the event, yet later event-end and
 // face messages would reference an event ID that never existed.
 func (c *Camera) confirmTrack(trackID int, ev Event) {
+	if ev.Category == CategoryDetection {
+		ev.VehicleMotion = NewVehicleMotion(ev.Timestamp.Add(c.maxEventDuration))
+	}
 	if c.emitEvent(ev) {
-		c.confirmedTracks[trackID] = ev.ID
+		// Keep the old track until enqueue succeeds so a full channel can
+		// retry on the next matched frame with the same predecessor.
+		if ev.PreviousDetectionID != "" {
+			c.emitEventEnd(EventEnd{EventID: ev.PreviousDetectionID, CameraName: c.config.Name, EndTime: ev.Timestamp})
+		}
+		c.confirmedTracks[trackID] = confirmedTrack{eventID: ev.ID, motion: ev.VehicleMotion}
 	}
 }
 

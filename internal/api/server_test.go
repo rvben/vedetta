@@ -29,7 +29,7 @@ func newTestServer(t *testing.T) (*Server, *storage.DB) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, "", nil, nil, nil, nil)
+	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, config.RecordingConfig{}, nil, nil, nil, nil)
 	root := t.TempDir()
 	snapshots := filepath.Join(root, "snapshots")
 	rec := recording.New(config.RecordingConfig{
@@ -1548,7 +1548,7 @@ func newTestServerWithPTZ(t *testing.T) (*Server, *storage.DB) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, "", nil, nil, nil, nil)
+	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, config.RecordingConfig{}, nil, nil, nil, nil)
 	mgr.AddCamera(config.CameraConfig{Name: "ptz_cam", URL: "rtsp://localhost/stream"})
 	mgr.AddCamera(config.CameraConfig{Name: "no_ptz_cam", URL: "rtsp://localhost/stream2"})
 

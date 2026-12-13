@@ -50,7 +50,7 @@ func newStorageFigureServer(t *testing.T) *Server {
 	}
 	rec.RefreshStats()
 
-	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, "", nil, nil, nil, nil)
+	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, config.RecordingConfig{}, nil, nil, nil, nil)
 	srv := New(config.APIConfig{Host: "127.0.0.1", Port: 0}, nil, db)
 	srv.SetVersion("test")
 	srv.SetSubsystems(mgr, rec, nil, nil, nil, "", nil, nil, config.WebRTCConfig{})

@@ -603,7 +603,7 @@ func initCameraManager(cfg *config.Config, sub *subsystems) {
 
 	sub.manager = camera.NewManager(cfg.Cameras, sub.detector, cfg.Detect.Motion,
 		sub.events, sub.eventEnds, sub.presenceEvents, sub.hub,
-		cfg.Events.SnapshotPath, cfg.Events.SnapshotQuality, cfg.Recording.Path,
+		cfg.Events.SnapshotPath, cfg.Events.SnapshotQuality, cfg.Recording,
 		sub.faceRecognizer, sub.faceEvents,
 		sub.motionActivity, sub.detections)
 }

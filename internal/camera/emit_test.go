@@ -58,11 +58,11 @@ func TestEmitEventDropsWhenFull(t *testing.T) {
 
 func TestConfirmTrackMarksConfirmedOnEnqueue(t *testing.T) {
 	ch := make(chan Event, 1)
-	c := &Camera{config: config.CameraConfig{Name: "cam"}, events: ch, confirmedTracks: map[int]string{}}
+	c := &Camera{config: config.CameraConfig{Name: "cam"}, events: ch, confirmedTracks: map[int]confirmedTrack{}}
 
 	c.confirmTrack(7, Event{ID: "e7", Label: "person"})
 
-	if got := c.confirmedTracks[7]; got != "e7" {
+	if got := c.confirmedTracks[7].eventID; got != "e7" {
 		t.Fatalf("track 7 confirmed event id = %q, want e7", got)
 	}
 	if got := <-ch; got.ID != "e7" {
@@ -72,7 +72,7 @@ func TestConfirmTrackMarksConfirmedOnEnqueue(t *testing.T) {
 
 func TestConfirmTrackDoesNotConfirmWhenDropped(t *testing.T) {
 	ch := make(chan Event, 1)
-	c := &Camera{config: config.CameraConfig{Name: "cam"}, events: ch, confirmedTracks: map[int]string{}}
+	c := &Camera{config: config.CameraConfig{Name: "cam"}, events: ch, confirmedTracks: map[int]confirmedTrack{}}
 
 	c.confirmTrack(1, Event{ID: "e1"}) // enqueues, fills the single-slot buffer, marks track 1
 	c.confirmTrack(2, Event{ID: "e2"}) // channel full: must drop and leave track 2 unconfirmed

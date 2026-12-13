@@ -17,7 +17,7 @@ func TestCryEventStaysOutsideVideoActivity(t *testing.T) {
 	if err := db.SaveEvent(ev); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateEventEndTime(ev.ID, ev.Timestamp.Add(time.Second)); err != nil {
+	if err := db.FinishEvent(ev.ID, ev.Timestamp.Add(time.Second), false); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := db.GetEventByID(ev.ID)

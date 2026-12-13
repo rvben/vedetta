@@ -6,6 +6,14 @@ Pushover is an operator-managed destination configured in `config.yml`; it does
 not require a browser subscription, and browser mute/preferences do not change
 its delivery. Use its camera and event filters to choose what it sends.
 
+## Vehicle alerts
+
+Parked cars, trucks, buses and motorcycles start as low-priority detections.
+If a vehicle starts moving during the event, Vedetta marks that event as an
+alert when it ends. Movement first seen after the recording limit starts a
+new event. The parked vehicle's own cooldown does not suppress its departure.
+Notifications follow the usual Activity quiet period and delivery settings.
+
 ## Doorbell photos
 
 For cameras with `doorbell.enabled: true`, Vedetta keeps a two-second in-memory

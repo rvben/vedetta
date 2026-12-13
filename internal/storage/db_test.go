@@ -1127,15 +1127,15 @@ func TestNew_BusyTimeoutIsSet(t *testing.T) {
 
 // --- Event EndTime ---
 
-func TestUpdateEventEndTime(t *testing.T) {
+func TestFinishEvent(t *testing.T) {
 	db := newTestDB(t)
 	ts := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
 	ev := makeEvent("end-test", "cam1", "person", 0.9, ts)
 	mustSaveEvent(t, db, ev)
 
 	endTime := ts.Add(45 * time.Second)
-	if err := db.UpdateEventEndTime("end-test", endTime); err != nil {
-		t.Fatalf("UpdateEventEndTime: %v", err)
+	if err := db.FinishEvent("end-test", endTime, false); err != nil {
+		t.Fatalf("FinishEvent: %v", err)
 	}
 
 	got, _ := db.GetEventByID("end-test")

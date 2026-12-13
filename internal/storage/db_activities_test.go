@@ -108,7 +108,7 @@ func TestActivityEndUpdateCanMergeNextEpisode(t *testing.T) {
 	mustSaveEvent(t, db, activityEvent("long", "driveway", "person", start))
 	mustSaveEvent(t, db, activityEvent("next", "driveway", "car", start.Add(3*time.Minute)))
 
-	if err := db.UpdateEventEndTime("long", start.Add(90*time.Second)); err != nil {
+	if err := db.FinishEvent("long", start.Add(90*time.Second), false); err != nil {
 		t.Fatal(err)
 	}
 	activities, err := db.QueryActivitiesFiltered(ActivityFilters{}, 50, 0)

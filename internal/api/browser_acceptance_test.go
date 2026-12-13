@@ -37,7 +37,7 @@ func TestBrowserAcceptanceServer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	srv := New(config.APIConfig{Exposure: "lan", Host: "127.0.0.1"}, nil, db)
-	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, "", nil, nil, nil, nil)
+	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, config.RecordingConfig{}, nil, nil, nil, nil)
 	rec := recording.New(config.RecordingConfig{Path: dir}, config.EventConfig{RetainDays: 90}, nil, db, nil, "", "", nil)
 	srv.SetSubsystems(mgr, rec, nil, nil, nil, dir, nil, nil, config.WebRTCConfig{})
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)

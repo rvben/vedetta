@@ -16,7 +16,7 @@ import (
 func NewTestCamera(name string) *Camera {
 	return &Camera{
 		config:          config.CameraConfig{Name: name},
-		confirmedTracks: make(map[int]string),
+		confirmedTracks: make(map[int]confirmedTrack),
 		trackNames:      make(map[int]string),
 		presenceTracker: NewPresenceTracker(),
 		mu:              sync.RWMutex{},

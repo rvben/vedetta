@@ -340,7 +340,7 @@ func TestCrySnoozeIsRestoredWhenTheModelDoesNotLoad(t *testing.T) {
 		Cameras: []config.CameraConfig{{Name: "nursery", Cry: config.CryCameraConfig{Enabled: true, Alerts: true}}},
 		Cry:     config.CryConfig{ModelPath: filepath.Join(t.TempDir(), "absent.onnx")},
 	}
-	sub := &subsystems{manager: camera.NewManager(cfg.Cameras, nil, config.MotionConfig{}, nil, nil, nil, nil, t.TempDir(), 80, t.TempDir(), nil, nil, nil, nil)}
+	sub := &subsystems{manager: camera.NewManager(cfg.Cameras, nil, config.MotionConfig{}, nil, nil, nil, nil, t.TempDir(), 80, config.RecordingConfig{Path: t.TempDir()}, nil, nil, nil, nil)}
 
 	initCryRecognition(cfg, db, sub)
 

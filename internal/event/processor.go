@@ -76,7 +76,7 @@ type Processor struct {
 	// objectCountGate orders the publishes of objectCounts. The tally itself is
 	// always right; only the publishes can arrive out of order.
 	objectCountGate *objectCountGate
-	cooldowns       map[string]time.Time
+	cooldowns       map[string]cooldown
 
 	// pendingEnds holds ends whose event has not been accepted yet. Events and
 	// ends arrive on separate channels with no ordering between them, so under
@@ -112,6 +112,11 @@ type pendingFaces struct {
 	remaining int
 }
 
+type cooldown struct {
+	eventID string
+	end     time.Time
+}
+
 type activeEvent struct {
 	event       camera.Event
 	timer       *time.Timer
@@ -143,7 +148,7 @@ func NewProcessor(options Options) (*Processor, error) {
 		timeout:         make(chan string, 100),
 		objectCounts:    make(map[string]map[string]int),
 		objectCountGate: newObjectCountGate(),
-		cooldowns:       make(map[string]time.Time),
+		cooldowns:       make(map[string]cooldown),
 		pendingEnds:     make(map[string]pendingEnd),
 		settled:         make(map[string]time.Time),
 	}
@@ -250,7 +255,11 @@ func (p *Processor) handleTimeout(ctx context.Context, eventID string) {
 
 // decline settles an event that was not accepted. Its end may already be
 // parked, in which case that end is what gets dropped.
-func (p *Processor) decline(eventID string) {
+func (p *Processor) decline(submitted camera.Event) {
+	if submitted.VehicleMotion != nil {
+		submitted.VehicleMotion.Discard()
+	}
+	eventID := submitted.ID
 	if _, parked := p.pendingEnds[eventID]; parked {
 		delete(p.pendingEnds, eventID)
 		return
@@ -277,11 +286,14 @@ func (p *Processor) acceptEvent(ctx context.Context, submitted camera.Event) {
 	// Count every dequeued event, including suppressed and failed inserts.
 	faces := p.takePendingFaces(submitted.ID)
 	if submitted.Kind != camera.EventKindDoorbell && submitted.Kind != camera.EventKindCry {
-		if until, exists := p.cooldowns[cooldownKey(submitted)]; exists &&
-			time.Since(until) < time.Duration(p.options.Config.Events.CooldownSeconds)*time.Second {
+		// A parked event that hit its duration limit must not suppress the
+		// first movement of that same track. Other cooldowns still apply.
+		if last, exists := p.cooldowns[cooldownKey(submitted)]; exists &&
+			(submitted.PreviousDetectionID == "" || submitted.PreviousDetectionID != last.eventID) &&
+			time.Since(last.end) < time.Duration(p.options.Config.Events.CooldownSeconds)*time.Second {
 			slog.Info("event suppressed by cooldown", "camera", submitted.CameraName,
 				"label", submitted.Label, "zone", submitted.ZoneName)
-			p.decline(submitted.ID)
+			p.decline(submitted)
 			return
 		}
 	}
@@ -298,7 +310,7 @@ func (p *Processor) acceptEvent(ctx context.Context, submitted camera.Event) {
 		rootSpan.End()
 		slog.Error("event dropped, not persisted", "camera", submitted.CameraName,
 			"label", submitted.Label, "event", submitted.ID, "error", saveErr)
-		p.decline(submitted.ID)
+		p.decline(submitted)
 		return
 	}
 	p.publishActivityForEvent(submitted.ID, "activity_updated")
@@ -474,15 +486,28 @@ func (p *Processor) finalizeEvent(ctx context.Context, active *activeEvent, endT
 		active.endTimer.Stop()
 	}
 	event := active.event
+	if event.VehicleMotion != nil {
+		// A departure can close a capped track before its timer is serviced.
+		if limit := event.Timestamp.Add(p.options.Config.Recording.MaxEventDuration); endTime.After(limit) {
+			endTime = limit
+		}
+	}
 	event.EndTime = endTime
+	promoted := event.VehicleMotion != nil && event.VehicleMotion.Finish()
 
 	endCtx := trace.ContextWithSpanContext(ctx, active.rootSpanCtx)
 	_, endSpan := p.options.Tracer.Start(endCtx, "event.end")
-	if err := p.options.DB.UpdateEventEndTime(event.ID, endTime); err != nil {
+	if err := p.options.DB.FinishEvent(event.ID, endTime, promoted); err != nil {
 		endSpan.RecordError(err)
 		endSpan.SetStatus(codes.Error, "update end time")
-		slog.Error("failed to update event end time", "event", event.ID, "error", err)
+		slog.Error("failed to finish event", "event", event.ID, "error", err)
 	} else {
+		if promoted {
+			event.Category = camera.CategoryAlert
+			// Activity dispatchers wait for finalization. A direct notifier
+			// skipped this event while it was a stationary detection.
+			p.goBackground(func() { enqueueArtifactNotification(p.options.Notifier, event) })
+		}
 		p.publishActivityForEvent(event.ID, "activity_updated")
 	}
 
@@ -515,7 +540,7 @@ func (p *Processor) finalizeEvent(ctx context.Context, active *activeEvent, endT
 
 	slog.Info("event ended", "event", event.ID, "camera", event.CameraName,
 		"label", event.Label, "duration", endTime.Sub(event.Timestamp).Round(time.Second))
-	p.cooldowns[cooldownKey(event)] = endTime
+	p.cooldowns[cooldownKey(event)] = cooldown{eventID: event.ID, end: endTime}
 
 	if active.tempCancel != nil {
 		temporaryCancel := active.tempCancel

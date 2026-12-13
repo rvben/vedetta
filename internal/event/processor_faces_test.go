@@ -61,7 +61,7 @@ func TestPendingFacesStopAtOriginalQueueBoundary(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now()
 	suppressed := camera.Event{ID: "suppressed", CameraName: "side", Label: "person", Timestamp: now}
-	p.cooldowns[cooldownKey(suppressed)] = now
+	p.cooldowns[cooldownKey(suppressed)] = cooldown{end: now}
 	events <- suppressed
 	p.handleFaces(camera.FaceEvent{EventID: "missing", Camera: "front",
 		Results: []detect.FaceResult{{Embedding: []float32{1, 0}}}})

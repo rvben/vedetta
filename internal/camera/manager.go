@@ -63,7 +63,7 @@ type Manager struct {
 	hub             *rtsp.Hub
 	snapshotPath    string
 	snapshotQuality int
-	recordingPath   string
+	recording       config.RecordingConfig
 	faceRecognizer  *detect.FaceRecognizer
 	faceEvents      chan<- FaceEvent
 	motionActivity  chan<- MotionActivity
@@ -71,7 +71,7 @@ type Manager struct {
 	mu              sync.RWMutex
 }
 
-func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion config.MotionConfig, events chan<- Event, eventEnds chan<- EventEnd, presenceEvents chan<- PresenceEvent, hub *rtsp.Hub, snapshotPath string, snapshotQuality int, recordingPath string, faceRecognizer *detect.FaceRecognizer, faceEvents chan<- FaceEvent, motionActivity chan<- MotionActivity, detections chan<- DetectionFrame) *Manager {
+func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion config.MotionConfig, events chan<- Event, eventEnds chan<- EventEnd, presenceEvents chan<- PresenceEvent, hub *rtsp.Hub, snapshotPath string, snapshotQuality int, recording config.RecordingConfig, faceRecognizer *detect.FaceRecognizer, faceEvents chan<- FaceEvent, motionActivity chan<- MotionActivity, detections chan<- DetectionFrame) *Manager {
 	m := &Manager{
 		cameras:         make(map[string]*Camera),
 		running:         make(map[string]*runningCamera),
@@ -83,7 +83,7 @@ func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion
 		hub:             hub,
 		snapshotPath:    snapshotPath,
 		snapshotQuality: snapshotQuality,
-		recordingPath:   recordingPath,
+		recording:       recording,
 		faceRecognizer:  faceRecognizer,
 		faceEvents:      faceEvents,
 		motionActivity:  motionActivity,
@@ -101,7 +101,7 @@ func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion
 			slog.Error("duplicate camera name in configuration, ignoring the later entry", "name", cfg.Name)
 			continue
 		}
-		cam := NewCamera(cfg, detector, motion, events, eventEnds, presenceEvents, hub, snapshotPath, snapshotQuality, recordingPath, faceRecognizer, faceEvents, motionActivity, detections)
+		cam := NewCamera(cfg, detector, motion, events, eventEnds, presenceEvents, hub, snapshotPath, snapshotQuality, recording, faceRecognizer, faceEvents, motionActivity, detections)
 		m.cameras[cfg.Name] = cam
 		m.order = append(m.order, cfg.Name)
 	}
@@ -204,7 +204,7 @@ func (m *Manager) AddCamera(cfg config.CameraConfig) {
 		return
 	}
 	cam := NewCamera(cfg, m.detector, m.motionCfg, m.events, m.eventEnds, m.presenceEvents,
-		m.hub, m.snapshotPath, m.snapshotQuality, m.recordingPath,
+		m.hub, m.snapshotPath, m.snapshotQuality, m.recording,
 		m.faceRecognizer, m.faceEvents, m.motionActivity, m.detections)
 	m.cameras[cfg.Name] = cam
 	m.order = append(m.order, cfg.Name)

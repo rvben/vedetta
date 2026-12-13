@@ -77,13 +77,14 @@ func (c *HLSCache) index(f *os.File, info os.FileInfo) (*recordingIndex, error) 
 	}
 	c.mu.Unlock()
 
-	idx, err := indexRecording(f, info)
+	idx, err := indexRecording(f, info.Size())
 	if err != nil {
 		return nil, err
 	}
 	if len(idx.fragments) == 0 {
 		return nil, errNoUsableFragments
 	}
+	idx.info = info
 	c.mu.Lock()
 	c.files[c.next] = idx
 	c.next = (c.next + 1) % len(c.files)
@@ -189,7 +190,7 @@ func (idx *recordingIndex) chunk(first int) (hlsPlaylistSegment, int) {
 	for ; i < len(idx.fragments); i++ {
 		frag := &idx.fragments[i]
 		v := frag.traf(idx.videoID)
-		if v == nil {
+		if v == nil || v.duration == 0 || v.payloadBytes == 0 {
 			continue
 		}
 		if v.isSync && ticks >= 4*uint64(seg.videoTS) {

@@ -2,9 +2,11 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -216,6 +218,88 @@ func TestProbeDuration_FMP4(t *testing.T) {
 	tolerance := 100 * time.Millisecond
 	if dur < expected-tolerance || dur > expected+tolerance {
 		t.Errorf("duration = %v, want ~%v", dur, expected)
+	}
+}
+
+func TestProbeDurationUsesCompleteVideoTrack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audio.mp4")
+	// Each fragment contains one second of video at 90 kHz and one
+	// second of audio at 16 kHz.
+	writeMultiTrackFMP4(t, path, 3, 90000, 16000)
+	if got, err := ProbeDuration(path); err != nil || got != 3*time.Second {
+		t.Errorf("complete recording: got %v, %v, want 3s", got, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ProbeDurationReader(bytes.NewReader(data[:len(data)-1])); err != nil || got != 2*time.Second {
+		t.Errorf("partial final fragment: got %v, %v, want 2s", got, err)
+	}
+	// Legacy imports added the last audio run to the video decode time.
+	const legacy = 2177777777 * time.Nanosecond
+	if !MatchesLegacyImport(bytes.NewReader(data), legacy) || MatchesLegacyImport(bytes.NewReader(data), legacy+1) {
+		t.Error("legacy import must match the exact mixed-clock interval")
+	}
+	// A movie header can declare a longer duration than the data on disk.
+	i := bytes.Index(data, []byte("mvhd"))
+	if i < 0 || data[i+4] != 0 {
+		t.Fatal("expected a version 0 movie header")
+	}
+	binary.BigEndian.PutUint32(data[i+20:], 3000)
+	if got, err := ProbeDurationReader(bytes.NewReader(data[:len(data)-1])); err != nil || got != 2*time.Second {
+		t.Errorf("partial movie with declared duration: got %v, %v, want 2s", got, err)
+	}
+	cut := data[:bytes.LastIndex(data, []byte("trun"))+6]
+	if got, err := ProbeDurationReader(bytes.NewReader(cut)); err != nil || got != 2*time.Second {
+		t.Errorf("partial fragment header: got %v, %v, want 2s", got, err)
+	}
+	if !MatchesLegacyImport(bytes.NewReader(cut), 3*time.Second) {
+		t.Error("legacy movie duration lost on partial fragment header")
+	}
+	if err := os.WriteFile(path, cut, 0600); err != nil {
+		t.Fatal(err)
+	}
+	playlist, err := new(HLSCache).Playlist([]string{path}, []string{"/test"}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readPlaylistChunks(t, path, playlist)
+}
+
+func TestProbeDurationWithFragmentDefaults(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	// Remux the two-second MP4 with equal sample durations in tfhd.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "fragmented.mp4")
+	cmd := exec.CommandContext(ctx, ffmpeg, "-v", "error", "-i", "../../e2e/fixtures/clip.mp4",
+		"-map", "0:v", "-c", "copy", "-movflags", "+empty_moov+frag_keyframe+default_base_moof",
+		"-frag_duration", "500000", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("remux: %v: %s", err, out)
+	}
+	if got, err := ProbeDuration(path); err != nil || got != 2*time.Second {
+		t.Errorf("remux duration: %v, %v, want 2s", got, err)
+	}
+	playlist, err := new(HLSCache).Playlist([]string{path}, []string{"/test"}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := readPlaylistChunks(t, path, playlist)
+	var parts fmp4.Parts
+	if err := parts.Unmarshal(chunks[0]); err != nil {
+		t.Fatal(err)
+	}
+	var frames int
+	for _, part := range parts {
+		frames += len(part.Tracks[0].Samples)
+	}
+	if frames != 20 {
+		t.Errorf("HLS returned %d frames, want 20", frames)
 	}
 }
 
@@ -594,6 +678,12 @@ func TestWriteClipRejectsEmptyVideoPayload(t *testing.T) {
 	}
 	if err := WriteClip(t.Context(), io.Discard, []ClipInput{{Path: path, End: time.Second}}); err == nil {
 		t.Error("empty payload passed as video")
+	}
+	if d, err := ProbeDuration(path); err != nil || d != 0 {
+		t.Errorf("empty payload: duration %v, %v, want zero video", d, err)
+	}
+	if _, err := new(HLSCache).Playlist([]string{path}, []string{"/test"}, nil, 0); err == nil {
+		t.Error("empty payload advertised in playlist")
 	}
 }
 

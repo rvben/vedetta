@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,49 @@ func writeProbeableSegment(t *testing.T, path string) {
 	}
 }
 
+func TestScanImportsOnlyCompleteVideo(t *testing.T) {
+	sr := newTestSegmentRecorder(t)
+	dir := filepath.Join(sr.baseDir, "front", "segments")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, source string
+		cut          int
+		want         time.Duration
+	}{
+		{"ordinary", "../../e2e/fixtures/clip.mp4", 0, 2 * time.Second},
+		{"complete", "../media/testdata/sample_segment.mp4", 0, 197800 * time.Millisecond},
+		// The last GOP begins at 195.1s. Its trun survives the cut but
+		// the payload is incomplete, so playback ends at the prior GOP.
+		{"truncated", "../media/testdata/sample_segment.mp4", 1, 195100 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".mp4")
+			data, err := os.ReadFile(tc.source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = data[:len(data)-tc.cut]
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+			sr.ScanExistingSegments("front", dir)
+			row, err := sr.db.GetSegmentByPath(path)
+			if err != nil || row == nil {
+				t.Fatalf("missing import: %v", err)
+			}
+			if !row.EndTime.Equal(stamp) || !row.StartTime.Equal(stamp.Add(-tc.want)) || row.SizeBytes != int64(len(data)) {
+				t.Errorf("imported %v ending at %v, %d bytes, want %v ending at %v, %d bytes", row.EndTime.Sub(row.StartTime), row.EndTime, row.SizeBytes, tc.want, stamp, len(data))
+			}
+		})
+	}
+}
+
 // A file whose duration cannot be read is not a file of zero duration. Importing
 // it with duration 0 writes StartTime == EndTime, which is indistinguishable
 // from a genuine zero-length segment: the row overlaps no query range, so clip
@@ -69,6 +113,15 @@ func TestSegmentRecorder_UnreadableDurationIsNotImportedAsZero(t *testing.T) {
 	badPath := filepath.Join(segDir, "2026-01-01_00-01-00.mp4")
 	if err := os.WriteFile(badPath, []byte("not an mp4 at all"), 0o644); err != nil {
 		t.Fatalf("write truncated segment: %v", err)
+	}
+	partial := filepath.Join(segDir, "2026-01-01_00-02-00.mp4")
+	writeProbeableSegment(t, partial)
+	info, err := os.Stat(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(partial, info.Size()-1); err != nil {
+		t.Fatal(err)
 	}
 
 	rig.sr.ScanExistingSegments("front_door", segDir)
@@ -94,6 +147,12 @@ func TestSegmentRecorder_UnreadableDurationIsNotImportedAsZero(t *testing.T) {
 	if bad, ok := byPath[badPath]; ok {
 		t.Fatalf("segment %s whose duration could not be read was imported with a %v duration: a missing duration is recorded as a real zero-length segment",
 			badPath, bad.EndTime.Sub(bad.StartTime))
+	}
+	if _, ok := byPath[partial]; ok {
+		t.Error("imported an incomplete first fragment")
+	}
+	if remaining, err := os.Stat(partial); err != nil || remaining.Size() != info.Size()-1 {
+		t.Errorf("incomplete file changed during scan: %v, %v", remaining, err)
 	}
 }
 
@@ -187,7 +246,7 @@ func TestScanRecoversMovedInterruptedRecording(t *testing.T) {
 }
 
 func TestScanRepairsPreviouslyImportedInterruption(t *testing.T) {
-	for _, scenario := range []string{"imported", "moved again", "recompressed", "independent"} {
+	for _, scenario := range []string{"imported", "moved again", "recompressed", "independent", "partial legacy import", "partial import", "partial unrelated"} {
 		t.Run(scenario, func(t *testing.T) {
 			sr, reg := interruptedSegment(t)
 			db := sr.db
@@ -202,6 +261,17 @@ func TestScanRepairsPreviouslyImportedInterruption(t *testing.T) {
 			sr = NewSegmentRecorder(cfg, db, nil)
 			dir := filepath.Join(cfg.Path, "front", "segments")
 			path := filepath.Join(dir, filepath.Base(reg.Path))
+			want := 200 * time.Millisecond
+			if strings.HasPrefix(scenario, "partial ") {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Truncate(path, info.Size()-1); err != nil {
+					t.Fatal(err)
+				}
+				want = 100 * time.Millisecond
+			}
 			mtime := reg.StartTime.Add(time.Minute)
 			if err := os.Chtimes(path, mtime, mtime); err != nil {
 				t.Fatal(err)
@@ -210,10 +280,14 @@ func TestScanRepairsPreviouslyImportedInterruption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Simulate a previous disk import, whose timeline is based on mtime.
-			duration, err := media.ProbeDuration(path)
-			if err != nil {
-				t.Fatal(err)
+			duration := want
+			switch scenario {
+			case "partial legacy import":
+				// The importer counted both declared GOPs even if the
+				// second payload was incomplete.
+				duration = 200 * time.Millisecond
+			case "partial unrelated":
+				duration = 150 * time.Millisecond
 			}
 			imported := storage.SegmentRecord{Camera: reg.Camera, Path: path, StartTime: info.ModTime().Add(-duration), EndTime: info.ModTime(), SizeBytes: info.Size()}
 			if err := db.SaveSegment(imported); err != nil {
@@ -252,7 +326,7 @@ func TestScanRepairsPreviouslyImportedInterruption(t *testing.T) {
 				t.Errorf("storage %d, want %d, error %v", total, info.Size(), err)
 			}
 			rows, err := db.GetAllSegments("front")
-			if scenario == "independent" {
+			if scenario == "independent" || scenario == "partial unrelated" {
 				if err != nil || len(rows) != 2 || !rows[1].StartTime.Equal(imported.StartTime) {
 					t.Fatalf("unconfirmed match changed: %+v, %v", rows, err)
 				}
@@ -262,7 +336,7 @@ func TestScanRepairsPreviouslyImportedInterruption(t *testing.T) {
 				t.Fatalf("got %d rows for one file, error %v", len(rows), err)
 			}
 			got := rows[0]
-			if got.Path != path || got.SizeBytes != info.Size() || !got.StartTime.Equal(reg.StartTime) || !got.EndTime.Equal(reg.StartTime.Add(200*time.Millisecond)) || got.RecompressFailures != 1 || got.Recompressed != (scenario == "recompressed") {
+			if got.Path != path || got.SizeBytes != info.Size() || !got.StartTime.Equal(reg.StartTime) || !got.EndTime.Equal(reg.StartTime.Add(want)) || got.RecompressFailures != 1 || got.Recompressed != (scenario == "recompressed") {
 				t.Fatalf("lost original timing or import metadata: %+v", got)
 			}
 		})

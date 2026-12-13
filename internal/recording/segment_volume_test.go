@@ -313,6 +313,41 @@ func TestSegmentIndexUpgradeRecognizesInterruptedRecording(t *testing.T) {
 	}
 }
 
+func TestSegmentIndexUpgradeWaitsForCompleteVideo(t *testing.T) {
+	db := openTestStorageDB(t)
+	cfg := newTestRecConfig(t.TempDir())
+	dir := filepath.Join(cfg.Path, "cam", "segments")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "interrupted.mp4")
+	writeProbeableSegment(t, path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, int64(len(data)-1)); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().UTC().Add(-time.Hour)
+	mustSaveSegmentRecord(t, db, "cam", path, start, 0)
+	missing := filepath.Join(dir, "other.mp4")
+	mustSaveSegmentRecord(t, db, "cam", missing, start.Add(-time.Hour), 100)
+
+	rec := New(cfg, config.EventConfig{}, nil, db, nil, "", "", nil)
+	rec.segments.ScanExistingSegments("cam", dir)
+	if row, err := db.GetSegmentByPath(missing); err != nil || row == nil {
+		t.Fatalf("scan removed another recording based on an incomplete first fragment: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rec.segments.ScanExistingSegments("cam", dir)
+	if row, err := db.GetSegmentByPath(missing); err != nil || row != nil {
+		t.Fatalf("scan did not resume after video became available: %+v, %v", row, err)
+	}
+}
+
 func TestSegmentIndexMoveDoesNotCountFootageTwice(t *testing.T) {
 	rec, db := newTestRecorder(t)
 	cfg := rec.config

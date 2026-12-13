@@ -143,6 +143,8 @@ Mount the intended drive before the first start. Vedetta pairs the recording
 directory with its SQLite index using a hidden `.vedetta-volume-*` file.
 Include that file when backing up or moving the directory. An upgrade from
 an older index needs at least one matching recording to pair automatically.
+A finalized recording must match its indexed size. An interrupted recording
+with a zero-byte index entry must have a complete video fragment.
 If there are no indexed recordings, Vedetta checks for a playable event clip
 or an indexed snapshot with a readable JPEG header under `recording.path`.
 If only recognition crops remain there, it checks the JPEG header of an
@@ -155,10 +157,14 @@ check reports a pause and segment cleanup preserves the index. Remount the
 original drive or restore the complete directory, including its marker.
 
 On startup with continuous recording enabled, Vedetta scans the marked
-drive for interrupted recordings. It keeps the original capture time and
-counts only complete video fragments toward playback. A partial final
-fragment still takes up disk space. If the first fragment never finished,
-the file counts toward the storage cap but adds no time to the timeline.
+drive for interrupted recordings. If the recorder registered the file,
+Vedetta keeps its original capture time and counts the entire file toward
+the storage cap. Only complete video fragments add time to the timeline.
+
+For files missing from the index, Vedetta estimates the end time from
+the file's modification time. It measures duration from complete video
+fragments or, for ordinary MP4 files, the movie header. An unindexed
+recording with no complete fragment stays on disk outside the storage cap.
 
 Clips and snapshots under `recording.path` appear unavailable until the drive
 returns. Vedetta keeps their links, pauses media cleanup on that drive and

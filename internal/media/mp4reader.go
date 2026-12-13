@@ -31,207 +31,101 @@ func ProbeDuration(path string) (time.Duration, error) {
 	return ProbeDurationReader(f)
 }
 
-// ProbeDurationReader reads an MP4 duration from a file opened at offset zero.
-// The caller owns the file and can keep it on a verified volume.
-func ProbeDurationReader(f io.ReadSeeker) (time.Duration, error) {
-	// Try moov-based duration first (standard MP4)
-	dur, err := probeMoovDuration(f)
-	if err == nil && dur > 0 {
-		return dur, nil
-	}
-
-	// For fMP4 (moov duration is 0 or no moov), compute from fragments
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
+// ProbeDurationReader uses the movie clock for ordinary MP4 files and
+// the last complete video fragment for recordings. A fragmented movie
+// can advertise a duration even when the last write was interrupted.
+func ProbeDurationReader(f interface {
+	io.ReaderAt
+	io.Seeker
+}) (time.Duration, error) {
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
 		return 0, err
 	}
-	return probeFMP4Duration(f)
-}
-
-func probeMoovDuration(r io.ReadSeeker) (time.Duration, error) {
-	for {
-		var boxHeader [8]byte
-		if _, err := io.ReadFull(r, boxHeader[:]); err != nil {
-			return 0, fmt.Errorf("read box header: %w", err)
-		}
-
-		size := int64(binary.BigEndian.Uint32(boxHeader[:4]))
-		boxType := string(boxHeader[4:8])
-
-		switch size {
-		case 1:
-			var extSize [8]byte
-			if _, err := io.ReadFull(r, extSize[:]); err != nil {
-				return 0, fmt.Errorf("read extended size: %w", err)
-			}
-			size = int64(binary.BigEndian.Uint64(extSize[:]))
-			size -= 16
-		case 0:
-			return 0, fmt.Errorf("unsupported box size 0")
-		default:
-			size -= 8
-		}
-
-		if boxType == "moov" {
-			return findMvhdDuration(r, size)
-		}
-
-		if _, err := r.Seek(size, io.SeekCurrent); err != nil {
-			return 0, fmt.Errorf("skip box %s: %w", boxType, err)
-		}
-	}
-}
-
-func findMvhdDuration(r io.ReadSeeker, moovSize int64) (time.Duration, error) {
-	end, _ := r.Seek(0, io.SeekCurrent)
-	end += moovSize
-
-	for {
-		pos, _ := r.Seek(0, io.SeekCurrent)
-		if pos >= end {
-			break
-		}
-
-		var boxHeader [8]byte
-		if _, err := io.ReadFull(r, boxHeader[:]); err != nil {
-			return 0, fmt.Errorf("read box header in moov: %w", err)
-		}
-
-		size := int64(binary.BigEndian.Uint32(boxHeader[:4]))
-		boxType := string(boxHeader[4:8])
-
-		if size == 1 {
-			var extSize [8]byte
-			if _, err := io.ReadFull(r, extSize[:]); err != nil {
-				return 0, err
-			}
-			size = int64(binary.BigEndian.Uint64(extSize[:]))
-			size -= 16
-		} else {
-			size -= 8
-		}
-
-		if boxType == "mvhd" {
-			return parseMvhd(r)
-		}
-
-		if _, err := r.Seek(size, io.SeekCurrent); err != nil {
-			return 0, err
-		}
-	}
-
-	return 0, fmt.Errorf("mvhd box not found")
-}
-
-func parseMvhd(r io.Reader) (time.Duration, error) {
-	var version [1]byte
-	if _, err := io.ReadFull(r, version[:]); err != nil {
+	r := io.NewSectionReader(f, 0, size)
+	moov, err := movieBox(r)
+	if err != nil {
 		return 0, err
 	}
-
-	var flags [3]byte
-	if _, err := io.ReadFull(r, flags[:]); err != nil {
-		return 0, err
-	}
-
-	if version[0] == 0 {
-		var buf [16]byte
-		if _, err := io.ReadFull(r, buf[:]); err != nil {
-			return 0, err
-		}
-		timescale := binary.BigEndian.Uint32(buf[8:12])
-		duration := binary.BigEndian.Uint32(buf[12:16])
-		if timescale == 0 {
-			return 0, nil
-		}
-		return time.Duration(float64(duration) / float64(timescale) * float64(time.Second)), nil
-	}
-
-	var buf [28]byte
-	if _, err := io.ReadFull(r, buf[:]); err != nil {
-		return 0, err
-	}
-	timescale := binary.BigEndian.Uint32(buf[16:20])
-	duration := binary.BigEndian.Uint64(buf[20:28])
-	if timescale == 0 {
-		return 0, nil
-	}
-	return time.Duration(float64(duration) / float64(timescale) * float64(time.Second)), nil
-}
-
-// probeFMP4Duration computes duration from fMP4 fragments.
-func probeFMP4Duration(r io.ReadSeeker) (time.Duration, error) {
-	var maxDecodeTime uint64
-	var lastDuration uint32
-	var timeScale uint32
-	// sawStructure separates a file with no samples (a bare init segment, an
-	// honest duration of 0) from a file this parser could make no sense of at
-	// all (an unknown duration). Reporting the second as 0 hands the caller a
-	// plausible number for data that was never read.
-	var sawStructure bool
-
-	_, err := gomp4.ReadBoxStructure(r, func(h *gomp4.ReadHandle) (interface{}, error) {
-		switch h.BoxInfo.Type {
-		case gomp4.BoxTypeMoov():
-			return h.Expand()
-		case gomp4.BoxTypeTrak():
-			return h.Expand()
-		case gomp4.BoxTypeMdia():
-			return h.Expand()
-		case gomp4.BoxTypeMdhd():
-			box, _, err := h.ReadPayload()
-			if err != nil {
-				return nil, err
-			}
-			mdhd := box.(*gomp4.Mdhd)
-			if timeScale == 0 {
-				timeScale = mdhd.Timescale
-			}
-			sawStructure = true
-			return nil, nil
-		case gomp4.BoxTypeMoof():
-			return h.Expand()
-		case gomp4.BoxTypeTraf():
-			return h.Expand()
-		case gomp4.BoxTypeTfdt():
-			box, _, err := h.ReadPayload()
-			if err != nil {
-				return nil, err
-			}
-			tfdt := box.(*gomp4.Tfdt)
-			decodeTime := tfdt.GetBaseMediaDecodeTime()
-			if decodeTime >= maxDecodeTime {
-				maxDecodeTime = decodeTime
-			}
-			return nil, nil
-		case gomp4.BoxTypeTrun():
-			box, _, err := h.ReadPayload()
-			if err != nil {
-				return nil, err
-			}
-			trun := box.(*gomp4.Trun)
-			var totalDur uint32
-			for _, e := range trun.Entries {
-				totalDur += e.SampleDuration
-			}
-			lastDuration = totalDur
-			sawStructure = true
-			return nil, nil
-		}
-		return nil, nil
+	boxes, err := gomp4.ExtractBoxesWithPayload(r, moov, []gomp4.BoxPath{
+		{gomp4.BoxTypeMvhd()}, {gomp4.BoxTypeMvex()},
 	})
 	if err != nil {
 		return 0, err
 	}
-	if !sawStructure {
-		return 0, fmt.Errorf("no MP4 track structure found")
+	var header *gomp4.Mvhd
+	for _, box := range boxes {
+		switch b := box.Payload.(type) {
+		case *gomp4.Mvex:
+			return RecordedVideoDuration(f, size)
+		case *gomp4.Mvhd:
+			header = b
+		}
 	}
-
-	if timeScale == 0 {
-		timeScale = 90000
+	if header == nil || header.Timescale == 0 {
+		return 0, fmt.Errorf("missing MP4 movie clock")
 	}
+	return mediaDuration(header.GetDuration(), header.Timescale)
+}
 
-	totalTicks := maxDecodeTime + uint64(lastDuration)
-	return time.Duration(float64(totalTicks) / float64(timeScale) * float64(time.Second)), nil
+func mediaDuration(ticks uint64, scale uint32) (time.Duration, error) {
+	seconds, remainder := ticks/uint64(scale), ticks%uint64(scale)
+	if seconds > math.MaxInt64/uint64(time.Second) {
+		return 0, fmt.Errorf("media duration out of range")
+	}
+	ns := seconds*uint64(time.Second) + remainder*uint64(time.Second)/uint64(scale)
+	if ns > math.MaxInt64 {
+		return 0, fmt.Errorf("media duration out of range")
+	}
+	return time.Duration(ns), nil
+}
+
+// MatchesLegacyImport identifies a duplicate row when a recording moves
+// before recovery. The legacy importer used the first track's clock, the
+// highest decode time across tracks and the last declared run, even when
+// its payload was incomplete. Reproduce its rounding only for this check.
+func MatchesLegacyImport(r io.ReadSeeker, span time.Duration) bool {
+	var movie time.Duration
+	var scale, lastRun uint32
+	var maxDecode uint64
+	_, err := gomp4.ReadBoxStructure(r, func(h *gomp4.ReadHandle) (any, error) {
+		switch h.BoxInfo.Type {
+		case gomp4.BoxTypeMoov(), gomp4.BoxTypeTrak(), gomp4.BoxTypeMdia(), gomp4.BoxTypeMoof(), gomp4.BoxTypeTraf():
+			return h.Expand()
+		case gomp4.BoxTypeMvhd(), gomp4.BoxTypeMdhd(), gomp4.BoxTypeTfdt(), gomp4.BoxTypeTrun():
+			box, _, err := h.ReadPayload()
+			if err != nil {
+				return nil, err
+			}
+			switch b := box.(type) {
+			case *gomp4.Mvhd:
+				if b.Timescale != 0 {
+					movie = time.Duration(float64(b.GetDuration()) / float64(b.Timescale) * float64(time.Second))
+				}
+			case *gomp4.Mdhd:
+				if scale == 0 {
+					scale = b.Timescale
+				}
+			case *gomp4.Tfdt:
+				maxDecode = max(maxDecode, b.GetBaseMediaDecodeTime())
+			case *gomp4.Trun:
+				lastRun = 0
+				for _, e := range b.Entries {
+					lastRun += e.SampleDuration
+				}
+			}
+		}
+		return nil, nil
+	})
+	// A positive movie duration settled the import before any fragments
+	// were read, even when the final fragment header was incomplete.
+	if movie > 0 {
+		return span == movie
+	}
+	if err != nil || span <= 0 {
+		return false
+	}
+	return scale != 0 && span == time.Duration(float64(maxDecode+uint64(lastRun))/float64(scale)*float64(time.Second))
 }
 
 // trafEntry is the per-track timing inside a moof.
@@ -406,6 +300,8 @@ type fmp4Index struct {
 	currentTrackID  uint32
 	currentFrag     *fragment
 	currentTraf     *trafEntry
+	defaultDuration uint32
+	defaultSize     uint32
 }
 
 // noteInitBox records where an init-segment box sits in the file. A moov is
@@ -463,9 +359,10 @@ func (ix *fmp4Index) beginTraf() {
 	}
 	ix.currentFrag.trafs = append(ix.currentFrag.trafs, trafEntry{})
 	ix.currentTraf = &ix.currentFrag.trafs[len(ix.currentFrag.trafs)-1]
+	ix.defaultDuration, ix.defaultSize = 0, 0
 }
 
-// noteTfhd records the traf's track and its default sync flag. A traf that
+// noteTfhd records the traf's track and sample defaults. A traf that
 // declares no default sample flags is treated as starting on a sync sample,
 // which is what a per-GOP recording writes.
 func (ix *fmp4Index) noteTfhd(h *gomp4.ReadHandle) error {
@@ -478,6 +375,8 @@ func (ix *fmp4Index) noteTfhd(h *gomp4.ReadHandle) error {
 	}
 	tfhd := box.(*gomp4.Tfhd)
 	ix.currentTraf.trackID = tfhd.TrackID
+	ix.defaultDuration = tfhd.DefaultSampleDuration
+	ix.defaultSize = tfhd.DefaultSampleSize
 	if tfhd.GetFlags()&0x000020 != 0 {
 		ix.currentTraf.isSync = tfhd.DefaultSampleFlags&0x00010000 == 0
 	} else {
@@ -511,14 +410,24 @@ func (ix *fmp4Index) noteTrun(h *gomp4.ReadHandle) error {
 		return err
 	}
 	trun := box.(*gomp4.Trun)
-	var totalDur uint32
-	for _, e := range trun.Entries {
-		totalDur += e.SampleDuration
-		ix.currentTraf.payloadBytes += uint64(e.SampleSize)
-	}
-	ix.currentTraf.duration += totalDur
-
 	trunFlags := trun.GetFlags()
+	totalDur := uint64(ix.currentTraf.duration)
+	for _, e := range trun.Entries {
+		duration, size := ix.defaultDuration, ix.defaultSize
+		if trunFlags&0x000100 != 0 {
+			duration = e.SampleDuration
+		}
+		if trunFlags&0x000200 != 0 {
+			size = e.SampleSize
+		}
+		totalDur += uint64(duration)
+		ix.currentTraf.payloadBytes += uint64(size)
+	}
+	if totalDur > math.MaxUint32 {
+		return fmt.Errorf("track fragment duration out of range")
+	}
+	ix.currentTraf.duration = uint32(totalDur)
+
 	// The recorder fills in each track's data offset after writing mdat.
 	if trunFlags&1 != 0 && trun.DataOffset == 0 {
 		ix.currentFrag.pendingOffset = true
@@ -548,7 +457,8 @@ func (ix *fmp4Index) endFragment(h *gomp4.ReadHandle) {
 // indexFile scans an fMP4 file and returns init box locations, fragment metadata,
 // and per-track timescales (from mdhd boxes in the init segment).
 func indexFile(r io.ReadSeeker) (initBoxes []boxLoc, fragments []fragment, trackTimeScales map[uint32]uint32, err error) {
-	if _, err := r.Seek(0, io.SeekStart); err != nil {
+	size, err := r.Seek(0, io.SeekEnd)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -575,6 +485,11 @@ func indexFile(r io.ReadSeeker) (initBoxes []boxLoc, fragments []fragment, track
 			return nil, ix.noteTimescale(h)
 
 		case gomp4.BoxTypeMoof():
+			// A writer can stop in the middle of the fragment header.
+			// Report a short tail before Expand tries to parse its fields.
+			if h.BoxInfo.Offset > uint64(size) || h.BoxInfo.Size > uint64(size)-h.BoxInfo.Offset {
+				return nil, io.ErrUnexpectedEOF
+			}
 			ix.beginFragment(h)
 			return h.Expand()
 
@@ -627,7 +542,7 @@ func copyFragmentAdjusted(src io.ReadSeeker, dst io.Writer, frag fragment, seqNu
 	return err
 }
 
-func completeRecordingFragments(in *os.File, size int64) ([]fragment, map[uint32]uint32, error) {
+func completeRecordingFragments(in io.ReaderAt, size int64) ([]fragment, map[uint32]uint32, error) {
 	_, fragments, scales, err := indexFile(io.NewSectionReader(in, 0, size))
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, nil, err
@@ -653,12 +568,12 @@ type recordingIndex struct {
 	avc       *codecs.H264
 }
 
-func indexRecording(f *os.File, info os.FileInfo) (*recordingIndex, error) {
+func indexRecording(f io.ReaderAt, size int64) (*recordingIndex, error) {
 	init, _, err := readRecordingInit(f)
 	if err != nil {
 		return nil, err
 	}
-	frags, scales, err := completeRecordingFragments(f, info.Size())
+	frags, scales, err := completeRecordingFragments(f, size)
 	if err != nil {
 		return nil, err
 	}
@@ -674,27 +589,27 @@ func indexRecording(f *os.File, info os.FileInfo) (*recordingIndex, error) {
 	if videoID == 0 || scales[videoID] == 0 {
 		return nil, errNoUsableFragments
 	}
-	return &recordingIndex{info: info, fragments: frags, scales: scales, videoID: videoID, avc: avc}, nil
+	return &recordingIndex{fragments: frags, scales: scales, videoID: videoID, avc: avc}, nil
 }
 
 // RecordedVideoDuration returns the end of the last complete video
 // fragment, using the same clock as SegmentWriter. A partial write may
 // include the timing metadata for samples that never reached disk.
-func RecordedVideoDuration(f *os.File, info os.FileInfo) (time.Duration, error) {
-	idx, err := indexRecording(f, info)
+func RecordedVideoDuration(f io.ReaderAt, size int64) (time.Duration, error) {
+	idx, err := indexRecording(f, size)
 	if err != nil {
 		return 0, err
 	}
 	for i := len(idx.fragments) - 1; i >= 0; i-- {
 		video := idx.fragments[i].traf(idx.videoID)
-		if video == nil || video.duration == 0 {
+		if video == nil || video.duration == 0 || video.payloadBytes == 0 {
 			continue
 		}
 		ticks := video.decodeTime + uint64(video.duration)
-		if ticks < video.decodeTime || ticks > math.MaxInt64/uint64(time.Second) {
+		if ticks < video.decodeTime {
 			return 0, fmt.Errorf("video timestamp out of range")
 		}
-		return time.Duration(ticks) * time.Second / time.Duration(idx.scales[idx.videoID]), nil
+		return mediaDuration(ticks, idx.scales[idx.videoID])
 	}
 	// A valid video track with no complete samples occupies storage
 	// but contributes exactly zero playable time.
@@ -907,37 +822,38 @@ func patchTraf(data []byte, baseTimes map[uint32]uint64) {
 	}
 }
 
-// readRecordingInit bounds work to the initialization boxes, independent of
-// recording length. Init.Unmarshal itself scans to EOF when given a whole file.
-func readRecordingInit(f *os.File) (*fmp4.Init, int64, error) {
-	var offset int64
-	for offset < 8<<20 {
-		var header [16]byte
-		if _, err := f.ReadAt(header[:8], offset); err != nil {
-			return nil, 0, err
+// movieBox skips media payloads, including those before moov in a
+// non-fragmented MP4. No box may cross the reader's fixed boundary.
+func movieBox(r *io.SectionReader) (*gomp4.BoxInfo, error) {
+	for {
+		box, err := gomp4.ReadBoxInfo(r)
+		if err != nil {
+			return nil, err
 		}
-		size := uint64(binary.BigEndian.Uint32(header[:4]))
-		minSize := uint64(8)
-		if size == 1 {
-			if _, err := f.ReadAt(header[8:], offset+8); err != nil {
-				return nil, 0, err
-			}
-			size = binary.BigEndian.Uint64(header[8:])
-			minSize = 16
+		if box.Size < box.HeaderSize || box.Size > uint64(r.Size())-box.Offset {
+			return nil, fmt.Errorf("invalid %s box size: %d", box.Type, box.Size)
 		}
-		if size < minSize || size > uint64(8<<20-offset) {
-			return nil, 0, fmt.Errorf("invalid recording init box size: %d", size)
+		if box.Type == gomp4.BoxTypeMoov() {
+			return box, nil
 		}
-		offset += int64(size)
-		if string(header[4:8]) == "moov" {
-			var init fmp4.Init
-			if err := init.Unmarshal(io.NewSectionReader(f, 0, offset)); err != nil {
-				return nil, 0, err
-			}
-			return &init, offset, nil
+		if _, err := box.SeekToEnd(r); err != nil {
+			return nil, err
 		}
 	}
-	return nil, 0, fmt.Errorf("recording init exceeds 8 MiB")
+}
+
+// Init.Unmarshal scans to EOF. Bound the reader to the initialization boxes.
+func readRecordingInit(f io.ReaderAt) (*fmp4.Init, int64, error) {
+	moov, err := movieBox(io.NewSectionReader(f, 0, 8<<20))
+	if err != nil {
+		return nil, 0, err
+	}
+	end := int64(moov.Offset + moov.Size)
+	var init fmp4.Init
+	if err := init.Unmarshal(io.NewSectionReader(f, 0, end)); err != nil {
+		return nil, 0, err
+	}
+	return &init, end, nil
 }
 
 // Use one origin for every track. Summing sample durations independently would

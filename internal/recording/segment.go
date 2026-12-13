@@ -651,7 +651,7 @@ func (sr *SegmentRecorder) recoverSegment(root *os.Root, rel string, reg storage
 	if err != nil {
 		return err
 	}
-	duration, err := media.RecordedVideoDuration(file, info)
+	duration, err := media.RecordedVideoDuration(file, info.Size())
 	if err != nil {
 		return err
 	}
@@ -674,8 +674,8 @@ func (sr *SegmentRecorder) recoverSegment(root *os.Root, rel string, reg storage
 func matchesSegmentImport(file *os.File, info os.FileInfo, reg, imported storage.SegmentRecord, duration time.Duration) bool {
 	// A disk import derives both timestamps from the file's mtime.
 	if imported.EndTime.Equal(info.ModTime()) {
-		probed, err := media.ProbeDurationReader(file)
-		return err == nil && imported.StartTime.Equal(info.ModTime().Add(-probed))
+		span := imported.EndTime.Sub(imported.StartTime)
+		return span > 0 && (span == duration || media.MatchesLegacyImport(file, span))
 	}
 	// Recompression replaces the file but retains the imported interval.
 	// Require the same duration, an end within the writer's window, and

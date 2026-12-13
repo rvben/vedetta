@@ -135,16 +135,20 @@ func (s *Server) openEventMedia(path string) (*os.File, error) {
 }
 
 func (s *Server) serveEventMedia(w http.ResponseWriter, r *http.Request, path string) {
-	// An offline response must not inherit the cache lifetime of a
-	// successful crop or become an attachment in the downloads folder.
 	if !s.tryServeEventMedia(w, r, path) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Del("Content-Disposition")
-		http.NotFound(w, r)
+		eventMediaNotFound(w, r)
 	}
 }
 
-// Leave the response untouched if the caller can try another crop.
+// An offline response must not inherit the cache lifetime of a
+// successful crop or become an attachment in the downloads folder.
+func eventMediaNotFound(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Del("Content-Disposition")
+	http.NotFound(w, r)
+}
+
+// Leave the response untouched if the caller can try another file.
 func (s *Server) tryServeEventMedia(w http.ResponseWriter, r *http.Request, path string) bool {
 	file, err := s.openEventMedia(path)
 	if err != nil {
@@ -208,26 +212,40 @@ func (s *Server) GetEventSnapshot(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *Server) GetEventClip(w http.ResponseWriter, r *http.Request, id string) {
-	event, err := s.db.GetEventByID(id)
-	if err != nil {
-		s.serverError(w, r, err)
-		return
+	download := r.URL.Query().Get("download") == "1"
+	var missed string
+	for {
+		event, err := s.db.GetEventByID(id)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		if event == nil || event.ClipPath == "" || !event.ClipAvailable {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "clip not found"})
+			return
+		}
+		if event.ClipPath == missed {
+			eventMediaNotFound(w, r)
+			return
+		}
+		// Inline playback on iOS Safari requires no attachment header.
+		if download {
+			filename := safepath.FileComponent(event.ID+"_"+event.Label) + ".mp4"
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		}
+		if s.tryServeEventMedia(w, r, event.ClipPath) {
+			return
+		}
+		// SaveClip publishes a unique path before retiring the old file.
+		// A replacement can land between the lookup and open. Only retry
+		// a changed path, leaving extraction and streaming independent.
+		w.Header().Del("Content-Disposition")
+		if r.Context().Err() != nil {
+			return
+		}
+		missed = event.ClipPath
 	}
-	if event == nil || event.ClipPath == "" || !event.ClipAvailable {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "clip not found"})
-		return
-	}
-	// Only set Content-Disposition: attachment when the client explicitly
-	// asks for a download (?download=1). The default is inline playback so
-	// a <video src="/api/events/<id>/clip"> element on the event detail
-	// page can actually render the clip — a hardcoded attachment header
-	// makes the browser treat the response as a file download and the
-	// video element stays black on iOS Safari.
-	if r.URL.Query().Get("download") == "1" {
-		filename := safepath.FileComponent(event.ID+"_"+event.Label) + ".mp4"
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	}
-	s.serveEventMedia(w, r, event.ClipPath)
 }
 
 func (s *Server) GetEventDetectionCrop(w http.ResponseWriter, r *http.Request, id string) {

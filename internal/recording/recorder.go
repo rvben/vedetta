@@ -2,6 +2,7 @@ package recording
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"log/slog"
@@ -473,14 +474,12 @@ func (r *Recorder) HasSegments(cameraName string, t time.Time) bool {
 // ExportResult holds a prepared export ready to be served via http.ServeContent.
 // The caller must call Close when done.
 type ExportResult struct {
-	File    *os.File
-	tmpPath string
+	File *os.File
 }
 
-// Close cleans up the file handle and temporary export file.
+// Close releases the prepared export.
 func (er *ExportResult) Close() {
 	er.File.Close()
-	os.Remove(er.tmpPath)
 }
 
 // PrepareExport builds an MP4 covering [from, to) for a camera and returns
@@ -490,32 +489,33 @@ func (er *ExportResult) Close() {
 func (r *Recorder) PrepareExport(ctx context.Context, cameraName string, from, to time.Time) (*ExportResult, error) {
 	segments := r.segments.FindSegments(cameraName, from, to)
 	if len(segments) == 0 {
-		return nil, fmt.Errorf("no segments found for camera %q in range %s–%s", cameraName, from.Format(time.RFC3339), to.Format(time.RFC3339))
+		return nil, fmt.Errorf("no segments found for camera %q in range %s to %s", cameraName, from.Format(time.RFC3339), to.Format(time.RFC3339))
 	}
 
-	// Filter out segments whose files no longer exist
-	valid := segments[:0]
-	for _, seg := range segments {
-		if _, err := os.Stat(seg.Path); err == nil {
-			valid = append(valid, seg)
-		}
+	root, err := r.segments.openVolume()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
 	}
-	segments = valid
-	if len(segments) == 0 {
-		return nil, fmt.Errorf("segments deleted before export for camera %q", cameraName)
+	defer root.Close()
+	inputs, err := clipInputs(root, segments, from, to)
+	if err != nil {
+		return nil, err
 	}
-
-	inputs := clipInputs(segments, from, to)
-
-	exportDir := filepath.Join(r.config.Path, ".exports")
-	if err := os.MkdirAll(exportDir, 0o755); err != nil {
+	if err := root.MkdirAll(".exports", 0o755); err != nil {
 		return nil, fmt.Errorf("create export dir: %w", err)
 	}
-	tmpFile, err := os.CreateTemp(exportDir, "export-*.mp4")
+	tmpPath := filepath.Join(".exports", "export-"+rand.Text()+".mp4")
+	tmpFile, err := root.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, fmt.Errorf("create temp file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
+	// The returned reader keeps the file alive after unlink. Cleanup must
+	// use this drive even if the configured mount changes during the export.
+	defer func() {
+		if err := root.Remove(tmpPath); err != nil {
+			slog.Warn("remove temporary export", "error", err)
+		}
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -536,34 +536,26 @@ func (r *Recorder) PrepareExport(ctx context.Context, cameraName string, from, t
 	select {
 	case err := <-resultCh:
 		if err != nil {
-			os.Remove(tmpPath)
 			return nil, fmt.Errorf("process segments: %w", err)
 		}
 	case <-workCtx.Done():
-		os.Remove(tmpPath)
 		return nil, workCtx.Err()
 	}
 
-	info, err := os.Stat(tmpPath)
+	f, err := root.Open(tmpPath)
 	if err != nil {
-		os.Remove(tmpPath)
+		return nil, fmt.Errorf("open export result: %w", err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
 		return nil, fmt.Errorf("stat export: %w", err)
 	}
 	if info.Size() == 0 {
-		os.Remove(tmpPath)
+		f.Close()
 		return nil, fmt.Errorf("no video data in the requested range for camera %q", cameraName)
 	}
-
-	f, err := os.Open(tmpPath)
-	if err != nil {
-		os.Remove(tmpPath)
-		return nil, fmt.Errorf("open export result: %w", err)
-	}
-
-	return &ExportResult{
-		File:    f,
-		tmpPath: tmpPath,
-	}, nil
+	return &ExportResult{File: f}, nil
 }
 
 // TriggerRecompression starts a full recompression pass in the background.

@@ -13,11 +13,68 @@ import (
 	"github.com/rvben/vedetta/internal/storage"
 )
 
+func copyClipFixture(t *testing.T, rec *Recorder, src string) string {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(rec.config.Path, filepath.Base(src))
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestClipAndExportRejectStaleSegmentLocation(t *testing.T) {
+	rec, db := newTestRecorder(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	old := filepath.Join(t.TempDir(), "segment.mp4")
+	writeProbeableSegment(t, old)
+	info, err := os.Stat(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSaveSegmentRecord(t, db, "front", old, start, info.Size())
+	if _, _, err := rec.ExtractClip(t.Context(), camera.Event{ID: "stale", CameraName: "front", Timestamp: start}); err == nil {
+		t.Error("extracted clip from outside the recording drive")
+	}
+	if result, err := rec.PrepareExport(t.Context(), "front", start, start.Add(time.Minute)); err == nil {
+		result.Close()
+		t.Error("exported video from outside the recording drive")
+	}
+}
+
+func TestClipAndExportKeepCurrentFootageAfterMove(t *testing.T) {
+	rec, db := newTestRecorder(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	old := filepath.Join(t.TempDir(), "missing.mp4")
+	mustSaveSegmentRecord(t, db, "front", old, start, 1024)
+	path := copyClipFixture(t, rec, "../media/testdata/sample_segment.mp4")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSaveSegmentRecord(t, db, "front", path, start.Add(10*time.Second), info.Size())
+	event := camera.Event{ID: "moved", CameraName: "front", Timestamp: start.Add(5 * time.Second)}
+	if _, stats, err := rec.ExtractClip(t.Context(), event); err != nil || stats.SegmentCount != 1 {
+		t.Errorf("clip across missing row: %+v, %v", stats, err)
+	}
+	result, err := rec.PrepareExport(t.Context(), "front", start, start.Add(15*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Close()
+	if d, err := media.ProbeDurationReader(result.File); err != nil || d < 5*time.Second || d > 8*time.Second {
+		t.Errorf("export duration %v, %v", d, err)
+	}
+}
+
 func TestExtractClip_FailedTrimReportsWorkAndLeavesNoFile(t *testing.T) {
 	rec, db := newTestRecorder(t)
 	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	event := camera.Event{ID: "bad", CameraName: "front", Timestamp: start}
-	path := fragmentlessFixture(t)
+	path := copyClipFixture(t, rec, fragmentlessFixture(t))
 	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +106,7 @@ func TestClipWindowDoesNotExtendPastMissingPreCapture(t *testing.T) {
 	rec, db := newTestRecorder(t)
 	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	event := camera.Event{ID: "late", CameraName: "front", Timestamp: start}
-	path := filepath.Join("..", "media", "testdata", "sample_segment.mp4")
+	path := copyClipFixture(t, rec, "../media/testdata/sample_segment.mp4")
 	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -101,8 +158,8 @@ func TestClipWindowAccountsForGapBetweenSegments(t *testing.T) {
 	event := camera.Event{ID: "gap", CameraName: "front", Timestamp: start.Add(5 * time.Second)}
 	// Only the first GOP survives in the first file. The next recording
 	// starts at +10s, so at most 5s plus its final GOP fit before +15s.
-	first := filepath.Join(t.TempDir(), "short.mp4")
-	second := filepath.Join("..", "media", "testdata", "sample_segment.mp4")
+	first := filepath.Join(rec.config.Path, "short.mp4")
+	second := copyClipFixture(t, rec, "../media/testdata/sample_segment.mp4")
 	data, err := os.ReadFile(second)
 	if err != nil {
 		t.Fatal(err)

@@ -202,6 +202,10 @@ func (s *Server) GetCameraPlayback(w http.ResponseWriter, r *http.Request, name 
 	}
 
 	playlist, err := s.hlsCache.Playlist(paths, uris, fileStarts, offset)
+	if errors.Is(err, os.ErrNotExist) {
+		recordingUnavailable(w)
+		return
+	}
 	if err != nil {
 		slog.Error("HLS playlist generation failed", "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "playlist generation failed"})
@@ -226,7 +230,23 @@ func (s *Server) GetSegment(w http.ResponseWriter, r *http.Request, name string,
 		return
 	}
 
-	http.ServeFile(w, r, seg.Path)
+	file, err := s.recorder.OpenSegment(seg.Path)
+	if err != nil {
+		recordingUnavailable(w)
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		recordingUnavailable(w)
+		return
+	}
+	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+}
+
+func recordingUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "recording unavailable"})
 }
 
 func (s *Server) GetSegmentInit(w http.ResponseWriter, r *http.Request, name string, id int64, params GetSegmentInitParams) {
@@ -257,6 +277,7 @@ func (s *Server) serveHLS(w http.ResponseWriter, r *http.Request, name string, i
 		data, err = s.hlsCache.ReadSegment(seg.Path, *first, version)
 	}
 	if errors.Is(err, os.ErrNotExist) {
+		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "recording version or fragment not found"})
 		return
 	}
@@ -398,6 +419,7 @@ func (s *Server) ExportRecording(w http.ResponseWriter, r *http.Request, camera 
 				"end", end.Format(time.RFC3339),
 				"error", err,
 			)
+			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no export available for the requested interval"})
 		}
 		return

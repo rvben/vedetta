@@ -287,6 +287,21 @@ func (sr *SegmentRecorder) mediaStat(root *os.Root, path string) (os.FileInfo, e
 	return root.Stat(rel)
 }
 
+// OpenSegment opens only indexed paths inside the paired recording tree.
+// A stale row can still point to the old mount after a drive move.
+func (r *Recorder) OpenSegment(path string) (*os.File, error) {
+	rel, ok := recordingRelative(r.segments.baseDir, path)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	root, err := r.segments.openVolume()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", os.ErrNotExist, err)
+	}
+	defer root.Close()
+	return root.Open(rel)
+}
+
 // OpenEventMedia opens a download on the same drive that supplied the
 // marker. A separately stored snapshot does not need the recording drive.
 func (r *Recorder) OpenEventMedia(path string) (*os.File, error) {

@@ -69,19 +69,11 @@ func (r *Recorder) extractClip(ctx context.Context, root *os.Root, event camera.
 		return "", stats, fmt.Errorf("no segments available for camera %q", event.CameraName)
 	}
 
-	// Filter out segments whose files no longer exist
-	valid := segments[:0]
-	for _, seg := range segments {
-		if _, err := r.segments.mediaStat(root, seg.Path); err == nil {
-			valid = append(valid, seg)
-		}
+	inputs, err := clipInputs(root, segments, from, to)
+	if err != nil {
+		return "", stats, err
 	}
-	segments = valid
-
-	if len(segments) == 0 {
-		return "", stats, fmt.Errorf("segments deleted before clip extraction for camera %q", event.CameraName)
-	}
-	stats.SegmentCount = len(segments)
+	stats.SegmentCount = len(inputs)
 
 	// Abort before the expensive trim/concat if shutdown began while we were
 	// resolving segments.
@@ -98,12 +90,6 @@ func (r *Recorder) extractClip(ctx context.Context, root *os.Root, event camera.
 		return "", stats, fmt.Errorf("create clip: %w", err)
 	}
 	clipPath := filepath.Join(clipDir, name)
-	inputs := clipInputs(segments, from, to)
-	for i := range inputs {
-		if rel, ok := recordingRelative(root.Name(), inputs[i].Path); ok {
-			inputs[i].Root, inputs[i].Path = root, rel
-		}
-	}
 	err = media.WriteClip(ctx, file, inputs)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
@@ -121,16 +107,36 @@ func (r *Recorder) extractClip(ctx context.Context, root *os.Root, event camera.
 	return clipPath, stats, nil
 }
 
-func clipInputs(segments []Segment, from, to time.Time) []media.ClipInput {
+// Retention and drive moves can leave gaps. Keep the requested window
+// for each surviving segment and never probe a path on the old drive.
+func clipInputs(root *os.Root, segments []Segment, from, to time.Time) ([]media.ClipInput, error) {
 	inputs := make([]media.ClipInput, 0, len(segments))
 	for _, seg := range segments {
 		start := max(0, from.Sub(seg.StartTime))
 		end := to.Sub(seg.StartTime)
-		if end > start {
-			inputs = append(inputs, media.ClipInput{Path: seg.Path, Start: start, End: end})
+		if end <= start {
+			continue
 		}
+		rel, ok := recordingRelative(root.Name(), seg.Path)
+		if !ok {
+			continue
+		}
+		info, err := root.Stat(rel)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("segment %q is not a regular file", seg.Path)
+		}
+		inputs = append(inputs, media.ClipInput{Root: root, Path: rel, Start: start, End: end})
 	}
-	return inputs
+	if len(inputs) == 0 {
+		return nil, errors.New("no segments available on the recording drive")
+	}
+	return inputs, nil
 }
 
 func removeClipFile(root *os.Root, path string) {

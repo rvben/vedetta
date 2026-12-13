@@ -64,7 +64,7 @@ func TestEventClipReextraction(t *testing.T) {
 
 func TestExportRecordingOmitsStoragePathOnFailure(t *testing.T) {
 	srv, db := newTestServer(t)
-	path := filepath.Join(t.TempDir(), "unreadable.mp4")
+	path := filepath.Join(srv.recorder.Path(), "unreadable.mp4")
 	if err := os.WriteFile(path, []byte("invalid header"), 0o600); err != nil {
 		t.Fatal(err)
 	}

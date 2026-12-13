@@ -253,7 +253,13 @@ func (s *Server) GetCameraThumbnail(w http.ResponseWriter, r *http.Request, name
 		offset = 0
 	}
 
-	jpegData, err := media.ExtractThumbnail(seg.Path, offset)
+	file, err := s.recorder.OpenSegment(seg.Path)
+	if err != nil {
+		recordingUnavailable(w)
+		return
+	}
+	defer file.Close()
+	jpegData, err := media.ExtractThumbnail(file, offset)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "thumbnail extraction failed"})
 		slog.Error("thumbnail extraction failed", "camera", name, "path", seg.Path, "offset", offset, "error", err)

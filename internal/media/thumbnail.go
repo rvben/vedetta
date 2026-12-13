@@ -106,12 +106,8 @@ func putThumbCache(key string, data []byte) {
 // ExtractThumbnail reads an fMP4 segment file and extracts a JPEG thumbnail
 // for the frame closest to the given offset from the segment start.
 // Uses proportional seeking for large files and single-pass keyframe tracking.
-func ExtractThumbnail(segmentPath string, offset time.Duration) ([]byte, error) {
-	f, err := os.Open(segmentPath)
-	if err != nil {
-		return nil, fmt.Errorf("open segment: %w", err)
-	}
-	defer f.Close()
+func ExtractThumbnail(f *os.File, offset time.Duration) ([]byte, error) {
+	segmentPath := f.Name()
 
 	// Use cached SPS/PPS and timescale
 	init, err := getCachedInit(segmentPath, f)

@@ -618,6 +618,7 @@ func (s *Server) reconcileWarmHLS() {
 func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Recorder, hub *rtsp.Hub, faceRecognizer *detect.FaceRecognizer, objectEmbedder *detect.ObjectEmbedder, snapshotPath string, faceCropDir string, cameraConfigs []config.CameraConfig, ptzClients map[string]*camera.PTZClient, webrtcCfg config.WebRTCConfig) {
 	s.cameras = cameras
 	s.recorder = recorder
+	s.hlsCache.OpenFile = recorder.OpenSegment
 	s.hub = hub
 	s.webrtcConfig = webrtcCfg
 	s.streams = stream.NewStreamManager(hub, webrtcCfg.ICEServers)

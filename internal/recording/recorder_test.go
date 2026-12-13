@@ -1,6 +1,7 @@
 package recording
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -57,7 +58,7 @@ func TestSaveClip_MissingEventLeavesNoFile(t *testing.T) {
 	rec, db := newTestRecorder(t)
 	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	event := camera.Event{ID: "expired", CameraName: "cam1", Label: "person", Timestamp: start.Add(5 * time.Second)}
-	path := filepath.Join(t.TempDir(), "segment.mp4")
+	path := filepath.Join(rec.config.Path, "segment.mp4")
 	writeProbeableSegment(t, path)
 	info, err := os.Stat(path)
 	if err != nil {
@@ -152,7 +153,7 @@ func TestSaveClip_ReplacesTheCurrentFileAcrossMidnight(t *testing.T) {
 	if err := db.SaveEvent(event); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join("..", "media", "testdata", "sample_segment.mp4")
+	path := copyClipFixture(t, rec, "../media/testdata/sample_segment.mp4")
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -221,7 +222,7 @@ func TestPrepareExport_DeletedSegment(t *testing.T) {
 	now := time.Now()
 	db.SaveSegment(storage.SegmentRecord{
 		Camera:    "cam1",
-		Path:      "/nonexistent/path.mp4",
+		Path:      filepath.Join(rec.config.Path, "deleted.mp4"),
 		StartTime: now.Add(-10 * time.Minute),
 		EndTime:   now,
 		SizeBytes: 1024,
@@ -232,8 +233,55 @@ func TestPrepareExport_DeletedSegment(t *testing.T) {
 		result.Close()
 		t.Fatal("expected error for deleted segment, got nil")
 	}
-	if !strings.Contains(err.Error(), "segments deleted") {
+	if !strings.Contains(err.Error(), "no segments available") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestPrepareExportDriveSwapDuringProcessing(t *testing.T) {
+	rec, db := newTestRecorder(t)
+	root := rec.config.Path
+	path := copyClipFixture(t, rec, "../media/testdata/sample_segment.mp4")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().UTC().Truncate(time.Second)
+	mustSaveSegmentRecord(t, db, "front", path, start, info.Size())
+	var want bytes.Buffer
+	if err := media.WriteClip(t.Context(), &want, []media.ClipInput{{Path: path, End: 10 * time.Second}}); err != nil {
+		t.Fatal(err)
+	}
+	var decoy string
+	rec.exportProcess = func(ctx context.Context, out io.Writer, inputs []media.ClipInput) error {
+		if err := os.Rename(root, root+".saved"); err != nil {
+			return err
+		}
+		decoy = out.(*os.File).Name()
+		if err := os.MkdirAll(filepath.Dir(decoy), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(decoy, []byte("unrelated"), 0600); err != nil {
+			return err
+		}
+		// The replacement has no input file at all.
+		return media.WriteClip(ctx, out, inputs)
+	}
+	result, err := rec.PrepareExport(t.Context(), "front", start, start.Add(10*time.Second))
+	if err != nil {
+		t.Errorf("export during swap: %v", err)
+	} else {
+		got, err := io.ReadAll(result.File)
+		result.Close()
+		if err != nil || !bytes.Equal(got, want.Bytes()) {
+			t.Errorf("export got %d bytes, want %d: %v", len(got), want.Len(), err)
+		}
+	}
+	if got, err := os.ReadFile(decoy); err != nil || string(got) != "unrelated" {
+		t.Errorf("replacement export changed: %q, %v", got, err)
+	}
+	if files, err := os.ReadDir(filepath.Join(root+".saved", ".exports")); err != nil || len(files) != 0 {
+		t.Errorf("original drive has leftover exports: %v, %v", files, err)
 	}
 }
 

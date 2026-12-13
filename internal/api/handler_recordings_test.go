@@ -14,18 +14,87 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
 
 	"github.com/rvben/vedetta/internal/camera"
+	"github.com/rvben/vedetta/internal/media"
+	"github.com/rvben/vedetta/internal/storage"
 )
 
-func TestPlaybackSeeksKeepEarlierChunkURLsStable(t *testing.T) {
-	srv, db := newTestServer(t)
+const playbackSample = "../media/testdata/sample_segment.mp4"
+
+func seedPlayback(t *testing.T, srv *Server, db *storage.DB) []byte {
+	t.Helper()
 	srv.cameras.RegisterForTest(camera.NewTestCamera("front"))
-	const path = "../media/testdata/sample_segment.mp4"
-	info, err := os.Stat(path)
+	path := filepath.Join(srv.recorder.Path(), "segment.mp4")
+	original, err := os.ReadFile(playbackSample)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
 	start := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
-	seedSegment(t, db, "front", path, start, start.Add(197800*time.Millisecond), info.Size())
+	seedSegment(t, db, "front", path, start, start.Add(197800*time.Millisecond), int64(len(original)))
+	return original
+}
+
+func TestPlaybackRequiresPairedDrive(t *testing.T) {
+	srv, db := newTestServer(t)
+	original := seedPlayback(t, srv, db)
+	root := srv.recorder.Path()
+	path := filepath.Join(root, "segment.mp4")
+	const segment = "/api/cameras/front/segments/1"
+	check := func(online bool) {
+		t.Helper()
+		for _, route := range []string{
+			segment, segment + "/hls/init.mp4", segment + "/hls/0",
+			"/api/cameras/front/playback.m3u8?start=2026-06-10T12:00:00Z",
+			"/api/cameras/front/thumbnail?t=2026-06-10T12:00:02Z",
+			"/api/recordings/export/front?start=2026-06-10T12:00:00Z&end=2026-06-10T12:00:10Z",
+		} {
+			if online && strings.Contains(route, "/thumbnail?") && !media.OpenH264Available() {
+				continue
+			}
+			w := httptest.NewRecorder()
+			srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, route, nil))
+			if online {
+				if w.Code != http.StatusOK || w.Body.Len() == 0 || route == segment && !bytes.Equal(w.Body.Bytes(), original) {
+					t.Errorf("online %s: %d (%d bytes)", route, w.Code, w.Body.Len())
+				}
+			} else if w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("replacement %s: %d (%d bytes), cache %q", route, w.Code, w.Body.Len(), w.Header().Get("Cache-Control"))
+			}
+		}
+	}
+	check(true)
+	if err := os.Rename(root, root+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	var other bytes.Buffer
+	if err := media.WriteClip(t.Context(), &other, []media.ClipInput{{Path: playbackSample, Start: time.Minute, End: 90 * time.Second}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, other.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if _, err := os.Stat(filepath.Join(root, ".exports")); !os.IsNotExist(err) {
+		t.Errorf("unexpected export directory on replacement: %v", err)
+	}
+	if err := os.Rename(root, root+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root+".saved", root); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+}
+
+func TestPlaybackSeeksKeepEarlierChunkURLsStable(t *testing.T) {
+	srv, db := newTestServer(t)
+	seedPlayback(t, srv, db)
+	start := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
 	get := func(url string) []byte {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -66,7 +135,7 @@ func TestPlaybackSeeksKeepEarlierChunkURLsStable(t *testing.T) {
 
 func TestPlaybackRejectsMissingMovieHeader(t *testing.T) {
 	srv, db := newTestServer(t)
-	path := filepath.Join(t.TempDir(), "partial.mp4")
+	path := filepath.Join(srv.recorder.Path(), "partial.mp4")
 	if err := os.WriteFile(path, []byte("\x00\x00\x00\x08ftyp"), 0600); err != nil {
 		t.Fatal(err)
 	}

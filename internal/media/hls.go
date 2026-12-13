@@ -51,6 +51,9 @@ func HLSPathInUse(path string) bool {
 // HLSCache holds immutable recording indexes. Eviction only costs another
 // index scan. A chunk URL identifies the same fragment across all playlists.
 type HLSCache struct {
+	// OpenFile binds reads to the recorder's verified drive. The zero value uses os.Open.
+	OpenFile func(string) (*os.File, error)
+
 	mu    sync.Mutex
 	files [64]*recordingIndex
 	next  int
@@ -106,7 +109,7 @@ func (c *HLSCache) Playlist(paths []string, baseURIs []string, fileStarts []time
 
 	var segments []hlsPlaylistSegment
 	for fileIdx, path := range paths {
-		f, info, _, err := openHLSFile(path, nil)
+		f, info, _, err := c.openHLSFile(path, nil)
 		if err != nil {
 			return "", err
 		}
@@ -276,7 +279,7 @@ func buildHLSPlaylist(segments []hlsPlaylistSegment, baseURIs []string, fileStar
 func (c *HLSCache) ReadInit(path string, version *string) ([]byte, error) {
 	markHLSPathInUse(path)
 	defer unmarkHLSPathInUse(path)
-	f, _, _, err := openHLSFile(path, version)
+	f, _, _, err := c.openHLSFile(path, version)
 	if err != nil {
 		return nil, err
 	}
@@ -290,8 +293,12 @@ func (c *HLSCache) ReadInit(path string, version *string) ([]byte, error) {
 	return buf, err
 }
 
-func openHLSFile(path string, version *string) (*os.File, os.FileInfo, int, error) {
-	f, err := os.Open(path)
+func (c *HLSCache) openHLSFile(path string, version *string) (*os.File, os.FileInfo, int, error) {
+	open := c.OpenFile
+	if open == nil {
+		open = os.Open
+	}
+	f, err := open(path)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -317,7 +324,7 @@ func openHLSFile(path string, version *string) (*os.File, os.FileInfo, int, erro
 func (c *HLSCache) ReadSegment(path string, first int, version *string) ([]byte, error) {
 	markHLSPathInUse(path)
 	defer unmarkHLSPathInUse(path)
-	f, info, count, err := openHLSFile(path, version)
+	f, info, count, err := c.openHLSFile(path, version)
 	if err != nil {
 		return nil, err
 	}

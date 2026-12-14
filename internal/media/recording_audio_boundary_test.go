@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pion/rtp"
@@ -141,6 +142,29 @@ func TestSegmentWriter_AACAtSlowStartup(t *testing.T) {
 func TestSegmentWriter_AACAtKeyframeSplit(t *testing.T) {
 	t.Run("before keyframe", func(t *testing.T) { checkKeyframeSplit(t, false) })
 	t.Run("buffered keyframe", func(t *testing.T) { checkKeyframeSplit(t, true) })
+}
+
+// The first audio packet and the next picture arrive in the same clock
+// tick. Packet order still places the audio with the opening picture.
+func TestSegmentWriter_AACAtSameInstantAsNextPicture(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sw := newAACWriter(t)
+		if err := sw.WriteVideo(h264TestPacket(0, 0, idrSlice)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+		if err := sw.WriteAudio(indexedAAC(0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := sw.WriteVideo(h264TestPacket(1, 2880, deltaSlice)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		_, parts := recordingParts(t, sw.path)
+		checkAACTimeline(t, "file", parts, []byte{0})
+	})
 }
 
 func checkKeyframeSplit(t *testing.T, late bool) {

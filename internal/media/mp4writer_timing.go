@@ -59,7 +59,7 @@ func (sw *SegmentWriter) finishHeldVideo() error {
 	}
 	au := sw.heldVideoUnit
 	sw.heldVideoUnit = nil
-	err := sw.writeVideoAccessUnit(au, sw.lastVideoDuration, sw.prevVideoTime)
+	err := sw.writeVideoAccessUnit(au, sw.lastVideoDuration, sw.prevPicture)
 	sw.videoPTSOffset = 0
 	return err
 }

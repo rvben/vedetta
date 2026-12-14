@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
@@ -28,13 +27,13 @@ var newRecordingAACEncoder = aac.New
 
 // timedAudio pairs a queued packet with its arrival relative to the video picture.
 type timedAudio struct {
-	packet   *rtp.Packet
-	received time.Time
+	packet  *rtp.Packet
+	picture uint64
 }
 
-func (sw *SegmentWriter) discardAudioBefore(cut time.Time) {
+func (sw *SegmentWriter) discardAudioBefore(cut uint64) {
 	n := 0
-	for n < len(sw.queuedAudio) && sw.queuedAudio[n].received.Before(cut) {
+	for n < len(sw.queuedAudio) && sw.queuedAudio[n].picture < cut {
 		n++
 	}
 	sw.queuedAudio = slices.Delete(sw.queuedAudio, 0, n)
@@ -42,9 +41,9 @@ func (sw *SegmentWriter) discardAudioBefore(cut time.Time) {
 
 // A zero cutoff releases the entire queue. Reuse its backing array
 // across pictures without retaining the processed packet buffers.
-func (sw *SegmentWriter) flushAudioBefore(cut time.Time) error {
+func (sw *SegmentWriter) flushAudioBefore(cut uint64) error {
 	end := 0
-	for end < len(sw.queuedAudio) && (cut.IsZero() || sw.queuedAudio[end].received.Before(cut)) {
+	for end < len(sw.queuedAudio) && (cut == 0 || sw.queuedAudio[end].picture < cut) {
 		end++
 	}
 	if sw.aacDecoder != nil {

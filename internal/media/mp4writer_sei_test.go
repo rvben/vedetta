@@ -28,7 +28,7 @@ func TestSegmentWriter_StripsSEIFromRecordedSamples(t *testing.T) {
 	sw := newTestVideoWriter(t, "sei.mp4")
 
 	sw.mu.Lock()
-	err := sw.writeVideoAccessUnit(seiTestAccessUnit(), 3000, time.Now())
+	err := sw.writeVideoAccessUnit(seiTestAccessUnit(), 3000, pictureArrival{at: time.Now(), order: 1})
 	sw.mu.Unlock()
 	if err != nil {
 		t.Fatalf("writeVideoAccessUnit: %v", err)
@@ -64,12 +64,12 @@ func TestSegmentWriter_SEIOnlyAccessUnitWritesNothing(t *testing.T) {
 	// Open the segment with a real keyframe so the writer is past its
 	// wait-for-init guard and would genuinely mux whatever comes next.
 	sw.mu.Lock()
-	if err := sw.writeVideoAccessUnit(seiTestAccessUnit(), 3000, time.Now()); err != nil {
+	if err := sw.writeVideoAccessUnit(seiTestAccessUnit(), 3000, pictureArrival{at: time.Now(), order: 1}); err != nil {
 		sw.mu.Unlock()
 		t.Fatalf("keyframe: %v", err)
 	}
 	before := len(sw.pendingVideoSamples)
-	err := sw.writeVideoAccessUnit([][]byte{sei}, 3000, time.Now())
+	err := sw.writeVideoAccessUnit([][]byte{sei}, 3000, pictureArrival{at: time.Now(), order: 1})
 	after := len(sw.pendingVideoSamples)
 	sw.mu.Unlock()
 

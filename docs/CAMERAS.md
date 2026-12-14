@@ -48,7 +48,10 @@ cameras:
       fps: 15
 ```
 
-- `url` is the lower-bandwidth detection and preview stream.
+- `url` is the lower-bandwidth detection and preview stream. Object event
+  snapshots use the exact frame that produced the detection, so the box
+  lines up with the subject even when the two streams arrive out of sync.
+  For more detail, open the event clip.
 - `record_url` is the higher-quality recording stream. When omitted, `url` is
   used for both roles.
 - `rtsp_transport` accepts `tcp`, `udp`, or `auto`. Start with TCP; try UDP when

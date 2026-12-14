@@ -230,11 +230,8 @@ func TestDetectConsumerSurvivesTicksWhileAttached(t *testing.T) {
 	}
 }
 
-// The snapshot consumer decodes the main stream, and its frames are what an
-// event snapshot and the live overlay are cut from. It is attached on its own
-// goroutine that used to do nothing but wait for shutdown, so a detach left the
-// camera detecting normally while every event snapshot silently fell back to
-// the detect-resolution frame.
+// A detached main-stream consumer can leave high-quality snapshots frozen
+// while detection continues normally on the substream.
 func TestSnapshotConsumerIsRebuiltAfterTheSourceDetachesIt(t *testing.T) {
 	requireH264Decoder(t)
 	silenceLogs(t)

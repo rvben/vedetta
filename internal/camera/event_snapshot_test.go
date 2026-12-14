@@ -9,16 +9,8 @@ import (
 	"github.com/rvben/vedetta/internal/media"
 )
 
-// TestRunTrackingPipeline_OutOfZoneTrackDoesNotCopyFrameEveryFrame proves that a
-// tracked object sitting outside every configured zone never triggers a
-// per-frame full-resolution snapshot copy.
-//
-// Such a track can never be confirmed into an event (the zone gate skips it), so
-// eagerly copying the full-resolution frame for it on every frame is pure waste.
-// Because the object lingers indefinitely, the copy repeats every frame and ramps
-// the Go runtime's heap footprint at gigabytes per minute until the memory guard
-// restarts the process. The snapshot copy must be deferred until a track actually
-// qualifies for an event.
+// A track outside every zone can linger indefinitely. Eagerly copying pixels
+// for it on every frame puts sustained pressure on the heap.
 func TestRunTrackingPipeline_OutOfZoneTrackDoesNotCopyFrameEveryFrame(t *testing.T) {
 	const (
 		detW       = 640 // detection-stream resolution
@@ -34,8 +26,7 @@ func TestRunTrackingPipeline_OutOfZoneTrackDoesNotCopyFrameEveryFrame(t *testing
 	// A zone in the bottom-right corner. The detection below sits in the
 	// top-left, so it matches no zone and can never be confirmed into an event.
 	cam.zones = []Zone{makeTestZone("corner", 0.6, 0.6, 0.95, 0.95, nil)}
-	// Full-resolution main-stream frame: this is the buffer the production bug
-	// copies twice (clean + annotated) on every frame.
+	// Exercise a dual-stream camera with a main-stream image available.
 	cam.snapConsumer = media.NewTestSnapshotConsumer(image.NewRGBA(image.Rect(0, 0, fullW, fullH)))
 
 	buf := make([]byte, detW*detH*3)
@@ -65,11 +56,8 @@ func TestRunTrackingPipeline_OutOfZoneTrackDoesNotCopyFrameEveryFrame(t *testing
 
 	allocated := after.TotalAlloc - before.TotalAlloc
 
-	// A single full-resolution RGBA frame is fullW*fullH*4 bytes; the bug copies
-	// two of them every frame. Allowing less than one frame's worth across the
-	// entire loop guarantees no full-resolution copies were made for the
-	// out-of-zone track, while leaving ample headroom for the small per-frame
-	// tracker/zone bookkeeping.
+	// One main-stream image leaves room for bookkeeping but is far less
+	// than a detection-frame copy on each of the 200 iterations.
 	frameBytes := uint64(fullW * fullH * 4)
 	if allocated >= frameBytes {
 		t.Fatalf("out-of-zone track allocated %d bytes over %d frames (%.1f KB/frame); "+
@@ -79,50 +67,88 @@ func TestRunTrackingPipeline_OutOfZoneTrackDoesNotCopyFrameEveryFrame(t *testing
 	}
 }
 
-// TestRunTrackingPipeline_QualifyingTrackCapturesSnapshot proves the deferred
-// capture still attaches a full-resolution clean and annotated snapshot to the
-// start event of a track that does qualify - so deferring the copy fixes the
-// runaway without dropping snapshots for real events.
-func TestRunTrackingPipeline_QualifyingTrackCapturesSnapshot(t *testing.T) {
-	const (
-		detW  = 640
-		detH  = 480
-		fullW = 1920
-		fullH = 1080
-	)
-
-	events := make(chan Event, 8)
+// Even a just-arrived main-stream keyframe can show a different moment.
+// The saved pixels and the MQTT overlay must both match the confirming frame.
+func TestRunTrackingPipeline_SnapshotUsesConfirmingFrame(t *testing.T) {
+	const w, h = 640, 360
+	events := make(chan Event, 1)
 	cam := NewTestCamera("snapcam")
 	cam.tracker = detect.NewTracker(30, 3)
 	cam.eventSnapDir = t.TempDir()
 	cam.events = events
-	// No zones configured: any confirmed track qualifies for an event.
-	cam.snapConsumer = media.NewTestSnapshotConsumer(image.NewRGBA(image.Rect(0, 0, fullW, fullH)))
+	cam.snapConsumer = media.NewTestSnapshotConsumer(image.NewRGBA(image.Rect(0, 0, 2560, 1440)))
 
-	buf := make([]byte, detW*detH*3)
-	dets := []detect.Detection{{
-		Label: "person",
-		Score: 0.9,
-		Box:   [4]int{100, 100, 300, 400},
-	}}
-
-	// Feed past minHits so the track confirms and emits its start event.
-	for range 4 {
-		cam.runTrackingPipeline(dets, rgbFrame(buf, detW, detH))
+	buf := make([]byte, w*h*3)
+	det := detect.Detection{Label: "person", Score: .68, Box: [4]int{350, 258, 410, 359}}
+	for range 2 {
+		cam.runTrackingPipeline([]detect.Detection{det}, rgbFrame(buf, w, h))
 	}
+	det.Box = [4]int{354, 258, 413, 359}
+	det.Score = .84
+	buf[(300*w+380)*3+1] = 123
+	cam.runTrackingPipeline([]detect.Detection{det}, rgbFrame(buf, w, h))
+	clear(buf) // The decoder can reuse its buffer as soon as the call returns.
 
-	select {
-	case ev := <-events:
-		if ev.SnapshotImage == nil {
-			t.Fatal("qualifying event has no clean snapshot image")
+	if len(events) != 1 {
+		t.Fatal("expected a start event on the confirming frame")
+	}
+	ev := <-events
+	if ev.Box != det.Box || ev.Score != det.Score {
+		t.Errorf("event box %v score %v, want %v score %v", ev.Box, ev.Score, det.Box, det.Score)
+	}
+	for name, img := range map[string]*image.RGBA{"stored": ev.SnapshotImage, "MQTT": ev.AnnotatedImage} {
+		if img == nil || img.Bounds() != image.Rect(0, 0, w, h) || img.RGBAAt(380, 300).G != 123 {
+			t.Fatalf("%s snapshot lost the subject from the confirming frame", name)
 		}
-		if ev.AnnotatedImage == nil {
-			t.Fatal("qualifying event has no annotated snapshot image")
+	}
+	if ev.SnapshotImage.RGBAAt(354, 300).R != 0 || ev.AnnotatedImage.RGBAAt(354, 300).R == 0 {
+		t.Error("only the MQTT image should have a box at the detected position")
+	}
+}
+
+func TestRunTrackingPipeline_SnapshotOmitsUnmatchedTracks(t *testing.T) {
+	events := make(chan Event, 2)
+	cam := NewTestCamera("snapcam")
+	cam.tracker = detect.NewTracker(30, 3)
+	cam.eventSnapDir = t.TempDir()
+	cam.events = events
+	frame := rgbFrame(make([]byte, 320*180*3), 320, 180)
+	for _, x := range []int{20, 220} {
+		det := detect.Detection{Label: "person", Score: .9, Box: [4]int{x, 40, x + 60, 160}}
+		for range 3 {
+			cam.runTrackingPipeline([]detect.Detection{det}, frame)
 		}
-		if b := ev.SnapshotImage.Bounds(); b.Dx() != fullW || b.Dy() != fullH {
-			t.Fatalf("snapshot resolution = %dx%d, want full-res %dx%d", b.Dx(), b.Dy(), fullW, fullH)
-		}
-	default:
-		t.Fatal("expected a start event with a snapshot for the confirmed track, got none")
+	}
+	if len(events) != 2 {
+		t.Fatal("expected two distinct tracks")
+	}
+	<-events
+	img := (<-events).AnnotatedImage
+	if img == nil || img.RGBAAt(220, 100).R == 0 || img.RGBAAt(20, 100).R != 0 {
+		t.Fatal("MQTT snapshot should mark only the person present in this frame")
+	}
+}
+
+func TestRunTrackingPipeline_DroppedStartWaitsForFreshMatch(t *testing.T) {
+	events := make(chan Event, 1)
+	events <- Event{ID: "busy"}
+	cam := NewTestCamera("snapcam")
+	cam.tracker = detect.NewTracker(30, 3)
+	cam.eventSnapDir = t.TempDir()
+	cam.events = events
+	frame := rgbFrame(make([]byte, 320*180*3), 320, 180)
+	det := detect.Detection{Label: "person", Score: .85, Box: [4]int{20, 40, 80, 160}}
+	for range 3 {
+		cam.runTrackingPipeline([]detect.Detection{det}, frame)
+	}
+	<-events
+	cam.runTrackingPipeline(nil, frame)
+	if len(events) != 0 {
+		t.Fatal("retried a dropped event using an empty frame")
+	}
+	det.Box[0] += 5
+	cam.runTrackingPipeline([]detect.Detection{det}, frame)
+	if len(events) != 1 || (<-events).Box != det.Box {
+		t.Fatal("expected retry with the next matched box")
 	}
 }

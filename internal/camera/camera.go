@@ -721,7 +721,7 @@ func (c *Camera) readFrames(ctx context.Context) {
 	defer func() { consumer.Close() }()
 	defer func() { source.RemoveConsumer(consumer) }()
 
-	// Attach snapshot consumer to the main (high-res) stream for event snapshots
+	// Attach the main stream for high-quality live, doorbell and cry snapshots.
 	c.startSnapshotConsumer(ctx)
 
 	defer c.flushMotionBucket()
@@ -770,7 +770,7 @@ func (c *Camera) flushMotionBucket() {
 }
 
 // startSnapshotConsumer attaches a decoder to the main stream that caches
-// the latest full-resolution frame for use in event snapshots.
+// the latest full-resolution frame for high-quality snapshot requests.
 func (c *Camera) startSnapshotConsumer(ctx context.Context) {
 	recordURL := c.RecordURL()
 	if recordURL == c.config.URL {
@@ -987,12 +987,8 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 
 	c.broadcastDetections(tracked, w, h)
 
-	// Snapshots for new events are captured lazily, at most once per frame, and
-	// only when a track actually qualifies for an event (see the event-emit loop
-	// below). Capturing eagerly for any unconfirmed track would copy the
-	// full-resolution frame on every frame for a track that never emits an event
-	// - an object outside every zone, or one whose event is repeatedly dropped -
-	// ramping the heap until the memory guard restarts the process.
+	// Copy the frame once, only if a track qualifies. A track outside every
+	// zone can linger indefinitely without ever needing a snapshot.
 	var cleanFrame *image.RGBA     // clean snapshot for disk (embeddings, crops)
 	var annotatedFrame *image.RGBA // annotated snapshot for display (MQTT)
 
@@ -1025,12 +1021,14 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 	// A confirmed vehicle can cross the movement threshold several frames
 	// after its start. Movement requires a fresh match and respects zones.
 	for _, obj := range tracked {
-		if len(zones) > 0 && len(trackZones[obj.TrackID]) == 0 {
+		// The tracker retains unmatched boxes while a subject is missing.
+		// Even a retry after a full event queue needs a match in this frame.
+		if !obj.Detected || (len(zones) > 0 && len(trackZones[obj.TrackID]) == 0) {
 			continue
 		}
 		track, active := c.confirmedTracks[obj.TrackID]
 		if active {
-			if track.motion == nil || !obj.Detected || !obj.Moved || !stationaryTierLabels[obj.Label] {
+			if track.motion == nil || !obj.Moved || !stationaryTierLabels[obj.Label] {
 				continue
 			}
 			if track.motion.MarkMoved() {
@@ -1038,10 +1036,8 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 			}
 		}
 
-		// This track qualifies for an event: capture the shared full-resolution
-		// snapshot once, reused by every new event in this frame.
 		if c.eventSnapDir != "" && cleanFrame == nil {
-			cleanFrame, annotatedFrame = c.captureEventSnapshot(tracked, frame)
+			cleanFrame, annotatedFrame = captureEventSnapshot(tracked, frame)
 		}
 
 		eventID := fmt.Sprintf("%s-t%d-%d", c.config.Name, obj.TrackID, time.Now().UnixMilli())
@@ -1052,14 +1048,13 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 			zoneName = matched[0].Name
 		}
 
-		box := obj.Box
 		ev := Event{
 			ID:                eventID,
 			CameraName:        c.config.Name,
 			Label:             obj.Label,
 			Score:             obj.Score,
 			TrackID:           obj.TrackID,
-			Box:               box,
+			Box:               obj.Box,
 			Timestamp:         time.Now(),
 			ZoneName:          zoneName,
 			Category:          eventCategory(obj.Label, obj.Moved),
@@ -1083,17 +1078,6 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 				ev.SnapshotPath = snapFile
 				ev.SnapshotImage = cleanFrame      // clean frame for disk (embeddings, crops)
 				ev.AnnotatedImage = annotatedFrame // annotated for MQTT display
-				// Scale box to snapshot resolution if different from detect resolution
-				snapW := cleanFrame.Bounds().Dx()
-				snapH := cleanFrame.Bounds().Dy()
-				if snapW != w || snapH != h {
-					ev.Box = [4]int{
-						box[0] * snapW / w,
-						box[1] * snapH / h,
-						box[2] * snapW / w,
-						box[3] * snapH / h,
-					}
-				}
 			}
 		}
 
@@ -1168,67 +1152,27 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 	}
 }
 
-// captureEventSnapshot builds the clean and annotated full-resolution snapshots
-// shared by every new event in a frame. It prefers the full-resolution main-stream
-// frame and falls back to the detection frame when none is available; the
-// annotated copy is drawn with every current detection scaled to the snapshot
-// resolution. Callers invoke it lazily - only once a track actually qualifies for
-// an event - so a track that never emits one (outside every zone, or its event
-// repeatedly dropped) never triggers a full-resolution copy.
-func (c *Camera) captureEventSnapshot(tracked []detect.TrackedObject, frame *detectFrame) (clean, annotated *image.RGBA) {
-	w, h := frame.w, frame.h
-	allDetections := make([]detect.Detection, len(tracked))
-	for i, obj := range tracked {
-		allDetections[i] = detect.Detection{
-			Label: obj.Label,
-			Score: obj.Score,
-			Box:   obj.Box,
+// Use the exact pixels that produced the boxes and scores. The latest main
+// stream keyframe can precede a subject's arrival even if it just decoded.
+func captureEventSnapshot(tracked []detect.TrackedObject, frame *detectFrame) (clean, annotated *image.RGBA) {
+	detections := make([]detect.Detection, 0, len(tracked))
+	for _, obj := range tracked {
+		if obj.Detected {
+			detections = append(detections, detect.Detection{
+				Label: obj.Label,
+				Score: obj.Score,
+				Box:   obj.Box,
+			})
 		}
 	}
-
-	var fullRes *image.RGBA
-	if sc := c.snapshotConsumer(); sc != nil {
-		fullRes = sc.LastFrame()
-	}
-	if fullRes != nil {
-		// Clean copy for disk storage (no annotations)
-		clean = image.NewRGBA(fullRes.Bounds())
-		copy(clean.Pix, fullRes.Pix)
-		// Annotated copy for display
-		annotated = image.NewRGBA(fullRes.Bounds())
-		copy(annotated.Pix, fullRes.Pix)
-		// Scale detection boxes from detect resolution to full resolution
-		frameW := annotated.Bounds().Dx()
-		frameH := annotated.Bounds().Dy()
-		scaled := make([]detect.Detection, len(allDetections))
-		for i, d := range allDetections {
-			scaled[i] = detect.Detection{
-				Label: d.Label,
-				Score: d.Score,
-				Box: [4]int{
-					d.Box[0] * frameW / w,
-					d.Box[1] * frameH / h,
-					d.Box[2] * frameW / w,
-					d.Box[3] * frameH / h,
-				},
-			}
-		}
-		snapshot.DrawDetectionsInPlace(annotated, scaled)
-		return clean, annotated
-	}
-
-	// No full-res frame available, use the detection frame.
-	clean = rawToRGBA(frame.RGB24(), w, h)
-	annotated = image.NewRGBA(clean.Bounds())
-	copy(annotated.Pix, clean.Pix)
-	snapshot.DrawDetectionsInPlace(annotated, allDetections)
-	return clean, annotated
+	clean = rawToRGBA(frame.RGB24(), frame.w, frame.h)
+	return clean, snapshot.DrawDetections(clean, detections)
 }
 
 // confirmTrack records a newly confirmed track and emits its start event. The
 // track is only marked confirmed when the event is actually enqueued: if the
 // events channel is full and the event is dropped, the track stays unconfirmed
-// so the next frame retries. Marking it confirmed on a dropped event would
+// so the next matched frame retries. Marking it confirmed on a dropped event would
 // orphan the track - the manager never saves the event, yet later event-end and
 // face messages would reference an event ID that never existed.
 func (c *Camera) confirmTrack(trackID int, ev Event) {

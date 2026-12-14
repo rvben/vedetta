@@ -3,12 +3,8 @@
 // globals - so app.js can call these and node --test can verify the exact
 // same code path (same pattern as hlsrecovery.js / livehls.js).
 
-// nextWebrtcAction bounds WebRTC reconnect. `attempts` is the count of
-// reconnect attempts already started; `maxAttempts` is the cap. The cap is
-// strict (attempts >= maxAttempts -> 'fallback'). The caller must derive
-// `attempts` from a counter reset only by a genuine ICE 'connected' event,
-// never by SDP signaling success, so a STUN-only camera that always answers
-// SDP still reaches the cap instead of reconnecting forever.
+// Only a displayed video frame resets the reconnect budget. Signaling
+// and ICE can both succeed without delivering a picture.
 function nextWebrtcAction(state) {
   return state.attempts >= state.maxAttempts ? 'fallback' : 'reconnect';
 }

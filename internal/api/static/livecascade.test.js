@@ -10,12 +10,8 @@ const {
   autoplayNeedsUserGesture,
 } = require('./livecascade.js');
 
-// nextWebrtcAction bounds the WebRTC reconnect loop. The cap must be a
-// strict, SDP-independent limit: the attempt counter is reset only by a
-// genuine ICE 'connected' event, never by SDP signaling success. A camera
-// that always answers SDP but never connects ICE (STUN-only across
-// networks) must therefore still hit the cap and fall through.
-
+// Only a displayed video frame resets the reconnect budget. Signaling
+// and ICE can both succeed without delivering a picture.
 test('under the cap, reconnect', () => {
   assert.equal(nextWebrtcAction({ attempts: 0, maxAttempts: 3 }), 'reconnect');
   assert.equal(nextWebrtcAction({ attempts: 2, maxAttempts: 3 }), 'reconnect');

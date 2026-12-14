@@ -223,3 +223,102 @@ test('a fragment arriving before updateend cannot overtake the queued keyframe',
   });
   expect(order).toEqual(Array.from({ length: 122 }, (_, i) => i + 1));
 });
+
+test('a stalled WebRTC offer falls back to live HLS', async ({ page }) => {
+  await page.clock.install();
+  const camera = await mockCameraPage(page, { online: true, sleeping: false, cry: { enabled: true } });
+  await page.route('**/api/cameras/test/webrtc/offer', () => {});
+  await page.route('**/api/cameras/test/live.m3u8', () => {});
+  await page.goto('/camera.html?name=test');
+  await expect.poll(() => camera.liveRequests.some(url => url.endsWith('/webrtc/offer'))).toBe(true);
+  await page.clock.fastForward(6000);
+  expect(camera.liveRequests.some(url => url.endsWith('/live.m3u8'))).toBe(false);
+  await page.clock.fastForward(10000);
+  await expect.poll(() => camera.liveRequests.some(url => url.endsWith('/live.m3u8')), { timeout: 1500 }).toBe(true);
+});
+
+test('a WebRTC answer without a picture keeps the player connecting', async ({ page }) => {
+  await mockCameraPage(page, { online: true, sleeping: false, cry: { enabled: true } });
+  await page.route('**/api/cameras/test/webrtc/offer', async route => {
+    // Answer the real browser offer locally, without sending any media.
+    const answer = await page.evaluate(async offer => {
+      const peer = new RTCPeerConnection();
+      try {
+        await peer.setRemoteDescription(offer);
+        return await peer.createAnswer();
+      } finally {
+        peer.close();
+      }
+    }, route.request().postDataJSON());
+    await route.fulfill({ json: answer });
+  });
+  await page.goto('/camera.html?name=test');
+  await expect(page.locator('#stream-badge')).toContainText('WEBRTC');
+  await expect(page.locator('#stream-connecting')).toBeVisible();
+  await expect(page.locator('#vc-time')).toHaveText('Loading…', { timeout: 1000 });
+  await expect(page.locator('#btn-go-live')).not.toHaveClass(/is-live/);
+});
+
+test('returning to live retries a stalled WebRTC configuration lookup', async ({ page }) => {
+  await page.clock.install();
+  await mockCameraPage(page, { online: true, sleeping: false, cry: { enabled: true } });
+  let lookups = 0;
+  let offers = 0;
+  await page.route('**/api/streaming/ice-servers', route => {
+    if (++lookups === 1) return;
+    return route.fulfill({ json: { ice_servers: [] } });
+  });
+  await page.route('**/api/cameras/test/webrtc/offer', () => { offers++; });
+  await page.route('**/api/cameras/test/live.m3u8', () => {});
+  await page.route('**/playback.m3u8?*', () => {});
+  await page.goto('/camera.html?name=test');
+  await expect(page.locator('#stream-connecting')).toBeVisible();
+  await expect.poll(() => lookups).toBe(1);
+  await page.clock.fastForward(6000);
+  await expect.poll(() => offers).toBe(1);
+  await page.evaluate(() => window.startPlayback(new Date()));
+  await expect(page.locator('#playback-badge')).toBeVisible();
+  await page.keyboard.press('l');
+  await expect.poll(() => lookups, { timeout: 2000 }).toBe(2);
+  await expect.poll(() => offers).toBe(2);
+});
+
+test('a moving WebRTC picture stays live past the startup deadlines', async ({ page }) => {
+  await page.clock.install();
+  const camera = await mockCameraPage(page, { online: true, sleeping: false, cry: { enabled: true } });
+  await page.route('**/api/cameras/test/webrtc/offer', async route => {
+    const answer = await page.evaluate(async offer => {
+      const peer = new RTCPeerConnection({ iceServers: [] });
+      await peer.setRemoteDescription(offer);
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      let count = 0;
+      setInterval(() => {
+        context.fillStyle = count++ % 2 ? 'red' : 'blue';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+      }, 100);
+      const stream = canvas.captureStream(10);
+      peer.addTrack(stream.getVideoTracks()[0], stream);
+      await peer.setLocalDescription(await peer.createAnswer());
+      if (peer.iceGatheringState !== 'complete') {
+        await new Promise(resolve => {
+          peer.onicegatheringstatechange = () => {
+            if (peer.iceGatheringState === 'complete') resolve();
+          };
+        });
+      }
+      return peer.localDescription.toJSON();
+    }, route.request().postDataJSON());
+    await route.fulfill({ json: answer });
+  });
+  await page.goto('/camera.html?name=test');
+  const video = page.locator('#live-video');
+  await expect.poll(() => video.evaluate(v => v.currentTime), { timeout: 10000 }).toBeGreaterThan(0.25);
+  await expect(page.locator('#stream-connecting')).toBeHidden();
+  const position = await video.evaluate(v => v.currentTime);
+  await page.clock.fastForward(20000);
+  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(position + 0.25);
+  await expect(page.locator('#vc-time')).toHaveText('Live');
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+  expect(camera.liveRequests.some(url => url.endsWith('/live.m3u8'))).toBe(false);
+});

@@ -4,14 +4,13 @@
 'use strict';
 
 // ─── State ───
-let peerConnection = null;
+let webRTCSession = null;
 let mseWebSocket = null;
 let mseMediaSource = null;
 let mseBlobURL = null;
 let stopMSEWatch = null;
 let mseHasDecodedFrame = false;
-let webrtcWatchdogTimer = null; // detects WebRTC that signals OK but never delivers frames
-let webRTCIceServersPromise = null; // one page-scoped ICE config request, prewarmed during camera status lookup
+let webRTCIceServersPromise = null; // prewarm during camera status lookup and reuse successful responses
 let mjpegWatchdogTimer = null; // polls for the first decoded MJPEG frame (load event is unreliable)
 let currentStream = null; // 'mse' | 'webrtc' | 'mjpeg' | 'hls' | null
 let cameraAvailabilityTimer = null; // status-only polling while live video cannot start
@@ -712,6 +711,9 @@ document.body.addEventListener('htmx:afterSwap', function(event) {
 var mseOfflineTimer = null;
 var MSE_OFFLINE_TIMEOUT_MS = 10000;
 var MSE_WATCHDOG_TIMEOUT_MS = 6000;
+var WEBRTC_CONFIG_TIMEOUT_MS = 5000;
+// The server can wait five seconds for codec parameters before gathering ICE.
+var WEBRTC_SIGNALING_TIMEOUT_MS = 15000;
 var WEBRTC_WATCHDOG_TIMEOUT_MS = 4000;
 var MJPEG_FRAME_POLL_MS = 200;
 var MJPEG_WATCHDOG_TIMEOUT_MS = 8000;
@@ -720,13 +722,6 @@ function clearMSEOfflineTimer() {
   if (mseOfflineTimer) {
     clearTimeout(mseOfflineTimer);
     mseOfflineTimer = null;
-  }
-}
-
-function clearWebRTCWatchdog() {
-  if (webrtcWatchdogTimer) {
-    clearTimeout(webrtcWatchdogTimer);
-    webrtcWatchdogTimer = null;
   }
 }
 
@@ -1716,12 +1711,20 @@ function startMSEStats() {
 // ─── WebRTC ───
 function loadWebRTCIceServers() {
   if (webRTCIceServersPromise) return webRTCIceServersPromise;
-  webRTCIceServersPromise = fetch('/api/streaming/ice-servers')
+  // The prewarmed request is shared across attempts. Bound it separately
+  // so an unresponsive lookup cannot block every retry on this page.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), WEBRTC_CONFIG_TIMEOUT_MS);
+  webRTCIceServersPromise = fetch('/api/streaming/ice-servers', { signal: controller.signal })
     .then(function(response) {
-      if (!response.ok) return [];
+      if (!response.ok) throw new Error('ICE configuration unavailable');
       return response.json().then(iceServersFromResponse);
     })
-    .catch(function() { return []; });
+    .catch(function() {
+      webRTCIceServersPromise = null;
+      return [];
+    })
+    .finally(() => clearTimeout(timeout));
   return webRTCIceServersPromise;
 }
 
@@ -1740,14 +1743,23 @@ async function startWebRTC() {
   showSnapshotBackdrop(name);
   const liveVideo = el('live-video');
   prepareVideoForMutedAutoplay(liveVideo);
-  var attemptedPeer = null;
+  // The attempt owns the player even while waiting for the shared ICE
+  // configuration, before there is a peer to close.
+  const session = { controller: new AbortController(), peer: null, watchdog: null, hasFrame: false };
+  const signal = session.controller.signal;
+  webRTCSession = session;
 
   function fallbackToNextVideo(message) {
+    if (signal.aborted) return;
     if (message) console.warn(message);
     stopStream();
     if (fallbackLiveTransport(isIOSWebKit(), needsLiveAudio) === 'hls') startNativeHLS();
     else startMJPEG();
   }
+
+  session.watchdog = setTimeout(function() {
+    fallbackToNextVideo('WebRTC signaling timed out');
+  }, WEBRTC_SIGNALING_TIMEOUT_MS);
 
   try {
     // ICE configuration is per-peer and the browser is the offerer, so the
@@ -1755,17 +1767,16 @@ async function startWebRTC() {
     // TURN list; the privacy-first default is empty (host candidates only, no
     // IP leak to a third-party STUN). A fetch failure also degrades to [].
     const iceServers = await loadWebRTCIceServers();
+    if (signal.aborted) return;
 
     const pc = new RTCPeerConnection({ iceServers });
-    attemptedPeer = pc;
-    peerConnection = pc;
-    var firstVideoFrame = false;
+    session.peer = pc;
     var remoteStream = null;
 
     function markWebRTCVideoLive() {
-      if (firstVideoFrame || peerConnection !== pc || currentStream !== 'webrtc') return;
-      firstVideoFrame = true;
-      clearWebRTCWatchdog();
+      if (signal.aborted || session.hasFrame) return;
+      session.hasFrame = true;
+      clearTimeout(session.watchdog);
       webrtcReconnectAttempts = 0;
       resetDegradedBackoff();
       hideStreamConnecting();
@@ -1782,7 +1793,7 @@ async function startWebRTC() {
 
     pc.ontrack = function(event) {
       const video = el('live-video');
-      if (!video || peerConnection !== pc) return;
+      if (!video || signal.aborted) return;
       // Pion may deliver video and audio in separate ontrack callbacks. Keep
       // one stable MediaStream and only start playback for the video track;
       // replacing srcObject or calling play() again for a later audio track
@@ -1807,17 +1818,16 @@ async function startWebRTC() {
       // picture. Keep the connecting state and snapshot backdrop until the
       // browser presents an actual video frame.
       if (typeof video.requestVideoFrameCallback === 'function') {
-        video.requestVideoFrameCallback(function() {
-          markWebRTCVideoLive();
-        });
+        const id = video.requestVideoFrameCallback(markWebRTCVideoLive);
+        signal.addEventListener('abort', () => video.cancelVideoFrameCallback(id), { once: true });
       } else {
-        video.addEventListener('loadeddata', markWebRTCVideoLive, { once: true });
+        video.addEventListener('loadeddata', markWebRTCVideoLive, { once: true, signal });
       }
       requestMutedAutoplay(video);
     };
 
     pc.oniceconnectionstatechange = function() {
-      if (peerConnection !== pc) return;
+      if (signal.aborted) return;
       const state = pc.iceConnectionState;
       if (state === 'failed' || state === 'disconnected') {
         // A public iPhone connection often has no route to host candidates
@@ -1835,22 +1845,24 @@ async function startWebRTC() {
     };
 
     const offer = await pc.createOffer();
+    if (signal.aborted) return;
     await pc.setLocalDescription(offer);
-    if (peerConnection !== pc) return;
+    if (signal.aborted) return;
 
     const resp = await fetch('/api/cameras/' + encodeURIComponent(name) + '/webrtc/offer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify(pc.localDescription)
     });
 
     if (!resp.ok) throw new Error('Server returned ' + resp.status);
 
     const answer = await resp.json();
-    if (peerConnection !== pc) return;
+    if (signal.aborted) return;
     currentStream = 'webrtc';
     await pc.setRemoteDescription(new RTCSessionDescription(answer));
-    if (peerConnection !== pc) return;
+    if (signal.aborted) return;
 
     updateStreamButtons();
     startStreamStats();
@@ -1865,24 +1877,17 @@ async function startWebRTC() {
     }
     updateMuteButton(hasAudio);
 
-    // Signaling succeeded, but ICE can still silently fail (STUN-only across
-    // networks), leaving a connected-but-frameless black video. If no decoded
-    // frame arrives within the timeout, continue to the next real-video path.
-    clearWebRTCWatchdog();
-    webrtcWatchdogTimer = setTimeout(function() {
-      if (peerConnection === pc && currentStream === 'webrtc' && !firstVideoFrame) {
+    // Give the decoder its full startup window after signaling completes.
+    clearTimeout(session.watchdog);
+    if (!session.hasFrame) {
+      session.watchdog = setTimeout(function() {
         fallbackToNextVideo('WebRTC produced no video frames');
-      }
-    }, WEBRTC_WATCHDOG_TIMEOUT_MS);
-  } catch (err) {
-    if (attemptedPeer && peerConnection !== attemptedPeer) return;
-    console.error('WebRTC error:', err);
-    if (isIOSWebKit() || needsLiveAudio) {
-      fallbackToNextVideo('Live connection failed; retrying video and audio');
-    } else {
-      stopStream();
-      startMJPEG();
+      }, WEBRTC_WATCHDOG_TIMEOUT_MS);
     }
+  } catch (err) {
+    if (signal.aborted) return;
+    console.error('WebRTC error:', err);
+    fallbackToNextVideo();
   }
 }
 
@@ -2348,6 +2353,7 @@ function initVideoScrubber() {
 
 function waitingForLiveVideo() {
   return !currentStream || (currentStream === 'mse' && !mseHasDecodedFrame) ||
+    (currentStream === 'webrtc' && (!webRTCSession || !webRTCSession.hasFrame)) ||
     (currentStream === 'hls' && !nativeHLSHasDecodedFrame);
 }
 
@@ -2459,12 +2465,13 @@ function stopStream() {
     viewport.classList.remove('live-snapshot-fallback');
   }
 
-  clearWebRTCWatchdog();
   clearMJPEGWatchdog();
   clearNativeHLS();
-  if (peerConnection) {
-    peerConnection.close();
-    peerConnection = null;
+  if (webRTCSession) {
+    clearTimeout(webRTCSession.watchdog);
+    webRTCSession.controller.abort();
+    if (webRTCSession.peer) webRTCSession.peer.close();
+    webRTCSession = null;
   }
 
   const video = el('live-video');
@@ -2557,7 +2564,8 @@ function updateStreamStats() {
   var video = el('live-video');
   if (!statsEl || !video) return;
   if (currentStream === 'mse') return; // MSE has its own stats via startMSEStats
-  if (currentStream !== 'webrtc' || !peerConnection) return;
+  const session = webRTCSession;
+  if (currentStream !== 'webrtc' || !session || !session.peer) return;
 
   // Get resolution from the video element
   var w = video.videoWidth;
@@ -2566,7 +2574,8 @@ function updateStreamStats() {
     updateStreamBadge(w + '×' + h);
   }
 
-  peerConnection.getStats().then(function(stats) {
+  session.peer.getStats().then(function(stats) {
+    if (session !== webRTCSession) return;
     var parts = [];
 
     stats.forEach(function(report) {
@@ -6753,11 +6762,8 @@ var webrtcMaxReconnect = 3;
 var webrtcReconnectTimer = null;
 
 function webrtcAutoReconnect() {
-  // Strict cap evaluated from a counter reset only by a genuine ICE
-  // 'connected' event (see oniceconnectionstatechange). The reset is
-  // restricted to that event because SDP signaling success predates ICE
-  // connectivity: a STUN-only camera that answers every SDP offer but never
-  // connects ICE must still reach this cap and fall through to MJPEG.
+  // Only a displayed picture resets the budget. A peer can complete
+  // signaling and connect ICE while still delivering no usable video.
   if (nextWebrtcAction({ attempts: webrtcReconnectAttempts, maxAttempts: webrtcMaxReconnect }) === 'fallback') {
     toast(needsLiveAudio ? 'Reconnecting video and audio' : 'Reconnecting live', 'error');
     webrtcReconnectAttempts = 0;

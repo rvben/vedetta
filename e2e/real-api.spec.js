@@ -75,6 +75,43 @@ test('recording seeks follow the camera clock across gaps and continue at the ho
   await expect.poll(() => Array.from(starts)).toEqual([start, '2026-06-10T13:00:00.000Z']);
 });
 
+test('late WebRTC configuration cannot take over a playing recording', async ({ page }) => {
+  await signIn(page);
+  // Hold the configuration deadline while the real media decoder starts.
+  // The media clock advances independently of the page timers.
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 60000);
+  // A camera with live audio starts WebRTC before any other transport.
+  await page.route('**/api/cameras/seek', route => route.fulfill({
+    json: { name: 'seek', online: true, sleeping: false, cry: { enabled: true } },
+  }));
+  let config;
+  await page.route('**/api/streaming/ice-servers', route => { config = route; });
+  let offers = 0;
+  await page.route('**/api/cameras/seek/webrtc/offer', route => {
+    offers++;
+    return route.fulfill({ status: 503 });
+  });
+  await page.goto('/camera.html?name=seek');
+  await expect(page.locator('#stream-connecting')).toBeVisible();
+  await expect.poll(() => !!config).toBe(true);
+  await page.evaluate(() => window.startPlayback(new Date('2026-06-10T12:00:00Z')));
+  const video = page.locator('#live-video');
+  await expect.poll(async () => {
+    await page.clock.runFor(100);
+    return video.evaluate(v => v.currentTime);
+  }, { timeout: 15000 }).toBeGreaterThan(0);
+  const position = await video.evaluate(v => v.currentTime);
+  const response = page.waitForResponse('**/api/streaming/ice-servers');
+  await config.fulfill({ json: { ice_servers: [] } });
+  await (await response).finished();
+  await page.clock.resume();
+  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(position + 0.5);
+  await expect(page.locator('#stream-connecting')).toBeHidden();
+  expect(offers).toBe(0);
+});
+
 test('real event evidence decodes H.264 and downloads the exact clip', async ({ page }) => {
   await signIn(page);
   await page.goto('/event.html?id=browser-event');

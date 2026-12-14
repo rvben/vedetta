@@ -16,7 +16,14 @@ module.exports = defineConfig({
   projects: [
     { name: 'chromium-desktop', use: { ...devices['Desktop Chrome'] } },
     { name: 'webkit-desktop', use: { ...devices['Desktop Safari'] } },
-    { name: 'firefox-desktop', use: { ...devices['Desktop Firefox'] } },
+    {
+      name: 'firefox-desktop',
+      use: {
+        ...devices['Desktop Firefox'],
+        // Let two peers in the same browser exchange video without a STUN server.
+        launchOptions: { firefoxUserPrefs: { 'media.peerconnection.ice.loopback': true } },
+      },
+    },
     {
       name: 'chromium-mobile',
       use: { ...devices['Pixel 7'] },

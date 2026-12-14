@@ -9,6 +9,8 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/sdpunmarshaler"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/pion/rtp"
 )
 
@@ -16,7 +18,7 @@ func describeH264(s *Source, sps, pps []byte) {
 	s.extractTracks(&description.Session{Medias: []*description.Media{{
 		Type:    description.MediaTypeVideo,
 		Formats: []format.Format{&format.H264{PayloadTyp: 96, SPS: sps, PPS: pps}},
-	}}})
+	}}}, nil)
 }
 
 func TestVideoTrackSnapshotWhileLearningParameters(t *testing.T) {
@@ -122,7 +124,7 @@ func TestReconnectDropsTracksOmittedFromNewDescription(t *testing.T) {
 		t.Error("video-only SDP retained the previous audio track")
 	}
 	s.notifyDisconnect()
-	s.extractTracks(&description.Session{})
+	s.extractTracks(&description.Session{}, nil)
 	if s.VideoTrack() != nil {
 		t.Error("SDP without H264 retained the previous video track")
 	}
@@ -146,4 +148,38 @@ func TestWaitForVideoParamsRecoversFromShortSPS(t *testing.T) {
 			t.Fatal("truncated SPS prevented learning a usable pair")
 		}
 	})
+}
+
+func TestAACExtensionTrack(t *testing.T) {
+	s := NewSource("rtsp://camera.invalid/stream")
+	f := &format.MPEG4Audio{PayloadTyp: 97, Config: &mpeg4audio.AudioSpecificConfig{
+		Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 24000, ChannelConfig: 1,
+		ExtensionType: mpeg4audio.ObjectTypeSBR, ExtensionSampleRate: 48000,
+	}}
+	s.extractTracks(&description.Session{Medias: []*description.Media{{
+		Type: description.MediaTypeAudio, Formats: []format.Format{f},
+	}}}, nil)
+	if tr := s.AudioTrack(); tr == nil || tr.ClockRate != 24000 || tr.AACRTPRate != 48000 {
+		t.Fatalf("lost AAC core or extension clock for %s: %+v", f.RTPMap(), tr)
+	}
+}
+
+func TestAACImplicitExtensionTrack(t *testing.T) {
+	body := []byte("v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=Camera\r\nt=0 0\r\n" +
+		"m=video 0 RTP/AVP 97\r\na=rtpmap:97 H264/90000\r\n" +
+		"m=audio 0 RTP/AVP 97\r\na=rtpmap:97 MPEG4-GENERIC/48000/1\r\n" +
+		"a=fmtp:97 mode=AAC-hbr;config=1308;sizelength=13;indexlength=3;indexdeltalength=3\r\n")
+	parsed, err := sdpunmarshaler.Unmarshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var desc description.Session
+	if err := desc.Unmarshal2(parsed); err != nil {
+		t.Fatal(err)
+	}
+	s := NewSource("rtsp://camera.invalid/stream")
+	s.extractTracks(&desc, body)
+	if tr := s.AudioTrack(); tr == nil || tr.ClockRate != 24000 || tr.AACRTPRate != 48000 {
+		t.Fatalf("want 24 kHz core and 48 kHz RTP clock, got %+v", tr)
+	}
 }

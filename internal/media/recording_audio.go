@@ -1,11 +1,13 @@
 package media
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"time"
 
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpmpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
 	"github.com/pion/rtp"
 	"github.com/rvben/vedetta/internal/aac"
@@ -41,9 +43,16 @@ func (sw *SegmentWriter) discardAudioBefore(cut time.Time) {
 // A zero cutoff releases the entire queue. Reuse its backing array
 // across pictures without retaining the processed packet buffers.
 func (sw *SegmentWriter) flushAudioBefore(cut time.Time) error {
+	end := 0
+	for end < len(sw.queuedAudio) && (cut.IsZero() || sw.queuedAudio[end].received.Before(cut)) {
+		end++
+	}
+	if sw.aacDecoder != nil {
+		orderAAC(sw.queuedAudio[:end])
+	}
 	var err error
 	n := 0
-	for n < len(sw.queuedAudio) && (cut.IsZero() || sw.queuedAudio[n].received.Before(cut)) {
+	for n < end {
 		pkt := sw.queuedAudio[n].packet
 		n++
 		if err = sw.writeAudio(pkt); err != nil {
@@ -66,10 +75,6 @@ type recordingAudio struct {
 	skip           int
 	input, written uint64
 	base           uint64
-	// lead is how far, in RTP clock units, the timestamps of the current run
-	// have advanced beyond the samples it received.
-	lead     int64
-	previous *rtp.Packet
 }
 
 func newRecordingAudio(track *rtsp.TrackInfo) (*recordingAudio, error) {
@@ -93,7 +98,6 @@ func (r *recordingAudio) restart(base uint64) error {
 	r.skip = enc.Delay() / 1024
 	r.input = 0
 	r.written = 0
-	r.lead = 0
 	r.base = base
 	return nil
 }
@@ -174,57 +178,26 @@ func (sw *SegmentWriter) writeG711Audio(pkt *rtp.Packet) error {
 	if r.encoder == nil {
 		return nil
 	}
-	if r.previous == nil {
-		r.base = sw.videoDTS * recordingAudioRate / uint64(sw.videoTimeScale)
-	} else {
-		seq := int16(pkt.SequenceNumber - r.previous.SequenceNumber)
-		if pkt.SSRC == r.previous.SSRC && seq <= 0 && seq >= -64 {
+	if sw.audioClock.stale(pkt) {
+		return nil
+	}
+	first := sw.audioClock.samples == 0
+	next, restart := sw.positionAudio(pkt, pkt.SequenceNumber, len(pkt.Payload), sw.videoInAudioTicks())
+	if first {
+		r.base = next
+	} else if restart {
+		sw.finishRecordingAudio()
+		if err := sw.flushVideoPrefix(true); err != nil {
+			return err
+		}
+		if sw.audioErr != nil {
 			return nil
 		}
-		step := int64(int32(pkt.Timestamp - r.previous.Timestamp))
-		sameSource := pkt.SSRC == r.previous.SSRC
-		inOrder := sameSource && seq == 1
-		maxLead := int64(r.track.ClockRate) * recordingAudioMaxLeadMs / 1000
-		clockReset := step > int64(r.track.ClockRate*10)
-		// gap is the audio missing before this packet. After a loss it is what
-		// the timestamp step leaves beyond the previous packet's samples.
-		gap := step - int64(len(r.previous.Payload))
-		if inOrder {
-			// Nothing was lost, so the samples are continuous whatever each
-			// timestamp says: only the lead accumulated over the run can show
-			// missing audio. A clock that steps back starts a new measurement.
-			r.lead += gap
-			if step < -maxLead {
-				r.lead = 0
-			}
-			gap = r.lead
-		}
-		if !inOrder || gap > maxLead || clockReset {
-			next := r.base + r.input
-			if sameSource && gap >= 0 && !clockReset {
-				next += uint64(gap) * uint64(r.factor)
-			} else {
-				video := sw.videoDTS * recordingAudioRate / uint64(sw.videoTimeScale)
-				if video > next {
-					next = video
-				}
-			}
-			sw.finishRecordingAudio()
-			if err := sw.flushVideoPrefix(true); err != nil {
-				return err
-			}
-			if sw.audioErr != nil {
-				return nil
-			}
-			if err := r.restart(next); err != nil {
-				sw.failAudio(err)
-				return nil
-			}
+		if err := r.restart(next); err != nil {
+			sw.failAudio(err)
+			return nil
 		}
 	}
-	// Keep only header and packet length for continuity checks; don't retain
-	// caller-owned RTP payloads after returning.
-	r.previous = &rtp.Packet{Header: pkt.Header, Payload: make([]byte, len(pkt.Payload))}
 	r.input += uint64(len(pkt.Payload) * r.factor)
 	frames, err := r.encoder.Encode(r.resampler.Process(audio.DecodeG711(pkt.Payload, r.track.Codec == "PCMA")))
 	if err != nil {
@@ -232,5 +205,170 @@ func (sw *SegmentWriter) writeG711Audio(pkt *rtp.Packet) error {
 		return nil
 	}
 	sw.appendEncodedAudio(frames)
+	return sw.capPendingPart()
+}
+
+// Both codecs measure loss in RTP ticks. An AAC packet can contain
+// several frames, and a single frame can span several sequence numbers.
+type recordingAudioClock struct {
+	seq             uint16
+	suspectSeq      uint16
+	suspect         bool
+	timestamp, ssrc uint32
+	samples         int
+	lead            int64 // ticks by which the sender clock leads the received samples
+}
+
+const audioReorderWindow = 64
+
+func (c *recordingAudioClock) stale(pkt *rtp.Packet) bool {
+	diff := int16(pkt.SequenceNumber - c.seq)
+	if c.samples == 0 || pkt.SSRC != c.ssrc || diff > 0 {
+		return false
+	}
+	// A lone packet far behind both counters can be an old duplicate.
+	// Require its successor before accepting a new sequence on this source.
+	if c.suspect && pkt.SequenceNumber == c.suspectSeq+1 {
+		c.suspectSeq = pkt.SequenceNumber
+		return false
+	}
+	if diff >= -audioReorderWindow {
+		return true
+	}
+	if int32(pkt.Timestamp-c.timestamp) > 0 {
+		return false
+	}
+	c.suspectSeq, c.suspect = pkt.SequenceNumber, true
+	return true
+}
+
+func (sw *SegmentWriter) videoInAudioTicks() uint64 {
+	return sw.videoDTS * uint64(sw.audioTimeScale) / uint64(sw.videoTimeScale)
+}
+
+// positionAudio returns the new run's start in output ticks and whether an
+// existing run must end. Only complete, successfully decoded packets count.
+func (sw *SegmentWriter) positionAudio(pkt *rtp.Packet, firstSeq uint16, samples int, video uint64) (uint64, bool) {
+	c := &sw.audioClock
+	end := sw.audioDTS
+	rate := sw.audioRTPRate
+	if r := sw.recordingAudio; r != nil {
+		// G.711 input includes samples still buffered by the encoder.
+		end = r.base + r.input
+	} else if rate != int(sw.audioTimeScale) {
+		// HE-AAC timestamps use the extension clock. Measure the entire
+		// run in RTP ticks so odd timestamp steps can cancel exactly.
+		samples = samples * rate / int(sw.audioTimeScale)
+	}
+	prev := *c
+	*c = recordingAudioClock{seq: pkt.SequenceNumber, timestamp: pkt.Timestamp, ssrc: pkt.SSRC, samples: samples}
+	if prev.samples == 0 {
+		return video, false
+	}
+	step := int64(int32(pkt.Timestamp - prev.timestamp))
+	if pkt.SSRC != prev.ssrc || step > int64(rate)*10 {
+		return max(end, video), true
+	}
+	gap := step - int64(prev.samples)
+	if firstSeq == prev.seq+1 {
+		// For consecutive packets tolerate wall-clock jitter. A backward
+		// clock step starts a new measurement without losing any samples.
+		limit := int64(rate) * recordingAudioMaxLeadMs / 1000
+		if step < -limit {
+			return end, false
+		}
+		gap += prev.lead
+		if gap <= limit {
+			c.lead = gap
+			return end, false
+		}
+	} else if sw.recordingAudio == nil {
+		// Native AAC keeps the original sample timeline across loss.
+		// Jitter on the last packet must not shift the next run.
+		gap += prev.lead
+	}
+	if gap < 0 {
+		return max(end, video), true
+	}
+	return end + uint64(gap)*uint64(sw.audioTimeScale)/uint64(rate), true
+}
+
+// Only reorder packets already assigned to the same picture. A source
+// change or a large sequence jump starts a separate run.
+func orderAAC(queue []timedAudio) {
+	for i := 1; i < len(queue); i++ {
+		for j := i; j > 0; j-- {
+			a, b := queue[j-1].packet, queue[j].packet
+			diff := int16(a.SequenceNumber - b.SequenceNumber)
+			if a.SSRC != b.SSRC || diff <= 0 || diff > audioReorderWindow {
+				break
+			}
+			queue[j-1], queue[j] = queue[j], queue[j-1]
+		}
+	}
+}
+
+type aacFragment struct {
+	firstSeq, lastSeq uint16
+	timestamp, ssrc   uint32
+	video             uint64
+}
+
+func (sw *SegmentWriter) writeAAC(pkt *rtp.Packet) error {
+	if sw.audioClock.stale(pkt) {
+		return nil
+	}
+	firstSeq, video := pkt.SequenceNumber, sw.videoInAudioTicks()
+	if f := sw.aacFragment; f != nil {
+		diff := int16(pkt.SequenceNumber - f.lastSeq)
+		if pkt.SSRC == f.ssrc && diff <= 0 && diff >= -audioReorderWindow {
+			return nil
+		}
+		if pkt.SSRC == f.ssrc && diff == 1 && pkt.Timestamp == f.timestamp {
+			firstSeq, video = f.firstSeq, f.video
+		} else {
+			// Discard the incomplete frame before feeding the next packet.
+			// Otherwise the decoder consumes it as a failed continuation.
+			dec, err := sw.aacFormat.CreateDecoder()
+			if err != nil {
+				sw.failAudio(err)
+				return nil
+			}
+			sw.aacDecoder = dec
+		}
+		sw.aacFragment = nil
+	}
+	aus, err := sw.aacDecoder.Decode(pkt)
+	if errors.Is(err, rtpmpeg4audio.ErrMorePacketsNeeded) {
+		sw.aacFragment = &aacFragment{firstSeq, pkt.SequenceNumber, pkt.Timestamp, pkt.SSRC, video}
+		return nil
+	}
+	if err != nil {
+		return nil
+	}
+	next, _ := sw.positionAudio(pkt, firstSeq, len(aus)*1024, video)
+	if next != sw.audioDTS {
+		if len(sw.pendingAudioSamples) > 0 {
+			if err := sw.flushVideoPrefix(true); err != nil {
+				return err
+			}
+		}
+		sw.audioDTS = next
+	}
+	for _, au := range aus {
+		sample := &fmp4.Sample{
+			Duration: 1024, // Standard AAC frame size in samples
+			Payload:  au,
+		}
+
+		if len(sw.pendingAudioSamples) == 0 {
+			sw.pendingAudioDTS = sw.audioDTS
+		}
+
+		sw.pendingAudioSamples = append(sw.pendingAudioSamples, sample)
+		sw.pendingBytes += len(sample.Payload)
+		sw.audioDTS += 1024
+	}
+
 	return sw.capPendingPart()
 }

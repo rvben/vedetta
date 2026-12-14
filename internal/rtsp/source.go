@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"runtime/debug"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/sdpunmarshaler"
 	"github.com/pion/rtp"
 
 	"github.com/rvben/vedetta/internal/backoff"
@@ -563,12 +566,12 @@ func (s *Source) connectOnce(ctx context.Context) error {
 	}
 	defer client.Close()
 
-	desc, _, err := client.Describe(u)
+	desc, res, err := client.Describe(u)
 	if err != nil {
 		return err
 	}
 
-	s.extractTracks(desc)
+	s.extractTracks(desc, res.Body)
 
 	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
 		return err
@@ -614,13 +617,46 @@ func (s *Source) connectOnce(ctx context.Context) error {
 	}
 }
 
-func (s *Source) extractTracks(desc *description.Session) {
+// MPEG4Audio.ClockRate reports the AAC core rate. With implicit SBR
+// only the original rtpmap identifies the faster transport clock.
+// Payload numbers can repeat in different media sections.
+func aacRTPRate(body []byte, media int, f *format.MPEG4Audio) int {
+	fallback := f.Config.ExtensionSampleRate
+	if fallback == 0 {
+		fallback = f.ClockRate()
+	}
+	if len(body) == 0 {
+		return fallback
+	}
+	parsed, err := sdpunmarshaler.Unmarshal(body)
+	if err != nil || media >= len(parsed.MediaDescriptions) {
+		return fallback
+	}
+	pt := strconv.Itoa(int(f.PayloadType()))
+	for _, attr := range parsed.MediaDescriptions[media].Attributes {
+		if attr.Key != "rtpmap" {
+			continue
+		}
+		fields := strings.Fields(attr.Value)
+		if len(fields) != 2 || fields[0] != pt {
+			continue
+		}
+		_, clock, _ := strings.Cut(fields[1], "/")
+		value, _, _ := strings.Cut(clock, "/")
+		if rate, err := strconv.Atoi(value); err == nil && (rate == f.ClockRate() || rate == 2*f.ClockRate()) {
+			return rate
+		}
+	}
+	return fallback
+}
+
+func (s *Source) extractTracks(desc *description.Session, body []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.tracksStale = false
 	s.videoTrack, s.audioTrack = nil, nil
-	for _, media := range desc.Medias {
+	for i, media := range desc.Medias {
 		for _, forma := range media.Formats {
 			switch f := forma.(type) {
 			case *format.H264:
@@ -653,6 +689,7 @@ func (s *Source) extractTracks(desc *description.Session) {
 					ClockRate:    f.ClockRate(),
 					PayloadType:  f.PayloadType(),
 					ChannelCount: channels,
+					AACRTPRate:   aacRTPRate(body, i, f),
 				}
 
 			case *format.G711:

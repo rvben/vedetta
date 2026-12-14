@@ -212,7 +212,7 @@ func TestSegmentWriter_AACWhileSplitWaitsForVideo(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs, _ := audioRuns(t, sw.path)
-	if want := [][2]uint64{{0, packets * 1024}}; !slices.Equal(runs, want) {
+	if want := [][2]uint64{{1024, packets * 1024}}; !slices.Equal(runs, want) {
 		t.Fatalf("audio runs %v, want %v", runs, want)
 	}
 }

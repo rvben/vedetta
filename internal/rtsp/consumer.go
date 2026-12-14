@@ -13,6 +13,7 @@ type Consumer interface {
 type TrackInfo struct {
 	Codec        string // "H264", "AAC", "PCMA", etc.
 	ClockRate    int
+	AACRTPRate   int // AAC transport clock, which can differ from the core rate
 	IsVideo      bool
 	PayloadType  uint8  // RTP payload type from upstream SDP
 	SPS, PPS     []byte // H264-specific

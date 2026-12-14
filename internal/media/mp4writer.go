@@ -99,9 +99,12 @@ type SegmentWriter struct {
 	videoPPS    []byte
 
 	aacFormat      *format.MPEG4Audio
+	audioRTPRate   int
 	aacDecoder     *rtpmpeg4audio.Decoder
 	aacConfig      *mpeg4audio.AudioSpecificConfig
 	recordingAudio *recordingAudio
+	audioClock     recordingAudioClock
+	aacFragment    *aacFragment
 	audioErr       error
 	queuedAudio    []timedAudio
 
@@ -184,9 +187,15 @@ func newSegmentWriter(f *os.File, path string, video, audio *rtsp.TrackInfo) (*S
 		sw.h264Decoder = rtsp.NewH264AccessUnitDecoder(dec)
 	}
 
-	if audio != nil && audio.Codec == "AAC" {
+	if audio != nil && audio.Codec == "AAC" && audio.ClockRate <= 0 {
+		sw.failAudio(fmt.Errorf("invalid AAC clock rate: %d", audio.ClockRate))
+	} else if audio != nil && audio.Codec == "AAC" {
 		sw.hasAudio = true
 		sw.audioTimeScale = uint32(audio.ClockRate)
+		sw.audioRTPRate = audio.ClockRate
+		if audio.AACRTPRate > 0 {
+			sw.audioRTPRate = audio.AACRTPRate
+		}
 
 		channels := audio.ChannelCount
 		if channels <= 0 {
@@ -230,6 +239,7 @@ func newSegmentWriter(f *os.File, path string, video, audio *rtsp.TrackInfo) (*S
 			sw.recordingAudio = r
 			sw.hasAudio = true
 			sw.audioTimeScale = recordingAudioRate
+			sw.audioRTPRate = audio.ClockRate
 			sw.aacConfig = &mpeg4audio.AudioSpecificConfig{Type: mpeg4audio.ObjectTypeAACLC, SampleRate: recordingAudioRate, ChannelConfig: 1}
 		}
 	}
@@ -497,7 +507,7 @@ func (sw *SegmentWriter) writeVideoAccessUnit(au [][]byte, sampleDuration uint32
 
 	// The completed picture owns the audio up to the first packet of
 	// the next one. Release it before advancing the video clock so that
-	// late G.711 starts at its arrival position. Close has no next picture.
+	// late audio starts at its arrival position. Close has no next picture.
 	if len(sw.queuedAudio) > 0 {
 		cut := sw.pendingVideoTime
 		if sampleTime.Equal(cut) {
@@ -606,27 +616,7 @@ func (sw *SegmentWriter) writeAudio(pkt *rtp.Packet) error {
 	if sw.recordingAudio != nil {
 		return sw.writeG711Audio(pkt)
 	}
-	aus, err := sw.aacDecoder.Decode(pkt)
-	if err != nil {
-		return nil
-	}
-
-	for _, au := range aus {
-		sample := &fmp4.Sample{
-			Duration: 1024, // Standard AAC frame size in samples
-			Payload:  au,
-		}
-
-		if len(sw.pendingAudioSamples) == 0 {
-			sw.pendingAudioDTS = sw.audioDTS
-		}
-
-		sw.pendingAudioSamples = append(sw.pendingAudioSamples, sample)
-		sw.pendingBytes += len(sample.Payload)
-		sw.audioDTS += 1024
-	}
-
-	return sw.capPendingPart()
+	return sw.writeAAC(pkt)
 }
 
 // StartTime returns the wall-clock time recording actually began: the arrival

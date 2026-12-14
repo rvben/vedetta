@@ -646,7 +646,7 @@ func TestHandleDashboardStatsPartial(t *testing.T) {
 	if len(body) == 0 {
 		t.Error("response body is empty")
 	}
-	if !contains(body, `<a class="dash-stat" href="/events.html"><span class="stat-value">`) || !contains(body, " today</a>") {
+	if !contains(body, `<a class="dash-stat" href="/events"><span class="stat-value">`) || !contains(body, " today</a>") {
 		t.Error("response missing the events today figure")
 	}
 	if !contains(body, "</span> stored</a>") {
@@ -1850,52 +1850,38 @@ func TestHandleSegment_NotFound(t *testing.T) {
 	}
 }
 
-// --- Extensionless redirect and app-shell 404 ---
-
-func TestExtensionlessRedirect_Settings(t *testing.T) {
+func TestCleanPageURLs(t *testing.T) {
 	srv, _ := newTestServer(t)
-
-	req := httptest.NewRequest(http.MethodGet, "/settings", nil)
-	w := httptest.NewRecorder()
-	srv.mux.ServeHTTP(w, req)
-
-	if w.Code != http.StatusMovedPermanently {
-		t.Fatalf("GET /settings: status = %d, want %d", w.Code, http.StatusMovedPermanently)
+	pages, err := staticFiles.ReadDir("static")
+	if err != nil {
+		t.Fatal(err)
 	}
-	loc := w.Header().Get("Location")
-	if loc != "/settings.html" {
-		t.Errorf("Location = %q, want %q", loc, "/settings.html")
-	}
-}
-
-func TestExtensionlessRedirect_KnownPages(t *testing.T) {
-	srv, _ := newTestServer(t)
-
-	pages := []struct {
-		path    string
-		wantLoc string
-	}{
-		{"/events", "/events.html"},
-		{"/activity", "/activity.html"},
-		{"/doorbell-answer", "/doorbell-answer.html"},
-		{"/recordings", "/recordings.html"},
-		{"/people", "/people.html"},
-		{"/objects", "/objects.html"},
-		{"/camera", "/camera.html"},
-	}
-
-	for _, tt := range pages {
-		req := httptest.NewRequest(http.MethodGet, tt.path, nil)
-		w := httptest.NewRecorder()
-		srv.mux.ServeHTTP(w, req)
-
-		if w.Code != http.StatusMovedPermanently {
-			t.Errorf("GET %s: status = %d, want %d", tt.path, w.Code, http.StatusMovedPermanently)
+	for _, page := range pages {
+		name, ok := strings.CutSuffix(page.Name(), ".html")
+		if !ok {
 			continue
 		}
-		loc := w.Header().Get("Location")
-		if loc != tt.wantLoc {
-			t.Errorf("GET %s: Location = %q, want %q", tt.path, loc, tt.wantLoc)
+		want, err := staticFiles.ReadFile("static/" + page.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths := []string{"/" + name, "/" + page.Name()}
+		if name == "index" {
+			paths = []string{"/"}
+		}
+		for _, path := range paths {
+			t.Run(path, func(t *testing.T) {
+				target := path + "?id=act_1&name=front%20door"
+				req := httptest.NewRequest(http.MethodGet, target, nil)
+				w := httptest.NewRecorder()
+				srv.mux.ServeHTTP(w, req)
+				if w.Code != http.StatusOK || w.Body.String() != string(want) {
+					t.Fatalf("GET %s: expected embedded %s, got %d Location %q", target, page.Name(), w.Code, w.Header().Get("Location"))
+				}
+				if req.URL.RequestURI() != target {
+					t.Errorf("request changed to %s", req.URL.RequestURI())
+				}
+			})
 		}
 	}
 }

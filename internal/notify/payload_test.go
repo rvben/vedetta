@@ -43,7 +43,7 @@ func TestBuildPayload_WithSnapshot(t *testing.T) {
 	if !strings.Contains(got["body"].(string), "Person") || !strings.Contains(got["body"].(string), "18:42 UTC") {
 		t.Errorf("body = %v", got["body"])
 	}
-	if got["url"] != "/event.html?id=front-t91-1712847123456" {
+	if got["url"] != "/event?id=front-t91-1712847123456" {
 		t.Errorf("url = %v", got["url"])
 	}
 	image, _ := got["image"].(string)
@@ -125,7 +125,7 @@ func TestBuildActivityPayload(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["title"] != "Front Door" || got["url"] != "/activity.html?id=act_front-1" {
+	if got["title"] != "Front Door" || got["url"] != "/activity?id=act_front-1" {
 		t.Fatalf("activity payload = %s", data)
 	}
 	if got["tag"] != "activity:act_front-1" {
@@ -146,7 +146,7 @@ func TestBuildTestPayloadUsesSignedSnapshotWhenAvailable(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["title"] != "Vedetta notification test" || got["url"] != "/settings.html" {
+	if got["title"] != "Vedetta notification test" || got["url"] != "/settings" {
 		t.Fatalf("test payload = %s", data)
 	}
 	if body, _ := got["body"].(string); body != "Notifications are working · Front Door" {

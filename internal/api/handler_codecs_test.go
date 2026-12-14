@@ -291,7 +291,7 @@ func TestSetupPageIncludesOpenH264InstallUI(t *testing.T) {
 	db := setupTestDB(t)
 	server := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db, t.TempDir()+"/config.yml", make(chan struct{}))
 
-	req := httptest.NewRequest(http.MethodGet, "/setup.html", nil)
+	req := httptest.NewRequest(http.MethodGet, "/setup", nil)
 	w := httptest.NewRecorder()
 	server.mux.ServeHTTP(w, req)
 

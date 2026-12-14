@@ -34,7 +34,7 @@ func BuildPayload(ev camera.Event, signer *SnapshotSigner) []byte {
 	p := pushPayload{
 		Title: friendlyCameraName(ev.CameraName),
 		Body:  fmt.Sprintf("%s detected · %s UTC", titleCase(ev.Label), ev.Timestamp.UTC().Format("15:04")),
-		URL:   fmt.Sprintf("/event.html?id=%s", ev.ID),
+		URL:   fmt.Sprintf("/event?id=%s", ev.ID),
 		Tag:   fmt.Sprintf("%s:%s", ev.CameraName, ev.Label),
 		TS:    ev.Timestamp.UTC().Unix(),
 	}
@@ -51,7 +51,7 @@ func BuildPayload(ev camera.Event, signer *SnapshotSigner) []byte {
 		p.Title = "Crying heard"
 		p.Body = friendlyCameraName(ev.CameraName) + " · Open to listen"
 		p.Tag = ev.CameraName + ":cry"
-		p.URL = "/camera.html?name=" + url.QueryEscape(ev.CameraName)
+		p.URL = "/camera?name=" + url.QueryEscape(ev.CameraName)
 	}
 	if ev.SnapshotAvailable && signer != nil {
 		p.Image = signer.Sign(ev.ID)
@@ -88,7 +88,7 @@ func BuildActivityPayload(activity storage.Activity, signer *SnapshotSigner) []b
 		Title: friendlyCameraName(activity.CameraName),
 		Body: fmt.Sprintf("%s · %d %s · %s UTC", labelSummary, activity.EventCount, evidence,
 			activity.StartTime.UTC().Format("15:04")),
-		URL: "/activity.html?id=" + url.QueryEscape(activity.ID),
+		URL: "/activity?id=" + url.QueryEscape(activity.ID),
 		Tag: "activity:" + activity.ID,
 		TS:  activity.StartTime.UTC().Unix(),
 	}
@@ -123,7 +123,7 @@ func BuildCryStatusPayload(n cry.OutageNotice) []byte {
 	p := pushPayload{
 		Title: "Crying alerts are not working",
 		Body:  friendlyCameraName(n.Camera) + " · " + n.Reason,
-		URL:   "/camera.html?name=" + url.QueryEscape(n.Camera),
+		URL:   "/camera?name=" + url.QueryEscape(n.Camera),
 		Tag:   n.Camera + ":cry-status",
 		TS:    n.At.UTC().Unix(),
 	}
@@ -170,7 +170,7 @@ func roughDuration(d time.Duration) string {
 }
 
 func doorbellAnswerURL(cameraName, eventID string) string {
-	return "/doorbell-answer.html?camera=" + url.QueryEscape(cameraName) + "&event=" + url.QueryEscape(eventID)
+	return "/doorbell-answer?camera=" + url.QueryEscape(cameraName) + "&event=" + url.QueryEscape(eventID)
 }
 
 // BuildTestPayload produces the operator-requested delivery check. When a
@@ -181,7 +181,7 @@ func BuildTestPayload(cameraName, snapshotEventID string, at time.Time, signer *
 	p := pushPayload{
 		Title: "Vedetta notification test",
 		Body:  "Notifications are working · " + friendlyCameraName(cameraName),
-		URL:   "/settings.html",
+		URL:   "/settings",
 		Tag:   "vedetta-test",
 		TS:    at.UTC().Unix(),
 	}

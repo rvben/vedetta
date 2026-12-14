@@ -169,7 +169,7 @@ func TestAuthMiddleware_PWAAssetsArePublic(t *testing.T) {
 
 // The login page is shown to unauthenticated users and loads /safehref.js to
 // sanitize its post-login redirect target. That script must therefore bypass
-// auth; otherwise the unauthenticated browser gets a 302 to /login.html instead
+// auth; otherwise the unauthenticated browser gets a 302 to /login instead
 // of the script, safeRedirectPath is undefined, and login cannot redirect.
 func TestAuthMiddleware_SafeHrefScriptIsPublic(t *testing.T) {
 	srv, _ := newTestServerAuth(t)

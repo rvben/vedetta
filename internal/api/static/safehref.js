@@ -1,5 +1,13 @@
 'use strict';
 
+// Old bookmarks and notifications may still name the HTML file. Replace the
+// current entry in place so a cached redirect from the clean URL cannot loop.
+if (typeof window !== 'undefined' && /^\/[a-z-]+\.html$/.test(window.location.pathname)) {
+  const pageURL = new URL(window.location.href);
+  pageURL.pathname = pageURL.pathname === '/index.html' ? '/' : pageURL.pathname.slice(0, -5);
+  window.history.replaceState(window.history.state, '', pageURL.href);
+}
+
 // sameOriginPath resolves an untrusted href against `origin` and returns it as
 // a same-origin path+query+hash, or null when the value would leave the
 // origin. Null means "do not navigate": the caller decides whether to
@@ -35,7 +43,7 @@ function sameOriginPath(raw, origin) {
 
 // safeRedirectPath sanitizes a post-login redirect target (the `next` query
 // param) so it can only ever point at a same-origin relative path. This blocks
-// open-redirect abuse where /login.html?next=https://evil.com would bounce an
+// open-redirect abuse where /login?next=https://evil.com would bounce an
 // authenticated victim off-site.
 //
 // `raw` is the untrusted value; `origin` is location.origin. The return value

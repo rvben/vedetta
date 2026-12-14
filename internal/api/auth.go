@@ -37,7 +37,7 @@ func authMiddleware(s *Server, next http.Handler) http.Handler {
 		}
 
 		// Login page: redirect if already authenticated, serve if not.
-		if r.URL.Path == "/login.html" {
+		if r.URL.Path == "/login" || r.URL.Path == "/login.html" {
 			if principal != nil {
 				http.Redirect(w, r, "/", http.StatusFound)
 				return
@@ -168,7 +168,7 @@ func handleUnauthorized(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next := r.URL.RequestURI()
-	http.Redirect(w, r, "/login.html?next="+url.QueryEscape(next), http.StatusFound)
+	http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusFound)
 }
 
 func principalFromContext(ctx context.Context) *auth.Principal {

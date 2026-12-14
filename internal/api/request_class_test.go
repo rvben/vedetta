@@ -46,7 +46,7 @@ func TestClassifyRequest(t *testing.T) {
 		{"/api/cameras", classOrdinary},
 		{"/api/cameras/front_door", classOrdinary},
 		{"/api/cameras/front_door/snapshot", classOrdinary},
-		{"/camera.html", classOrdinary},
+		{"/camera", classOrdinary},
 		{"/api/streaming/capabilities", classOrdinary},
 
 		// Signalling is a short POST that returns an answer immediately; the

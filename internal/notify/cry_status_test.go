@@ -47,7 +47,7 @@ func TestCryStatusPayloadSaysWhatStoppedAndWhere(t *testing.T) {
 	if p.Body != "Kids Bedroom 2 · Camera audio disconnected" {
 		t.Errorf("body = %q, want the camera and the reason", p.Body)
 	}
-	if p.URL != "/camera.html?name=kids_bedroom_2" {
+	if p.URL != "/camera?name=kids_bedroom_2" {
 		t.Errorf("url = %q, want the camera's live page", p.URL)
 	}
 	if p.TS != cryOutageAt.Unix() {
@@ -124,7 +124,7 @@ func TestPushoverSendsCryStatusAsTextToCryDestinations(t *testing.T) {
 	want := map[string]string{
 		"files": "0", "title": "Crying alerts are not working",
 		"message": "Nursery · Camera audio disconnected",
-		"url":     "https://vedetta.example.com/camera.html?name=nursery", "url_title": "Open Vedetta",
+		"url":     "https://vedetta.example.com/camera?name=nursery", "url_title": "Open Vedetta",
 		"timestamp": fmt.Sprint(cryOutageAt.Unix()),
 	}
 	for key, value := range want {

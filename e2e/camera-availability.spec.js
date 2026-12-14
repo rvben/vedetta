@@ -48,7 +48,7 @@ test('sleeping camera is explained immediately without starting live video', asy
     last_seen: new Date(Date.now() - 42 * 60 * 1000).toISOString(),
   });
 
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
 
   await expect(page.getByRole('status').filter({ hasText: 'Camera is sleeping' })).toBeVisible();
   await expect(page.getByText('This battery camera wakes when it detects motion.')).toBeVisible();
@@ -73,12 +73,12 @@ test('offline camera is actionable, preserves history, and recovers when online'
     stream_error: 'RTSP source is unreachable',
   });
 
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
 
   await expect(page.getByRole('status').filter({ hasText: 'Camera offline' })).toBeVisible();
   await expect(page.getByText('Vedetta can’t reach this camera.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveClass(/live-state-action-primary/);
-  await expect(page.getByRole('link', { name: 'View recordings' })).toHaveAttribute('href', '/recordings.html');
+  await expect(page.getByRole('link', { name: 'View recordings' })).toHaveAttribute('href', '/recordings');
   await page.getByText('Connection details', { exact: true }).click();
   await expect(page.getByText('RTSP source is unreachable')).toBeVisible();
   expect(mocked.liveRequests).toEqual([]);
@@ -125,7 +125,7 @@ test('status API failure is not blamed on the camera', async ({ page }) => {
     body: '',
   }));
 
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
 
   await expect(page.getByRole('status').filter({ hasText: 'Status unavailable' })).toBeVisible();
   await expect(page.getByText('Vedetta couldn’t check this camera.')).toBeVisible();
@@ -139,7 +139,7 @@ test('MSE waits for a picture before claiming live video', async ({ page, browse
   await page.routeWebSocket('**/api/cameras/test/mse/ws', socket => {
     socket.send('video/mp4; codecs="avc1.64000c"');
   });
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   await expect(page.locator('#live-video')).toHaveAttribute('src', /^blob:/);
   await expect(page.locator('#vc-time')).toHaveText('Loading…', { timeout: 1000 });
   await expect(page.locator('#btn-go-live')).not.toHaveClass(/is-live/);
@@ -161,7 +161,7 @@ for (const stage of ['handshake', 'status check']) {
       connections++;
       ws.onClose(() => { closed = true; });
     });
-    await page.goto('/camera.html?name=test');
+    await page.goto('/camera?name=test');
     await expect.poll(() => connections).toBe(1);
 
     let status;
@@ -205,7 +205,7 @@ test('a fragment arriving before updateend cannot overtake the queued keyframe',
   await page.routeWebSocket('**/api/cameras/test/mse/ws', ws => {
     ws.send('video/mp4; codecs="avc1.64000c"');
   });
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   await page.waitForFunction(() => window.testBuffer);
   const order = await page.evaluate(() => {
     function receive(id) {
@@ -230,7 +230,7 @@ test('a stalled WebRTC offer falls back to live HLS', async ({ page }) => {
   const camera = await mockCameraPage(page, { online: true, sleeping: false, cry: { enabled: true } });
   await page.route('**/api/cameras/test/webrtc/offer', () => {});
   await page.route('**/api/cameras/test/live.m3u8', () => {});
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   await expect.poll(() => camera.liveRequests.some(url => url.endsWith('/webrtc/offer'))).toBe(true);
   await page.clock.fastForward(6000);
   expect(camera.liveRequests.some(url => url.endsWith('/live.m3u8'))).toBe(false);
@@ -253,7 +253,7 @@ test('a WebRTC answer without a picture keeps the player connecting', async ({ p
     }, route.request().postDataJSON());
     await route.fulfill({ json: answer });
   });
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   await expect(page.locator('#stream-badge')).toContainText('WEBRTC');
   await expect(page.locator('#stream-connecting')).toBeVisible();
   await expect(page.locator('#vc-time')).toHaveText('Loading…', { timeout: 1000 });
@@ -272,7 +272,7 @@ test('returning to live retries a stalled WebRTC configuration lookup', async ({
   await page.route('**/api/cameras/test/webrtc/offer', () => { offers++; });
   await page.route('**/api/cameras/test/live.m3u8', () => {});
   await page.route('**/playback.m3u8?*', () => {});
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   await expect(page.locator('#stream-connecting')).toBeVisible();
   await expect.poll(() => lookups).toBe(1);
   await page.clock.fastForward(6000);
@@ -295,7 +295,7 @@ async function serveWebRTC(page, { audio = false, preferWebRTC = true } = {}) {
 test('a moving WebRTC picture stays live past the startup deadlines', async ({ page }) => {
   await page.clock.install();
   const camera = await serveWebRTC(page);
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   const video = page.locator('#live-video');
   await expect.poll(() => video.evaluate(v => v.currentTime), { timeout: 10000 }).toBeGreaterThan(0.25);
   await expect(page.locator('#stream-connecting')).toBeHidden();
@@ -318,7 +318,7 @@ test('frozen WebRTC video falls back while audio keeps playing', async ({ page, 
   const camera = await serveWebRTC(page, { audio: true });
   const playlists = () => camera.liveRequests.filter(url => url.endsWith('/live.m3u8'));
   await page.route('**/api/cameras/test/live.m3u8', () => {});
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   const video = page.locator('#live-video');
   await expect.poll(() => video.evaluate(v => v.getVideoPlaybackQuality().totalVideoFrames)).toBeGreaterThan(5);
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
@@ -363,7 +363,7 @@ test('a frozen WebRTC picture reconnects after MSE fails without frame callbacks
     sockets++;
     socket.send('video/mp4; codecs="unsupported"');
   });
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   const video = page.locator('#live-video');
   await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0.25);
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
@@ -386,7 +386,7 @@ test('connecting loads one still behind the video while waiting for the first pi
     return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"/>' });
   });
   await page.route('**/webrtc/offer', () => {});
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   const still = page.locator('#live-snapshot');
   await expect(still).toHaveJSProperty('naturalWidth', 320);
   await expect(page.locator('#stream-connecting')).toBeVisible();
@@ -429,7 +429,7 @@ async function mseStartupPositions(page, starts) {
   await page.routeWebSocket('**/api/cameras/test/mse/ws', ws => {
     ws.send('video/mp4; codecs="avc1.64000c"');
   });
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
   await page.waitForFunction(() => window.testBuffer);
   return page.evaluate(starts => {
     const video = document.getElementById('live-video');

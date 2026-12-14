@@ -16,7 +16,7 @@ test.beforeEach(async ({ page }) => {
     contentType: 'text/html',
     body: '',
   }));
-  await page.goto('/camera.html?name=test');
+  await page.goto('/camera?name=test');
 });
 
 test('muted live autoplay only asks for a tap after a real policy rejection', async ({ page, hasTouch }) => {

@@ -14,7 +14,7 @@ async function openDoorbell(page, video = true) {
   });
   await answerWebRTC(page, offer, { audio: true, video });
   await page.route(playlist, () => {});
-  await page.goto('/doorbell-answer.html?camera=front_door');
+  await page.goto('/doorbell-answer?camera=front_door');
   await page.waitForFunction(() => window.startAudio !== undefined);
   await page.evaluate(() => window.startAudio());
   await expect.poll(() => page.evaluate(() => window.audioPackets())).toBeGreaterThan(20);
@@ -85,7 +85,7 @@ test('doorbell leaves a stalled offer and cancels recovery on End', async ({ pag
   await page.route(offer, () => {});
   await page.route(playlist, () => {});
   const requested = page.waitForRequest(offer);
-  await page.goto('/doorbell-answer.html?camera=front_door');
+  await page.goto('/doorbell-answer?camera=front_door');
   await requested;
   const fallback = page.waitForRequest(playlist, { timeout: 3000 });
   await page.clock.fastForward(16000);
@@ -159,7 +159,7 @@ test('doorbell playlist warmup and the first HLS picture share one deadline', as
   await page.route('**/api/**', route => route.fulfill({ json: {} }));
   await page.route(playlist, route => { manifest = route; });
   await page.route('**/picture.ts', () => {});
-  await page.goto('/doorbell-answer.html?camera=front_door');
+  await page.goto('/doorbell-answer?camera=front_door');
   await expect.poll(() => !!manifest).toBe(true);
   await page.clock.fastForward(15000);
   const video = page.locator('#doorstep-video');
@@ -195,7 +195,7 @@ async function openRing(page) {
   const request = Promise.withResolvers();
   await page.route('**/api/**', route => route.fulfill({ status: 404 }));
   await page.route('**/api/cameras/front_door/doorbell/ring-1/answer', route => request.resolve(route));
-  await page.goto('/doorbell-answer.html?camera=front_door&event=ring-1');
+  await page.goto('/doorbell-answer?camera=front_door&event=ring-1');
   const answer = await request.promise;
   expect(answer.request().method()).toBe('POST');
   return answer;
@@ -226,7 +226,7 @@ test('a rejected answer after End keeps the ring available for review', async ({
   await answer.fulfill({ status: 404, json: { error: 'ring not found' } });
   await expect(page.locator('#doorstep-ended-copy')).toContainText('could not mark the ring answered');
   await expect(page.locator('#ring-receipt')).toBeHidden();
-  await expect(page.getByRole('link', { name: 'Review doorbell activity' })).toHaveAttribute('href', '/doorbell.html');
+  await expect(page.getByRole('link', { name: 'Review doorbell activity' })).toHaveAttribute('href', '/doorbell');
 });
 
 test('a response for another ring cannot confirm this answer', async ({ page }) => {
@@ -244,7 +244,7 @@ test('a manual view never sends an answer or shows a receipt', async ({ page }) 
     if (route.request().url().endsWith('/answer')) answers.push(route.request().url());
     return route.fulfill({ status: 404 });
   });
-  await page.goto('/doorbell-answer.html?camera=front_door');
+  await page.goto('/doorbell-answer?camera=front_door');
   await page.getByRole('button', { name: 'End', exact: true }).click();
   await expect(page.locator('#doorstep-ended-copy')).toContainText('No doorbell ring');
   await expect(page.locator('#ring-receipt')).toBeHidden();

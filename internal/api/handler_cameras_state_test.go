@@ -65,13 +65,13 @@ func TestCameraGridOffersManualDoorbellOnlyForConfiguredDoorbells(t *testing.T) 
 			t.Errorf("%s doorbell = %v, want %v", name, got, want)
 		}
 	}
-	if !strings.Contains(body, `href="/doorbell-answer.html?camera=front-door"`) {
+	if !strings.Contains(body, `href="/doorbell-answer?camera=front-door"`) {
 		t.Fatalf("configured doorbell is missing manual entry action: %s", body)
 	}
-	if strings.Contains(body, `href="/doorbell-answer.html?camera=garage"`) {
+	if strings.Contains(body, `href="/doorbell-answer?camera=garage"`) {
 		t.Fatal("ordinary camera must not expose the doorbell console")
 	}
-	if strings.Contains(body, `href="/doorbell-answer.html?camera=side-door"`) ||
+	if strings.Contains(body, `href="/doorbell-answer?camera=side-door"`) ||
 		!strings.Contains(body, `title="Start camera to open doorbell"`) {
 		t.Fatal("stopped doorbell camera must show a disabled action with a recovery hint")
 	}
@@ -319,7 +319,7 @@ func TestCameraGridPartialOpensEachCameraThroughALink(t *testing.T) {
 	srv.mux.ServeHTTP(w, req)
 	body := w.Body.String()
 
-	if want := `<a class="cam-link" href="/camera.html?name=front%20door"`; !strings.Contains(body, want) {
+	if want := `<a class="cam-link" href="/camera?name=front%20door"`; !strings.Contains(body, want) {
 		t.Errorf("tile has no link to its camera page, want %q\ngot: %s", want, body)
 	}
 	if strings.Contains(body, "location.href") {

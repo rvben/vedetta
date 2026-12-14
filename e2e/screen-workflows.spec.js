@@ -46,7 +46,7 @@ test('filtering shortcuts preserves navigation and Escape restores focus', async
 test.describe('recording clock', () => {
   test.use({ timezoneId: 'Europe/Amsterdam' });
   test('the repeated autumn hour occupies two distinct hours on a 25 hour day', async ({ page }) => {
-    await page.goto('/recordings.html');
+    await page.goto('/recordings');
     await page.waitForLoadState('networkidle');
     await page.evaluate(() => renderRecordingsSummary({
       cameras: [{ name: 'entrance', total_bytes: 300, segments: [
@@ -71,7 +71,7 @@ test('editing one polygon corner preserves every other coordinate and supports c
     saved = route.request().postDataJSON();
     return route.fulfill({ json: { status: 'ok' } });
   });
-  await page.goto('/camera.html?name=front_door#zones');
+  await page.goto('/camera?name=front_door#zones');
   await expect(page.locator('polygon.zone-rect')).toHaveCount(1);
   await page.evaluate(() => zoneSelect('Entry'));
   const handles = page.locator('.zone-handle');
@@ -93,7 +93,7 @@ test('a thumbnail change needs confirmation and only submits the chosen referenc
     writes.push(route.request().postDataJSON());
     return route.fulfill({ json: { status: 'ok' } });
   });
-  await page.goto('/objects.html');
+  await page.goto('/objects');
   const picker = page.locator('#thumb-picker-modal');
   const open = page.getByRole('button', { name: 'Change thumbnail' });
   await open.click();
@@ -112,7 +112,7 @@ test('reviewing two faces from the same scene keeps both individual decisions', 
   await page.route('**/api/faces/unmatched*', route => route.fulfill({ json: {
     items: [7, 9].map(id => ({ id, event_id: 'event-4', camera: 'front_door', timestamp: '2026-10-25T12:15:00Z' }))
   } }));
-  await page.goto('/people.html');
+  await page.goto('/people');
   await expect(page.locator('#unmatched-grid .unid-card')).toHaveCount(2);
   await expect(page.locator('#unidentified-grid .unid-card')).toHaveCount(0);
   await page.locator('#unmatched-grid .unid-card').last().click();
@@ -122,7 +122,7 @@ test('reviewing two faces from the same scene keeps both individual decisions', 
 
 test('maintenance and credentials remain reachable on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/settings.html#password-card');
+  await page.goto('/settings#password-card');
   await expect(page.locator('#password-form')).toBeVisible();
   await page.getByLabel('System section', { exact: true }).selectOption({ label: 'Maintenance' });
   await expect(page.locator('#free-space-btn')).toBeVisible();
@@ -151,7 +151,7 @@ test('a late response cannot relabel the next face in review', async ({ page }) 
   await page.route('**/api/events/photo-9', route => route.fulfill({ json: {
     camera: 'second', timestamp: '2026-10-25T12:15:00Z', score: 0.9
   } }));
-  await page.goto('/people.html');
+  await page.goto('/people');
   await page.locator('#unmatched-grid .unid-card').first().click();
   const late = await waiting;
   await page.evaluate(() => idModalNext());
@@ -165,7 +165,7 @@ test('a late response cannot relabel the next face in review', async ({ page }) 
 });
 
 test('native recording links follow the capture time across a gap', async ({ page }) => {
-  await page.goto('/recordings.html');
+  await page.goto('/recordings');
   const start = '2026-06-10T12:00:00.000Z';
   await page.route('**/playback.m3u8*', route => route.fulfill({ contentType: 'application/vnd.apple.mpegurl',
     body: '#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:' + start + '\n#EXTINF:2,\nfirst\n#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2026-06-10T12:58:00.000Z\n#EXTINF:2,\nsecond\n#EXT-X-ENDLIST'
@@ -235,7 +235,7 @@ test('seven cameras fill the wall and Birdseye without clipping older timestamps
 test('missing reference images cannot be selected as object thumbnails', async ({ page }) => {
   await page.route('**/api/objects/1/references', route => route.fulfill({ json: { items: [{ id: 8 }, { id: 9 }] } }));
   await page.route('**/api/objects/1/crop?ref=8', route => route.fulfill({ status: 404 }));
-  await page.goto('/objects.html');
+  await page.goto('/objects');
   await page.getByRole('button', { name: 'Change thumbnail' }).click();
   const picker = page.locator('#thumb-picker-modal');
   const missing = picker.locator('[data-reference="8"]');
@@ -250,7 +250,7 @@ test('the total event count labels the history link and never the live tab', asy
   await page.route('**/partials/events-gallery?*', route => route.fulfill({
     contentType: 'text/html', headers: { 'X-Total-Count': '4549' }, body: '<div class="event-card">Person</div>'
   }));
-  await page.goto('/camera.html?name=front_door');
+  await page.goto('/camera?name=front_door');
   await expect(page.locator('#camera-events-viewall')).toContainText('4,549', { timeout: 2500 });
   await expect(page.locator('#camera-tab-events')).toHaveText('Monitor');
 });
@@ -267,7 +267,7 @@ test('health explains unavailable cry recognition and recording audio without bl
       recording_audio_errors: { front_door: 'Audio codec unavailable' }
     }
   } }));
-  await page.goto('/settings.html');
+  await page.goto('/settings');
   await expect(page.locator('#conn-label')).toHaveText('Degraded');
   await page.locator('.conn-status').click();
   const popover = page.locator('#health-detail-popover');
@@ -290,19 +290,19 @@ test('health explains unavailable cry recognition and recording audio without bl
 });
 
 test('quick navigation searches destinations and cameras without taking over text input', async ({ page }) => {
-  await page.goto('/settings.html');
+  await page.goto('/settings');
   await page.keyboard.press('Control+k');
   const search = page.getByRole('searchbox', { name: 'Find a command' });
   await expect(search).toBeFocused();
   await search.fill('doorbell');
   await search.press('Enter');
-  await expect(page).toHaveURL(/doorbell\.html$/);
+  await expect(page).toHaveURL(/doorbell$/);
   await expect(page.locator('#shortcut-trigger')).toBeAttached();
   await page.keyboard.press('Meta+k');
   await search.fill('front door');
   await expect(page.locator('.shortcut-row:visible')).toHaveCount(1);
   await search.press('Enter');
-  await expect(page).toHaveURL(/camera\.html\?name=front_door$/);
+  await expect(page).toHaveURL(/camera\?name=front_door$/);
   await expect(page.locator('#shortcut-trigger')).toBeAttached();
   await page.keyboard.press('?');
   await search.press(']');
@@ -316,7 +316,7 @@ test('camera shortcuts skip unavailable streams and respect browser shortcuts', 
     { name: 'west', online: true }, { name: 'front_door', online: true },
     { name: 'garage', sleeping: true }, { name: 'east', online: true },
   ] } }));
-  await page.goto('/camera.html?name=front_door');
+  await page.goto('/camera?name=front_door');
   await expect(page.locator('#camera-links a')).toHaveCount(3);
   await page.keyboard.press('Control+f');
   expect(await page.evaluate(() => !!document.fullscreenElement)).toBe(false);
@@ -332,7 +332,7 @@ test('camera swipe ignores vertical scrolling, controls and cancelled gestures',
   await page.route('**/api/cameras', route => route.fulfill({ json: { items: [
     { name: 'front_door', online: true }, { name: 'east', online: true },
   ] } }));
-  await page.goto('/camera.html?name=front_door');
+  await page.goto('/camera?name=front_door');
   await expect(page.locator('#camera-links a')).toHaveCount(1);
   async function swipe(selector, y, cancel = false) {
     await page.locator(selector).evaluate((target, { y, cancel }) => {
@@ -360,7 +360,7 @@ test('arrow navigation in the command dialog never moves the camera', async ({ p
     lists++;
     return route.fulfill({ json: { items: [{ name: 'front_door', ptz: true }, { name: 'garden' }] } });
   });
-  await page.goto('/camera.html?name=front_door');
+  await page.goto('/camera?name=front_door');
   await expect(page.locator('#ptz-controls')).not.toHaveClass(/hidden/);
   await expect(page.locator('#camera-links a')).toHaveCount(1);
   expect(lists).toBe(1);
@@ -376,7 +376,7 @@ test('arrow navigation in the command dialog never moves the camera', async ({ p
   await expect(page.locator('#command-search')).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
-  await expect(page.locator('#shortcut-modal a[href="/events.html"]')).toBeFocused();
+  await expect(page.locator('#shortcut-modal a[href="/events"]')).toBeFocused();
   expect(await page.evaluate(() => window.commands)).toEqual([]);
   await page.keyboard.press('Escape');
   await expect(page.locator('#shortcut-modal')).toBeHidden();
@@ -393,7 +393,7 @@ test('Escape immediately releases search focus for the next camera shortcut', as
   await page.route('**/api/cameras', route => route.fulfill({ json: { items: [
     { name: 'front_door', online: true }, { name: 'east', online: true },
   ] } }));
-  await page.goto('/camera.html?name=front_door');
+  await page.goto('/camera?name=front_door');
   await expect(page.locator('#camera-links a')).toHaveCount(1);
   await page.keyboard.press('Control+k');
   await expect(page.locator('#command-search')).toBeFocused();

@@ -35,7 +35,7 @@ test('service worker forwards a signed snapshot to the notification renderer', a
   const worker = loadServiceWorker();
   const image = '/api/push/snapshot/front-latest?e=123&s=signed';
   await dispatchPush(worker.handlers.get('push'), {
-    title: 'Front Door', body: 'Person · 2 events', url: '/activity.html?id=act_1',
+    title: 'Front Door', body: 'Person · 2 events', url: '/activity?id=act_1',
     image, tag: 'activity:act_1', ts: 123,
   });
 

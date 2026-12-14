@@ -10,7 +10,7 @@
 // polling a server that answers 401 to every request.
 
 // SESSION_LOGIN_PATH is where an expired session is sent.
-var SESSION_LOGIN_PATH = '/login.html';
+var SESSION_LOGIN_PATH = '/login';
 
 // SESSION_IMAGE_FAILURE_THRESHOLD is how many consecutive failed image loads on
 // one source justify spending a request to ask the server what actually went

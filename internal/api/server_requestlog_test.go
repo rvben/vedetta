@@ -98,7 +98,7 @@ func TestRequestLogMiddlewareLogsRequestDetailsAtDebug(t *testing.T) {
 		w.WriteHeader(http.StatusNotModified)
 	}))
 
-	req := httptest.NewRequest(http.MethodGet, "/camera.html?name=garage&fresh=1", nil)
+	req := httptest.NewRequest(http.MethodGet, "/camera?name=garage&fresh=1", nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari")
 	req.Header.Set("If-None-Match", `"abc123"`)
 	req.Header.Set("Cache-Control", "max-age=0")
@@ -109,8 +109,8 @@ func TestRequestLogMiddlewareLogsRequestDetailsAtDebug(t *testing.T) {
 	if got["method"] != http.MethodGet {
 		t.Errorf("method = %v, want GET", got["method"])
 	}
-	if got["uri"] != "/camera.html?name=garage&fresh=1" {
-		t.Errorf("uri = %v, want /camera.html?name=garage&fresh=1", got["uri"])
+	if got["uri"] != "/camera?name=garage&fresh=1" {
+		t.Errorf("uri = %v, want /camera?name=garage&fresh=1", got["uri"])
 	}
 	if got["status"] != float64(http.StatusNotModified) {
 		t.Errorf("status = %v, want 304", got["status"])

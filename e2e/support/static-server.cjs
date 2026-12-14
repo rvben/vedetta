@@ -9,6 +9,7 @@ const server = http.createServer((request, response) => {
   let pathname;
   try { pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname); }
   catch { response.writeHead(400).end(); return; }
+  if (/^\/[a-z-]+$/.test(pathname)) pathname += '.html';
   const file = path.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
   if (!file.startsWith(root + path.sep)) { response.writeHead(403).end(); return; }
   fs.stat(file, (error, stat) => {

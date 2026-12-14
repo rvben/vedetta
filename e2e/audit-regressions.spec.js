@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('notification deep links reveal the correct settings panel', async ({ page }) => {
-  await page.goto('/settings.html#notifications-card');
+  await page.goto('/settings#notifications-card');
   await expect(page.locator('#notifications-card')).toBeVisible();
   await expect(page.locator('.settings-panel[data-section="system"]')).toBeHidden();
   await expect(page.locator('.settings-tab[data-section="connections"]')).toHaveAttribute('aria-current', 'page');
@@ -15,7 +15,7 @@ test('notification deep links reveal the correct settings panel', async ({ page 
 
 test('doorbell search keeps a compact height on desktop', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto('/doorbell.html');
+  await page.goto('/doorbell');
   const search = page.locator('.events-toolbar .search-wrap');
   await expect(search).toBeVisible();
   expect((await search.boundingBox()).height).toBeLessThanOrEqual(60);
@@ -23,7 +23,7 @@ test('doorbell search keeps a compact height on desktop', async ({ page }) => {
 
 test('timeline time labels remain inside a narrow strip near its edges', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
-  await page.goto('/camera.html?name=front_door');
+  await page.goto('/camera?name=front_door');
   await page.evaluate(() => {
     timelineWin = { start: 0, end: 3750 };
     renderAxisLabels();
@@ -40,7 +40,7 @@ test('timeline time labels remain inside a narrow strip near its edges', async (
 });
 
 test('saved object threshold is exact and restores after a failed save', async ({ page }) => {
-  await page.goto('/objects.html');
+  await page.goto('/objects');
   const slider = page.locator('#thresh-1');
   await expect(slider).toHaveValue('0.72');
   await expect(slider).toHaveAttribute('aria-valuetext', '72%');
@@ -55,7 +55,7 @@ test('saved object threshold is exact and restores after a failed save', async (
 
 test('phone recordings put the selected day before the optional calendar', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/recordings.html?date=2026-08-13');
+  await page.goto('/recordings?date=2026-08-13');
   await expect(page.locator('#recordings-date')).toHaveValue('2026-08-13');
   await expect(page.locator('#recordings-calendar')).not.toHaveAttribute('open');
   await expect(page.locator('#camera-cards .rec-camera-card')).toBeVisible();
@@ -67,7 +67,7 @@ test('phone recordings put the selected day before the optional calendar', async
 });
 
 test('calendar advances one month from January 31', async ({ page }) => {
-  await page.goto('/recordings.html?date=2026-01-31');
+  await page.goto('/recordings?date=2026-01-31');
   await expect(page.locator('#recordings-date')).toHaveValue('2026-01-31');
   await page.locator('#recordings-calendar').evaluate(element => { element.open = true; });
   await page.getByRole('button', { name: 'Next month' }).click();
@@ -79,7 +79,7 @@ test('doorbell answer explains unavailable media, retries, and ends safely', asy
     window.RTCPeerConnection = class { constructor() { throw new Error('transport unavailable'); } };
     HTMLMediaElement.prototype.play = () => Promise.reject(new Error('media unavailable'));
   });
-  await page.goto('/doorbell-answer.html?camera=front_door');
+  await page.goto('/doorbell-answer?camera=front_door');
   await expect(page.locator('#doorstep-error')).toBeVisible();
   await expect(page.locator('#doorstep-talk')).toBeDisabled();
   await expect(page.locator('#doorstep-listen')).toBeDisabled();
@@ -95,7 +95,7 @@ test('doorbell answer explains unavailable media, retries, and ends safely', asy
 
 test('a selected recording date loads even when calendar lookup fails', async ({ page }) => {
   await page.route('**/api/recordings/calendar**', route => route.fulfill({ status: 503, json: { error: 'unavailable' } }));
-  await page.goto('/recordings.html?date=2026-08-13');
+  await page.goto('/recordings?date=2026-08-13');
   await expect(page.locator('#calendar-error')).toContainText('Could not load the recording calendar');
   await expect(page.locator('#day-summary')).toContainText('August 13, 2026');
   await page.locator('#recordings-date').fill('2026-08-14');
@@ -111,7 +111,7 @@ test('a recording pause with free space does not report a full disk', async ({ p
   await page.route('**/api/storage', route => route.fulfill({ json: {
     recording_paused: true, recording: { root: '/recordings', disk_available: 50000000000 }, cameras: [],
   } }));
-  await page.goto('/storage.html');
+  await page.goto('/storage');
   const global = page.locator('#disk-warning');
   const local = page.locator('#recording-paused-banner');
   await expect(global).toContainText('Recording paused');

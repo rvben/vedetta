@@ -35,12 +35,12 @@ module.exports = defineConfig({
   ],
   webServer: [{
     command: 'node e2e/support/static-server.cjs',
-    url: 'http://127.0.0.1:4173/camera.html',
+    url: 'http://127.0.0.1:4173/camera',
     reuseExistingServer: false,
   }, {
     command: 'go test ./internal/api -run ^TestBrowserAcceptanceServer$ -count=1 -timeout=30m',
     env: { VEDETTA_BROWSER_ACCEPTANCE: '1' },
-    url: 'http://127.0.0.1:4175/login.html',
+    url: 'http://127.0.0.1:4175/login',
     reuseExistingServer: false,
     timeout: 120_000,
   }],

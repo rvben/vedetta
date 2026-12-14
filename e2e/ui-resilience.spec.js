@@ -30,7 +30,7 @@ test('settings sections fail independently and retry in place', async ({ page })
     return json(route, {});
   });
 
-  await page.goto('/settings.html');
+  await page.goto('/settings');
 
   const section = page.getByLabel('System section', { exact: true });
   if (await section.isVisible()) {
@@ -72,7 +72,7 @@ test('storage replaces a failed first load with a recoverable state', async ({ p
   });
   await page.route('**/partials/**', route => route.fulfill({ contentType: 'text/html', body: '' }));
 
-  await page.goto('/storage.html');
+  await page.goto('/storage');
 
   const error = page.getByRole('alert').filter({ hasText: 'Could not load storage' });
   await expect(error).toBeVisible();
@@ -186,7 +186,7 @@ test('people detail reports nested failures and retries in place', async ({ page
     return json(route, {});
   });
 
-  await page.goto('/people.html');
+  await page.goto('/people');
   await page.getByRole('button', { name: 'Show faces for Alice' }).click();
 
   const error = page.getByRole('alert').filter({ hasText: 'Could not load appearances' });
@@ -214,7 +214,7 @@ test('tracked object sections distinguish a failed load from no data', async ({ 
     return json(route, {});
   });
 
-  await page.goto('/objects.html');
+  await page.goto('/objects');
 
   const error = page.getByRole('alert').filter({ hasText: 'Could not load references' });
   await expect(error).toBeVisible();
@@ -243,10 +243,10 @@ test('tracked objects never link to a missing source event', async ({ page }) =>
     return json(route, {});
   });
 
-  await page.goto('/objects.html');
+  await page.goto('/objects');
 
-  await expect(page.locator('a[href="/event.html?id=event-1"]')).toBeVisible();
-  await expect(page.locator('a[href="/event.html?id="]')).toHaveCount(0);
+  await expect(page.locator('a[href="/event?id=event-1"]')).toBeVisible();
+  await expect(page.locator('a[href="/event?id="]')).toHaveCount(0);
   await expect(page.locator('.object-sighting')).toHaveCount(1);
   await expect(page.getByText('1 earlier sighting, footage no longer stored')).toBeVisible();
 
@@ -271,7 +271,7 @@ test('recordings calendar and day summary recover independently', async ({ page 
     return json(route, {});
   });
 
-  await page.goto('/recordings.html');
+  await page.goto('/recordings');
 
   const calendarError = page.getByRole('alert').filter({ hasText: 'Could not load the recording calendar' });
   await expect(calendarError).toBeVisible();
@@ -306,7 +306,7 @@ test('event detail preserves review context while its partial retries', async ({
     return json(route, {});
   });
 
-  await page.goto('/event.html?id=event-1&label=person&range=24h');
+  await page.goto('/event?id=event-1&label=person&range=24h');
 
   const error = page.getByRole('alert').filter({ hasText: 'Could not load this event' });
   await expect(error).toBeVisible();
@@ -322,7 +322,7 @@ test('event detail preserves review context while its partial retries', async ({
 // no listener for a later "load" event, so its retry issues the request itself.
 for (const section of [
   { page: '/', partial: '/partials/camera-grid', holder: '#camera-grid' },
-  { page: '/events.html', partial: '/partials/activities-gallery', holder: '#events-gallery' },
+  { page: '/events', partial: '/partials/activities-gallery', holder: '#events-gallery' },
 ]) {
   test(`${section.partial} loads again from its retry, however often it fails`, async ({ page }) => {
     let fails = true;
@@ -372,7 +372,7 @@ test('setup separates a failed network scan from a valid empty result', async ({
     return json(route, {});
   });
 
-  await page.goto('/setup.html');
+  await page.goto('/setup');
 
   const error = page.getByRole('alert').filter({ hasText: 'Could not scan the network' });
   await expect(error).toBeVisible();
@@ -384,7 +384,7 @@ test('setup separates a failed network scan from a valid empty result', async ({
   await expect(error).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Finish setup' }).click();
-  await expect(page).toHaveURL(/\/setup\.html/);
+  await expect(page).toHaveURL(/\/setup/);
   await expect(page.getByRole('alert').filter({ hasText: 'could not persist setup state' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Finish setup' })).toBeEnabled();
 });
@@ -416,7 +416,7 @@ test('setup asks for the new code after a restart instead of stranding the wizar
     return json(route, {});
   });
 
-  await page.goto('/setup.html');
+  await page.goto('/setup');
 
   await expect(page.getByRole('heading', { name: 'Enter the current setup code' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Create your account' })).not.toBeVisible();
@@ -439,7 +439,7 @@ test('setup asks for the new code after a restart instead of stranding the wizar
 
 test('authentication screens honor the saved theme without decorative elevation', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('vedetta-theme', 'light'));
-  await page.goto('/login.html');
+  await page.goto('/login');
 
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#ffffff');
@@ -473,7 +473,7 @@ test('recordings coverage bar spans the day when the first segment began before 
     return json(route, {});
   });
 
-  await page.goto('/recordings.html?date=2026-11-24');
+  await page.goto('/recordings?date=2026-11-24');
 
   const fill = page.locator('.rec-coverage-fill');
   await expect(fill).toHaveCount(1);
@@ -494,7 +494,7 @@ test('health pill keeps reporting degraded while page fragments load fine', asyn
   });
   await page.route('**/partials/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<div class="stat-card">ok</div>' }));
 
-  await page.goto('/index.html');
+  await page.goto('/');
   const label = page.locator('#conn-label');
   await expect(label).toHaveText('Degraded');
   await page.locator('.conn-status').first().click();
@@ -514,7 +514,7 @@ test('health pill keeps reporting degraded while page fragments load fine', asyn
     await healthHeld;
     return json(route, { status: 'ok', checks: {} });
   });
-  await page.goto('/settings.html');
+  await page.goto('/settings');
   await expect(label).toHaveText('Degraded');
   answerHealth();
   await expect(label).toHaveText('Connected');
@@ -541,12 +541,12 @@ test('unavailable recognition images retain controls without requesting missing 
     }
     return json(route, { items: [] });
   });
-  await page.goto('/people.html');
+  await page.goto('/people');
   await expect(page.locator('#person-thumb-2')).toHaveText('G');
-  await page.goto('/objects.html');
+  await page.goto('/objects');
   await expect(page.locator('#thumb-7 .object-thumb-initials')).toHaveText('FB');
   await expect(page.locator('.object-ref.thumb-missing .object-ref-delete')).toHaveCount(1);
-  await expect(page.locator('a[href="/event.html?id=kept"]')).toBeVisible();
+  await expect(page.locator('a[href="/event?id=kept"]')).toBeVisible();
   await page.getByRole('button', { name: 'Change thumbnail' }).click();
   const picker = page.getByRole('dialog', { name: 'Choose thumbnail' });
   await expect(picker.locator('.thumb-picker-item')).toHaveCount(1);
@@ -569,7 +569,7 @@ test('unmeasured storage is distinct from a full or separate disk', async ({ pag
     return json(route, {});
   });
   await page.route('**/partials/**', route => route.fulfill({ contentType: 'text/html', body: '' }));
-  await page.goto('/storage.html');
+  await page.goto('/storage');
   const summary = page.locator('#summary');
   await expect(summary).toContainText('Snapshots');
   await expect(summary).not.toContainText('Separate disk');

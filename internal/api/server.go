@@ -220,9 +220,10 @@ func NewSetupMode(cfg config.APIConfig, db *storage.DB, configPath string, setup
 
 	// Serve setup.html as default page
 	staticSub, _ := fs.Sub(staticFiles, "static")
-	fileServer := http.FileServer(http.FS(staticSub))
+	fileServer := staticFileHandler(staticSub, http.FileServer(http.FS(staticSub)))
 	s.mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			r = r.Clone(r.Context())
 			r.URL.Path = "/setup.html"
 		}
 		fileServer.ServeHTTP(w, r)
@@ -976,21 +977,16 @@ func (s *Server) cameraStatuses() []camera.CameraStatus {
 	return s.cameras.CameraStatuses()
 }
 
-// staticFileHandler wraps a standard file server with two behaviours:
-//  1. Extensionless paths that have a corresponding .html file are
-//     301-redirected to the .html URL (e.g. /settings → /settings.html).
-//  2. Paths that don't match any file in the embedded FS are answered with a
-//     styled app-shell "Page not found" response instead of the bare Go 404.
+// staticFileHandler serves page URLs directly from the embedded HTML files.
+// Keep the original URL intact for request logging and serve legacy bookmarks
+// without redirecting back through a potentially cached permanent redirect.
 func staticFileHandler(fsys fs.FS, fileServer http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-
-		// Redirect extensionless paths to their .html counterpart when it exists.
-		if path != "/" && !strings.Contains(strings.TrimPrefix(path, "/"), ".") {
-			htmlPath := strings.TrimPrefix(path, "/") + ".html"
-			if _, err := fs.Stat(fsys, htmlPath); err == nil {
-				http.Redirect(w, r, path+".html", http.StatusMovedPermanently)
-				return
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if name != "" && !strings.ContainsAny(name, "./") {
+			if _, err := fs.Stat(fsys, name+".html"); err == nil {
+				r = r.Clone(r.Context())
+				r.URL.Path += ".html"
 			}
 		}
 
@@ -1087,9 +1083,9 @@ const appShell404HTML = `<!DOCTYPE html>
     </a>
     <div class="topnav-links">
       <a href="/">Dashboard</a>
-      <a href="/events.html">Events</a>
-      <a href="/recordings.html">Recordings</a>
-      <a href="/settings.html">Settings</a>
+      <a href="/events">Events</a>
+      <a href="/recordings">Recordings</a>
+      <a href="/settings">Settings</a>
     </div>
   </nav>
   <main class="main-content" style="display:flex;align-items:center;justify-content:center;min-height:calc(100vh - var(--nav-h,52px))">

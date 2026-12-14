@@ -39,7 +39,7 @@ async function mockEventPage(page) {
 
 test('a clip click explicitly loads and starts audible inline video', async ({ page }) => {
   await mockEventPage(page);
-  await page.goto('/event.html?id=event-1');
+  await page.goto('/event?id=event-1');
 
   await page.getByRole('button', { name: 'Play clip' }).click();
 
@@ -55,7 +55,7 @@ test('a clip click explicitly loads and starts audible inline video', async ({ p
 
 test('the HLS recording fallback also starts from the event-page click', async ({ page }) => {
   await mockEventPage(page);
-  await page.goto('/event.html?id=event-1');
+  await page.goto('/event?id=event-1');
   await page.evaluate(() => {
     window.__eventHlsCalls = [];
     function BrowserTestHls() {}
@@ -91,7 +91,7 @@ test('the HLS recording fallback also starts from the event-page click', async (
 
 test('a failed clip restores the snapshot and offers an in-place retry', async ({ page }) => {
   await mockEventPage(page);
-  await page.goto('/event.html?id=event-1');
+  await page.goto('/event?id=event-1');
   await page.evaluate(() => {
     window.__eventPlayAttempts = 0;
     HTMLMediaElement.prototype.play = function() {

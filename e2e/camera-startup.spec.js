@@ -21,7 +21,7 @@ test('prewarms WebRTC configuration while camera status is still pending', async
   await page.route('**/partials/**', route => route.fulfill({ contentType: 'text/html', body: '' }));
 
   try {
-    await page.goto('/camera.html?name=test');
+    await page.goto('/camera?name=test');
     await expect(iceRequested).resolves.toBeUndefined();
   } finally {
     releaseStatus();

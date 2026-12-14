@@ -29,7 +29,7 @@ func TestRequestLogLevelGrading(t *testing.T) {
 		{"metrics scrape is routine", "/metrics", http.StatusOK, fast, false, slog.LevelDebug},
 		{"health poll is routine", "/api/health", http.StatusOK, fast, false, slog.LevelDebug},
 		{"ordinary request", "/api/cameras", http.StatusOK, fast, false, slog.LevelInfo},
-		{"not modified is ordinary", "/camera.html", http.StatusNotModified, fast, false, slog.LevelInfo},
+		{"not modified is ordinary", "/camera", http.StatusNotModified, fast, false, slog.LevelInfo},
 
 		// Failure outranks routineness: a probe is only boring while it works.
 		{"failing probe is not demoted", "/api/health/live", http.StatusInternalServerError, fast, false, slog.LevelError},

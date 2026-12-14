@@ -18,7 +18,7 @@ func TestBuildPayload_Doorbell(t *testing.T) {
 	if p["title"] != "Someone's at the door" {
 		t.Errorf("title = %v, want \"Someone's at the door\"", p["title"])
 	}
-	if p["url"] != "/doorbell-answer.html?camera=front_door&event=r1" {
+	if p["url"] != "/doorbell-answer?camera=front_door&event=r1" {
 		t.Errorf("url = %v, want doorbell answer deep link", p["url"])
 	}
 	if p["tag"] != "front_door:doorbell" {

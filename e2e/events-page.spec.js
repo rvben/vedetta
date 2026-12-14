@@ -13,7 +13,7 @@ function activityCard(id, timestamp, options = {}) {
     '<rect x="280" y="214" width="80" height="120" rx="32" fill="#52677a"/></svg>'
   );
   const state = options.state || 'finalized';
-  return `<a class="event-card activity-card" href="/activity.html?id=${id}" role="listitem" data-event-time="${timestamp}" data-activity-category="alert" data-activity-state="${state}">
+  return `<a class="event-card activity-card" href="/activity?id=${id}" role="listitem" data-event-time="${timestamp}" data-activity-category="alert" data-activity-state="${state}">
     <div class="event-thumb"><img src="${image}" alt="${label} detected by ${camera}"></div>
     <div class="event-card-footer">
       <div class="event-card-heading"><span class="event-card-title">${title}</span><span class="event-time">2m ago</span></div>
@@ -72,7 +72,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('Activity review starts compact and groups incidents by day', async ({ page }) => {
-  await page.goto('/events.html');
+  await page.goto('/events');
 
   await expect(page.locator('#events-filter-panel')).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Today' })).toBeVisible();
@@ -86,7 +86,7 @@ test('Activity review starts compact and groups incidents by day', async ({ page
 });
 
 test('filters persist in the URL and Activity-detail links', async ({ page }) => {
-  await page.goto('/events.html');
+  await page.goto('/events');
   await page.getByRole('button', { name: /^Filters/ }).click();
   await expect(page.locator('#events-filter-panel')).toBeVisible();
   await page.getByRole('button', { name: 'Person' }).click();
@@ -114,7 +114,7 @@ test('filters persist in the URL and Activity-detail links', async ({ page }) =>
 });
 
 test('new activity waits for the user instead of replacing the review', async ({ page }) => {
-  await page.goto('/events.html');
+  await page.goto('/events');
   await page.evaluate(() => document.dispatchEvent(new CustomEvent('vedetta:activity', { detail: { id: 'act_new' } })));
   await expect(page.getByRole('button', { name: 'New camera activity' })).toBeVisible();
   await expect(page.locator('.event-card')).toHaveCount(3);
@@ -128,7 +128,7 @@ test.describe('absolute times', () => {
   });
 
   test('cards show the local clock time under their day heading', async ({ page }) => {
-    await page.goto('/events.html');
+    await page.goto('/events');
 
     const cards = page.locator('.event-card');
     await expect(cards).toHaveCount(3);
@@ -153,7 +153,7 @@ test.describe('absolute times', () => {
 
   test('jumping to a time lists activity up to that minute and survives reload', async ({ page }) => {
     const requests = galleryRequests(page);
-    await page.goto('/events.html?range=7d');
+    await page.goto('/events?range=7d');
     await expect(page.locator('#event-range')).toHaveValue('7d');
     await expect(page.locator('#events-jump-control')).toBeHidden();
 
@@ -190,7 +190,7 @@ test.describe('absolute times', () => {
   });
 
   test('choosing a range preset replaces a jump', async ({ page }) => {
-    await page.goto('/events.html?at=2026-01-15T13%3A30%3A00.000Z');
+    await page.goto('/events?at=2026-01-15T13%3A30%3A00.000Z');
     await expect(page.locator('#event-jump')).toHaveValue('2026-01-15T14:30');
 
     await page.locator('#event-range').selectOption('24h');
@@ -201,7 +201,7 @@ test.describe('absolute times', () => {
   });
 
   test('clearing the picker returns to the latest activity', async ({ page }) => {
-    await page.goto('/events.html?at=2026-01-15T13%3A30%3A00.000Z');
+    await page.goto('/events?at=2026-01-15T13%3A30%3A00.000Z');
     await page.locator('#event-jump').fill('');
     await expect(page.locator('#event-range')).toHaveValue('');
     await expect(page.locator('#events-jump-control')).toBeHidden();
@@ -209,7 +209,7 @@ test.describe('absolute times', () => {
   });
 
   test('reset clears a jump', async ({ page }) => {
-    await page.goto('/events.html?at=2026-01-15T13%3A30%3A00.000Z');
+    await page.goto('/events?at=2026-01-15T13%3A30%3A00.000Z');
     await page.getByRole('button', { name: 'Reset' }).click();
     await expect(page.locator('#event-range')).toHaveValue('');
     await expect(page.locator('#events-jump-control')).toBeHidden();
@@ -218,7 +218,7 @@ test.describe('absolute times', () => {
 
   test('an unparseable jump in the URL falls back to the latest activity', async ({ page }) => {
     const requests = galleryRequests(page);
-    await page.goto('/events.html?at=yesterday');
+    await page.goto('/events?at=yesterday');
     await expect(page.locator('#event-range')).toHaveValue('');
     await expect(page.locator('#events-jump-control')).toBeHidden();
     await expect.poll(() => requests.length).toBeGreaterThan(0);
@@ -232,7 +232,7 @@ test('Activity defaults to alerts and preserves explicit priority on reload', as
     const url = new URL(request.url());
     if (url.pathname === '/partials/activities-gallery') requests.push(url.searchParams.get('category'));
   });
-  await page.goto('/events.html');
+  await page.goto('/events');
   await expect(page.locator('.event-card')).toHaveCount(3);
   expect(requests).toEqual(['alert']);
   await expect(page.locator('#events-summary')).toContainText('3 alerts');

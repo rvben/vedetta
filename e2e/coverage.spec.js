@@ -19,7 +19,7 @@ test('coverage and health distinguish an interrupted recorder from an on-demand 
     };
     return route.fulfill({json:data[path] || {}});
   });
-  await page.goto('/recordings.html?date=2026-11-24');
+  await page.goto('/recordings?date=2026-11-24');
   const gaps=page.locator('.rec-gaps');
   await expect(gaps).toHaveCount(1, {timeout:3000});
   await gaps.locator('summary').focus();

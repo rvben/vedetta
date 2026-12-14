@@ -43,7 +43,7 @@ async function openLiveHLS(page) {
     };
   ` }));
   await cameraFixtures(page, { online: true });
-  await page.goto('/camera.html?name=nursery');
+  await page.goto('/camera?name=nursery');
   await expect.poll(() => page.evaluate(() => window.__hlsSources)).toContain('/api/cameras/nursery/live.m3u8');
 }
 
@@ -183,7 +183,7 @@ test('HLS gives frame callbacks a fresh deadline after the page becomes visible'
 
 test('camera controls stay collapsed and provider failure does not stop recognition', async ({ page }, testInfo) => {
   await cameraFixtures(page, { delivery: 'failed' });
-  await page.goto('/camera.html?name=nursery');
+  await page.goto('/camera?name=nursery');
   await expect(page.locator('#cry-state')).toHaveText('Listening');
   await expect(page.locator('#cry-mode')).toHaveText('Pushover failed');
   await expect(page.getByRole('button', { name: 'Pan up' })).toBeHidden();
@@ -210,7 +210,7 @@ test('crying filter survives reload and switches to cry episodes rather than obj
     if (url.pathname === '/partials/events-gallery') requested = url.search;
     return route.fulfill({ body: '', contentType: 'text/html', headers: { 'X-Total-Count': '0' } });
   });
-  await page.goto('/events.html?kind=cry&camera=nursery');
+  await page.goto('/events?kind=cry&camera=nursery');
   await expect(page.getByRole('button', { name: 'Crying', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => requested).toContain('kind=cry');
   await page.reload();
@@ -227,7 +227,7 @@ test('cry settings can be changed through the camera settings form', async ({ pa
     }
     if (path === '/api/cameras/manage/0') { saved = route.request().postDataJSON(); route.fulfill({ json: { status: 'ok', restart_required: true } }); return true; }
   } });
-  await page.goto('/camera.html?name=nursery');
+  await page.goto('/camera?name=nursery');
   await page.getByRole('tab', { name: 'Settings', exact: true }).click();
   await expect(page.getByLabel('Detect crying', { exact: true })).toBeChecked();
   await expect(page.getByLabel('Detection threshold', { exact: true })).toHaveValue('0.2');
@@ -251,7 +251,7 @@ test('an invalid cry field blocks saving but never removing the camera', async (
     }
     if (path === '/api/cameras/manage/0') { requests.push(route.request().method()); route.fulfill({ json: { status: 'ok' } }); return true; }
   } });
-  await page.goto('/camera.html?name=nursery');
+  await page.goto('/camera?name=nursery');
   await page.getByRole('tab', { name: 'Settings', exact: true }).click();
   await expect(page.getByLabel('Detection threshold', { exact: true })).toHaveValue('0.2');
   await page.getByLabel('Detection threshold', { exact: true }).fill('5');

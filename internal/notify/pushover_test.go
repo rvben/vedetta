@@ -82,7 +82,7 @@ func TestPushoverPhotoDelivery(t *testing.T) {
 		for key, want := range map[string]string{
 			"token": strings.Repeat("a", 30), "user": strings.Repeat("u", 30),
 			"title": "Someone's at the door", "device": "phone", "sound": "incoming", "priority": "1",
-			"timestamp": "1800000000", "url": "https://vedetta.example.com/doorbell-answer.html?camera=front_door&event=ring-1",
+			"timestamp": "1800000000", "url": "https://vedetta.example.com/doorbell-answer?camera=front_door&event=ring-1",
 		} {
 			if r.FormValue(key) != want {
 				t.Errorf("incorrect field %s", key)

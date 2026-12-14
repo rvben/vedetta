@@ -868,7 +868,7 @@ function showCameraIdleState(name, state, data) {
     delete retry.dataset.idleLabel;
   }
   if (recordings) {
-    recordings.href = '/recordings.html';
+    recordings.href = '/recordings';
     recordings.classList.toggle('live-state-action-primary', state === 'sleeping');
     recordings.classList.toggle('live-state-action-secondary', state !== 'sleeping');
   }
@@ -3462,7 +3462,7 @@ function refreshBirdseye() {
           cell.className = 'birdseye-cell';
           cell.setAttribute('role', 'listitem');
           var link = document.createElement('a');
-          link.href = '/camera.html?name=' + encodeURIComponent(cam.name);
+          link.href = '/camera?name=' + encodeURIComponent(cam.name);
           cell.appendChild(link);
           var stamp = document.createElement('span');
           stamp.className = 'birdseye-state';
@@ -4084,7 +4084,7 @@ function renderCoverageGaps(card, bar, camera, blocks, midnight, daySeconds) {
     mark.style.width = (to - from) / daySeconds * 100 + '%';
     bar.append(mark);
     var link = document.createElement('a');
-    link.href = '/camera.html?name=' + encodeURIComponent(camera) + '&t=' + encodeURIComponent(end.toISOString());
+    link.href = '/camera?name=' + encodeURIComponent(camera) + '&t=' + encodeURIComponent(end.toISOString());
     var action = document.createElement('span');
     action.textContent = 'Play after gap';
     link.append(format.format(start) + ' to ' + format.format(end), action);
@@ -4151,7 +4151,7 @@ function renderRecordingsSummary(data, date) {
     var header = document.createElement('div');
     header.className = 'rec-camera-header';
     header.innerHTML =
-      '<a href="/camera.html?name=' + encodeURIComponent(cam.name) + '" class="rec-camera-name">' + humanizeName(cam.name) + '</a>' +
+      '<a href="/camera?name=' + encodeURIComponent(cam.name) + '" class="rec-camera-name">' + humanizeName(cam.name) + '</a>' +
       '<span class="rec-camera-size">' + formatBytes(cam.total_bytes) + '</span>';
     card.appendChild(header);
 
@@ -4184,7 +4184,7 @@ function renderRecordingsSummary(data, date) {
       var clientX = e.clientX !== undefined ? e.clientX : rect.left + rect.width / 2;
       var pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
       var d = instant(pct * daySeconds);
-      location.href = '/camera.html?name=' + encodeURIComponent(cam.name) + '&t=' + encodeURIComponent(d.toISOString());
+      location.href = '/camera?name=' + encodeURIComponent(cam.name) + '&t=' + encodeURIComponent(d.toISOString());
     }
 
     // Click on bar to navigate to camera playback
@@ -4291,7 +4291,7 @@ function renderRecordingsSummary(data, date) {
 
       // Secondary: open full camera page
       var camLink = document.createElement('a');
-      camLink.href = '/camera.html?name=' + encodeURIComponent(cam.name) + '&t=' + encodeURIComponent(seg.start_time);
+      camLink.href = '/camera?name=' + encodeURIComponent(cam.name) + '&t=' + encodeURIComponent(seg.start_time);
       camLink.className = 'btn btn-sm btn-ghost';
       camLink.title = 'Open in camera view';
       camLink.setAttribute('aria-label', 'Open ' + startLocal + ' in camera view');
@@ -4401,7 +4401,7 @@ function openInlinePlayer(cameraName, startIso, displayLabel) {
   label.textContent = 'From ' + new Date(startIso).toLocaleString();
   el('recording-position').textContent = 'Gaps are skipped';
   var camLink = document.getElementById('inline-player-open-cam');
-  if (camLink) camLink.href = '/camera.html?name=' + encodeURIComponent(cameraName) + '&t=' + encodeURIComponent(startIso);
+  if (camLink) camLink.href = '/camera?name=' + encodeURIComponent(cameraName) + '&t=' + encodeURIComponent(startIso);
 
   _cleanupInlinePlayerHls();
 
@@ -4416,7 +4416,7 @@ function openInlinePlayer(cameraName, startIso, displayLabel) {
     }
     if (!time || !Number.isFinite(+time)) return;
     label.textContent = time.toLocaleString();
-    camLink.href = '/camera.html?name=' + encodeURIComponent(cameraName) + '&t=' + encodeURIComponent(time.toISOString());
+    camLink.href = '/camera?name=' + encodeURIComponent(cameraName) + '&t=' + encodeURIComponent(time.toISOString());
     el('recording-position').textContent = 'Gaps are skipped';
   };
 
@@ -4785,7 +4785,7 @@ function showHealthDetailPopover(anchor) {
     + '</button></div>'
     + '<ul class="health-detail-issues"></ul>'
     + '<div class="health-detail-actions">'
-    + '<a href="/settings.html" class="btn btn-sm btn-ghost">System health</a>'
+    + '<a href="/settings" class="btn btn-sm btn-ghost">System health</a>'
     + '<button class="btn btn-sm btn-ghost health-detail-refresh">Refresh</button>'
     + '</div>';
   pop.innerHTML = html;
@@ -5573,13 +5573,13 @@ document.addEventListener('htmx:afterSwap', function(e) {
 // ─── Keyboard Shortcut Modal ───
 var destinations = [
   { title: 'Cameras', href: '/' },
-  { title: 'Activity', href: '/events.html' },
-  { title: 'Recordings', href: '/recordings.html' },
-  { title: 'Recognition', href: '/people.html' },
-  { title: 'System', href: '/settings.html' },
-  { title: 'Doorbell', href: '/doorbell.html' },
-  { title: 'Tracked objects', href: '/objects.html' },
-  { title: 'Storage', href: '/storage.html' },
+  { title: 'Activity', href: '/events' },
+  { title: 'Recordings', href: '/recordings' },
+  { title: 'Recognition', href: '/people' },
+  { title: 'System', href: '/settings' },
+  { title: 'Doorbell', href: '/doorbell' },
+  { title: 'Tracked objects', href: '/objects' },
+  { title: 'Storage', href: '/storage' },
 ];
 var shortcutModifier = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Cmd' : 'Ctrl';
 var SHORTCUT_SECTIONS = {
@@ -5894,7 +5894,7 @@ function testRtspFromInput(inputId, resultId) {
   }
   result.textContent = 'Testing...';
   result.className = 'rtsp-test-result pending';
-  var endpoint = location.pathname === '/setup.html' ? '/api/setup/test-rtsp' : '/api/cameras/test-rtsp';
+  var endpoint = location.pathname === '/setup' ? '/api/setup/test-rtsp' : '/api/cameras/test-rtsp';
   fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -5977,7 +5977,7 @@ function restoreStageRatio(cameraName) {
 function bindCameraLink(link, name) {
   function syncMoment() {
     var time = playbackMode && playbackWallTime(el('live-video'));
-    link.href = '/camera.html?name=' + encodeURIComponent(name);
+    link.href = '/camera?name=' + encodeURIComponent(name);
     if (time && Number.isFinite(+time)) link.href += '&t=' + encodeURIComponent(time.toISOString());
   }
   syncMoment();
@@ -6273,7 +6273,7 @@ function renderRailEvents(items, total) {
     if (!more) {
       more = document.createElement('a');
       more.className = 'camera-rail-more';
-      more.href = '/events.html?camera=' + encodeURIComponent(railState.camera);
+      more.href = '/events?camera=' + encodeURIComponent(railState.camera);
     }
     var moreText = 'Showing the latest ' + items.length + '. View all events';
     if (more.textContent !== moreText) more.textContent = moreText;
@@ -6738,7 +6738,7 @@ function drawBoxThumbnail(canvas, box) {
   if (logoutBtn) {
     logoutBtn.addEventListener('click', function() {
       fetch('/api/auth/logout', { method: 'POST' }).then(function() {
-        location.href = '/login.html';
+        location.href = '/login';
       });
     });
   }
@@ -7566,7 +7566,7 @@ function addObjectReference(objectId, objectName, eventId) {
     if (!('Notification' in window)) return false;
     if (Notification.permission !== 'default') return false;
     // Offer alerts once, on Cameras, without covering active evidence review.
-    if (location.pathname !== '/' && location.pathname !== '/index.html') return false;
+    if (location.pathname !== '/') return false;
     if (localStorage.getItem('vedetta-push-prompt-dismissed') === '1') return false;
     return true;
   }
@@ -7580,7 +7580,7 @@ function addObjectReference(objectId, objectName, eventId) {
     bar.setAttribute('role', 'status');
     bar.innerHTML =
       '<span>Get alerts for new detections on this device.</span>' +
-      '<a class="btn btn-sm btn-primary" href="/settings.html#notifications-card">Enable</a>' +
+      '<a class="btn btn-sm btn-primary" href="/settings#notifications-card">Enable</a>' +
       '<button type="button" class="btn btn-sm btn-ghost" aria-label="Dismiss">Dismiss</button>';
     bar.querySelector('button').addEventListener('click', function() {
       localStorage.setItem('vedetta-push-prompt-dismissed', '1');
@@ -7778,7 +7778,7 @@ function addObjectReference(objectId, objectName, eventId) {
       </div>
       <div class="doorbell-error" role="alert"></div>`;
     var cameraURL = '/api/cameras/' + pathSegment(data.camera);
-    banner.querySelector('.doorbell-camera').href = '/camera.html?name=' + encodeURIComponent(data.camera);
+    banner.querySelector('.doorbell-camera').href = '/camera?name=' + encodeURIComponent(data.camera);
     banner.querySelector('.doorbell-title').textContent = (data.person || 'Someone') + ' at the door';
     banner.querySelector('.doorbell-meta').textContent = camera;
     var snapshot = banner.querySelector('.doorbell-snapshot');
@@ -7786,7 +7786,7 @@ function addObjectReference(objectId, objectName, eventId) {
     snapshot.src = cameraURL + '/snapshot?t=' + Date.now();
     banner.querySelector('.doorbell-close').addEventListener('click', function() { removeRing(banner); });
     banner.querySelector('.doorbell-btn-live').addEventListener('click', function() {
-      window.location.href = '/doorbell-answer.html?camera=' + encodeURIComponent(data.camera) + '&event=' + encodeURIComponent(eventId);
+      window.location.href = '/doorbell-answer?camera=' + encodeURIComponent(data.camera) + '&event=' + encodeURIComponent(eventId);
     });
 
     var ackBtn = banner.querySelector('.doorbell-btn-ack');
@@ -8741,7 +8741,7 @@ function bindPTZControls(cameraName) {
 // defensive no-op for the moment. If login.html ever loads app.js, this
 // will kick in and keep PWA users logged in across notification delivery.
 (function () {
-  if (location.pathname !== '/login.html') return;
+  if (location.pathname !== '/login') return;
   var isStandalone =
     (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
     window.navigator.standalone === true;

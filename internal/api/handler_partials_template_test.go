@@ -105,8 +105,8 @@ func TestDashboardStatsPartial_RendersTheSummary(t *testing.T) {
 
 	body := w.Body.String()
 	for _, want := range []string{
-		`<a class="dash-stat" href="/events.html"><span class="stat-value">1</span> event today</a>`,
-		`<a class="dash-stat" href="/storage.html"><span class="stat-value">`,
+		`<a class="dash-stat" href="/events"><span class="stat-value">1</span> event today</a>`,
+		`<a class="dash-stat" href="/storage"><span class="stat-value">`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard-stats body missing %q\ngot: %s", want, body)

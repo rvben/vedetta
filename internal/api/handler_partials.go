@@ -392,7 +392,7 @@ func (s *Server) handleActivityDetailPartial(w http.ResponseWriter, r *http.Requ
 		"activityEvidenceURL": func(eventID string) string {
 			params := r.URL.Query()
 			params.Set("activity", activity.ID)
-			return "/event.html?id=" + url.QueryEscape(eventID) + "&" + params.Encode()
+			return "/event?id=" + url.QueryEscape(eventID) + "&" + params.Encode()
 		},
 	})
 	if err := tmpl.Execute(w, activity); err != nil {
@@ -514,7 +514,7 @@ func (s *Server) handleEventDetailPartial(w http.ResponseWriter, r *http.Request
 		NextURL          string
 	}
 
-	recURL := fmt.Sprintf("/camera.html?name=%s&t=%s",
+	recURL := fmt.Sprintf("/camera?name=%s&t=%s",
 		event.CameraName,
 		event.Timestamp.Format("2006-01-02T15:04:05Z07:00"),
 	)
@@ -542,13 +542,13 @@ func (s *Server) handleEventDetailPartial(w http.ResponseWriter, r *http.Request
 	}
 	reviewQuery := eventReviewQuery(r.URL.Query())
 	if prevID != "" {
-		data.PrevURL = "/event.html?id=" + url.QueryEscape(prevID)
+		data.PrevURL = "/event?id=" + url.QueryEscape(prevID)
 		if reviewQuery != "" {
 			data.PrevURL += "&" + reviewQuery
 		}
 	}
 	if nextID != "" {
-		data.NextURL = "/event.html?id=" + url.QueryEscape(nextID)
+		data.NextURL = "/event?id=" + url.QueryEscape(nextID)
 		if reviewQuery != "" {
 			data.NextURL += "&" + reviewQuery
 		}
@@ -753,7 +753,7 @@ const systemPartialTemplate = `<div class="sys-card">
     System Info
   </div>
   <div class="sys-card-body">
-    <div class="sys-row"><span class="key">Version</span><span class="val">{{.Version}}{{if .UpdateAvailable}} <a href="/settings.html" style="color:var(--accent);font-size:0.85em;margin-left:0.5em">{{.UpdateVersion}} available</a>{{end}}</span></div>
+    <div class="sys-row"><span class="key">Version</span><span class="val">{{.Version}}{{if .UpdateAvailable}} <a href="/settings" style="color:var(--accent);font-size:0.85em;margin-left:0.5em">{{.UpdateVersion}} available</a>{{end}}</span></div>
     <div class="sys-row"><span class="key">Uptime</span><span class="val">{{.Uptime}}</span></div>
     <div class="sys-row"><span class="key">Decoder</span><span class="val">{{.Decoder}}</span></div>
     <div class="sys-row"><span class="key">Go</span><span class="val">{{.GoVersion}}</span></div>
@@ -792,7 +792,7 @@ const systemPartialTemplate = `<div class="sys-card">
     Camera Status
   </div>
   <div class="sys-card-body">
-    {{range .CameraRows}}<a href="/camera.html?name={{.Name}}" class="sys-row health-camera"><img loading="lazy" src="/api/cameras/{{.Name}}/snapshot" alt=""><span class="key">{{displayName .Name}}</span><span class="val"><span class="{{.Class}}">{{.Label}}</span></span></a>
+    {{range .CameraRows}}<a href="/camera?name={{.Name}}" class="sys-row health-camera"><img loading="lazy" src="/api/cameras/{{.Name}}/snapshot" alt=""><span class="key">{{displayName .Name}}</span><span class="val"><span class="{{.Class}}">{{.Label}}</span></span></a>
     {{else}}<div class="sys-note">No cameras configured.</div>
     {{end}}
   </div>
@@ -800,7 +800,7 @@ const systemPartialTemplate = `<div class="sys-card">
 <div class="sys-card">
   <div class="sys-card-header">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-    <a href="/storage.html">Storage ↗</a>
+    <a href="/storage">Storage ↗</a>
   </div>
   <div class="sys-card-body">
     <div class="sys-row"><span class="key">Total</span><span class="val">{{.TotalStr}}</span></div>

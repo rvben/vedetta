@@ -8,7 +8,7 @@ const ORIGIN = 'https://nvr.example.com';
 
 // safeRedirectPath gates the post-login redirect target read from the `next`
 // query param. It must only ever return a same-origin relative path so an
-// attacker cannot craft /login.html?next=https://evil.com and bounce a victim
+// attacker cannot craft /login?next=https://evil.com and bounce a victim
 // off-site (open redirect) after they authenticate.
 
 test('plain relative path is preserved', () => {
@@ -16,7 +16,7 @@ test('plain relative path is preserved', () => {
 });
 
 test('relative path keeps query and hash', () => {
-  assert.equal(safeRedirectPath('/event.html?id=42#clip', ORIGIN), '/event.html?id=42#clip');
+  assert.equal(safeRedirectPath('/event?id=42#clip', ORIGIN), '/event?id=42#clip');
 });
 
 test('empty or missing falls back to root', () => {
@@ -72,7 +72,7 @@ test('garbage that cannot be parsed falls back to root', () => {
 // right response to a hostile value is to navigate nowhere at all.
 
 test('sameOriginPath returns the path for a same-origin target', () => {
-  assert.equal(sameOriginPath('/events.html?filter=person', ORIGIN), '/events.html?filter=person');
+  assert.equal(sameOriginPath('/events?filter=person', ORIGIN), '/events?filter=person');
   assert.equal(sameOriginPath(ORIGIN + '/settings#mqtt', ORIGIN), '/settings#mqtt');
 });
 

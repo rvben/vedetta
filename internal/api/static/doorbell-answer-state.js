@@ -46,7 +46,7 @@
       title: ring ? 'Someone’s at the door' : 'Doorstep view',
       time: ring ? 'just now' : 'opened now',
       endedAction: ring ? 'Review doorbell activity' : 'Back to cameras',
-      endedHref: ring ? '/doorbell.html' : '/',
+      endedHref: ring ? '/doorbell' : '/',
     };
   }
 

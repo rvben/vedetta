@@ -29,9 +29,9 @@ async function runStatement(page, statement) {
 
 test('a same-origin path from a data action navigates', async ({ page }) => {
   await loadDashboard(page);
-  await runStatement(page, "location.href = '/events.html?filter=person'");
-  await page.waitForURL(/\/events\.html\?filter=person$/);
-  expect(new URL(page.url()).pathname).toBe('/events.html');
+  await runStatement(page, "location.href = '/events?filter=person'");
+  await page.waitForURL(/\/events\?filter=person$/);
+  expect(new URL(page.url()).pathname).toBe('/events');
 });
 
 // Each of these resolves to somewhere other than this origin. Some browsers

@@ -62,8 +62,8 @@ async function installDashboard(page, { partialStatus = 200, snapshotStatus = 20
 test('an htmx partial answering 401 sends the page to login', async ({ page }) => {
   await installDashboard(page, { partialStatus: 401 });
   await page.goto('/');
-  await page.waitForURL(/\/login\.html\?next=%2F$/, { timeout: 15000 });
-  expect(new URL(page.url()).pathname).toBe('/login.html');
+  await page.waitForURL(/\/login\?next=%2F$/, { timeout: 15000 });
+  expect(new URL(page.url()).pathname).toBe('/login');
 });
 
 test('snapshot images refused with 401 send the page to login', async ({ page }) => {
@@ -71,7 +71,7 @@ test('snapshot images refused with 401 send the page to login', async ({ page })
   await page.goto('/');
   // The grid loads one snapshot on mount and one per 4s tick, and the session
   // is probed once a source has failed three times in a row.
-  await page.waitForURL(/\/login\.html\?next=%2F$/, { timeout: 20000 });
+  await page.waitForURL(/\/login\?next=%2F$/, { timeout: 20000 });
 });
 
 test('snapshot images failing without 401 keep the page in place', async ({ page }) => {
@@ -87,7 +87,7 @@ test('snapshot images failing without 401 keep the page in place', async ({ page
 test('the redirect carries the whole current page as the login return target', async ({ page }) => {
   await installDashboard(page, { partialStatus: 401 });
   await page.goto('/?density=large#cameras');
-  await page.waitForURL(/\/login\.html\?next=/, { timeout: 15000 });
+  await page.waitForURL(/\/login\?next=/, { timeout: 15000 });
   const next = new URL(page.url()).searchParams.get('next');
   expect(next).toBe('/?density=large#cameras');
 });

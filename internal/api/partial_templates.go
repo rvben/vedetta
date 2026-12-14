@@ -24,7 +24,7 @@ var activityEvidenceURLPlaceholder = template.FuncMap{
 // The whole tile opens the camera through a real link stretched over it, so it
 // is reachable by keyboard and opens in a new tab like any other link.
 var cameraGridTmpl = template.Must(template.New("grid").Parse(`{{range .}}<div class="cam-card{{if .Stopped}} cam-stopped{{end}}" data-camera-name="{{.Name}}" data-state="{{.State}}" role="listitem">
-  <a class="cam-link" href="/camera.html?name={{.Name}}" aria-label="Open {{.DisplayName}} camera"></a>
+  <a class="cam-link" href="/camera?name={{.Name}}" aria-label="Open {{.DisplayName}} camera"></a>
   <div class="cam-preview">
     <img src="/api/cameras/{{.Name}}/snapshot" alt="{{.DisplayName}} camera" loading="lazy">
     <div class="cam-live-badge">
@@ -46,7 +46,7 @@ var cameraGridTmpl = template.Must(template.New("grid").Parse(`{{range .}}<div c
     {{if .Doorbell}}{{if .Stopped}}<span class="cam-doorbell-action is-disabled" aria-disabled="true" title="Start camera to open doorbell">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
       <span>Open doorbell</span>
-    </span>{{else}}<a class="cam-doorbell-action" href="/doorbell-answer.html?camera={{.Name}}" data-action-click="event.stopPropagation()" title="Open doorbell" aria-label="Open doorbell for {{.DisplayName}}">
+    </span>{{else}}<a class="cam-doorbell-action" href="/doorbell-answer?camera={{.Name}}" data-action-click="event.stopPropagation()" title="Open doorbell" aria-label="Open doorbell for {{.DisplayName}}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
       <span>Open doorbell</span>
     </a>{{end}}{{end}}
@@ -61,12 +61,12 @@ var dashboardStatsTmpl = template.Must(template.New("stats").Parse(
 		`{{if .Sleeping}}<span class="dash-stat"><span class="stat-value">{{.Sleeping}}</span> sleeping</span>{{end}}` +
 		`{{if .Offline}}<span class="dash-stat is-fault"><span class="stat-value">{{.Offline}}</span> offline</span>{{end}}` +
 		`{{if .Stopped}}<span class="dash-stat"><span class="stat-value">{{.Stopped}}</span> stopped</span>{{end}}` +
-		`<a class="dash-stat" href="/events.html"><span class="stat-value">{{.EventsToday}}</span> {{if eq .EventsToday "1"}}event{{else}}events{{end}} today</a>` +
-		`<a class="dash-stat" href="/storage.html"><span class="stat-value">{{.Storage}}</span> stored</a>`))
+		`<a class="dash-stat" href="/events"><span class="stat-value">{{.EventsToday}}</span> {{if eq .EventsToday "1"}}event{{else}}events{{end}} today</a>` +
+		`<a class="dash-stat" href="/storage"><span class="stat-value">{{.Storage}}</span> stored</a>`))
 
 var activitiesGalleryTmpl = template.Must(template.New("activities").Funcs(partialFuncs).Funcs(activityFuncs).Parse(
 	`{{range .}}` +
-		`<a class="event-card activity-card" href="/activity.html?id={{.ID}}" data-event-time="{{.StartTime.UTC.Format "2006-01-02T15:04:05Z"}}" data-activity-category="{{.Category}}" data-activity-state="{{.State}}">` +
+		`<a class="event-card activity-card" href="/activity?id={{.ID}}" data-event-time="{{.StartTime.UTC.Format "2006-01-02T15:04:05Z"}}" data-activity-category="{{.Category}}" data-activity-state="{{.State}}">` +
 		`<div class="event-thumb activity-thumb">` +
 		`{{if .PrimaryEvent.SnapshotAvailable}}<img src="/api/events/{{.PrimaryEvent.ID}}/snapshot?width=640" alt="{{activityTitle .}} at {{displayName .CameraName}}" loading="lazy">` +
 		`{{else}}<img src="/api/cameras/{{.CameraName}}/snapshot" alt="{{activityTitle .}} at {{displayName .CameraName}}" loading="lazy">{{end}}` +
@@ -84,7 +84,7 @@ var activitiesGalleryTmpl = template.Must(template.New("activities").Funcs(parti
 var activityDetailTmpl = template.Must(template.New("activity-detail").Funcs(partialFuncs).Funcs(activityFuncs).Funcs(activityEvidenceURLPlaceholder).Parse(
 	`{{$activity := .}}<div class="activity-detail-root" data-activity-id="{{.ID}}" data-activity-state="{{.State}}" data-activity-camera="{{.CameraName}}" data-activity-camera-name="{{displayName .CameraName}}" data-activity-time="{{.StartTime.UTC.Format "2006-01-02T15:04:05Z"}}">` +
 		`<div class="page-header activity-page-header"><div><h1>{{activityTitle .}} at {{displayName .CameraName}}</h1><p>{{formatTime .StartTime}} · {{activityDuration .}}</p><span class="activity-detail-state {{.State}}">{{activityStateLabel .State}}{{if eq .State "open"}} · updates as evidence arrives{{end}}</span></div>` +
-		`<a class="btn btn-secondary" href="/events.html">Back to Activity</a></div>` +
+		`<a class="btn btn-secondary" href="/events">Back to Activity</a></div>` +
 		`<div class="activity-review-layout"><section class="activity-primary" aria-label="Primary evidence">` +
 		`<div class="activity-primary-media">{{if .PrimaryEvent.ClipAvailable}}<video controls preload="metadata" poster="/api/events/{{.PrimaryEvent.ID}}/snapshot"><source src="/api/events/{{.PrimaryEvent.ID}}/clip" type="video/mp4"></video>` +
 		`{{else if .PrimaryEvent.SnapshotAvailable}}<img src="/api/events/{{.PrimaryEvent.ID}}/snapshot" alt="{{activityTitle .}} at {{displayName .CameraName}}">` +
@@ -112,7 +112,7 @@ var activityDetailTmpl = template.Must(template.New("activity-detail").Funcs(par
 
 var eventsGalleryTmpl = template.Must(template.New("gallery").Funcs(partialFuncs).Parse(
 	`{{range .}}` +
-		`<a class="event-card" href="/event.html?id={{.ID}}" role="listitem" data-event-time="{{.Timestamp.UTC.Format "2006-01-02T15:04:05Z"}}" data-event-category="{{.Category}}">` +
+		`<a class="event-card" href="/event?id={{.ID}}" role="listitem" data-event-time="{{.Timestamp.UTC.Format "2006-01-02T15:04:05Z"}}" data-event-category="{{.Category}}">` +
 		`<div class="event-thumb">` +
 		`{{if .SnapshotAvailable}}<img src="/api/events/{{.ID}}/snapshot?width=640" alt="{{.Label}} detected by {{displayName .CameraName}}" loading="lazy">` +
 		`{{else}}<img src="/api/cameras/{{.CameraName}}/snapshot" alt="{{.Label}} detected by {{displayName .CameraName}}" loading="lazy">{{end}}` +

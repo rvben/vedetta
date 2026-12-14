@@ -11,17 +11,17 @@ const { loginRedirectTarget, createSessionGuard, SESSION_IMAGE_FAILURE_THRESHOLD
 
 test('login target preserves the page so login can return to it', () => {
   assert.equal(
-    loginRedirectTarget({ pathname: '/camera.html', search: '?name=front_door', hash: '#timeline' }),
-    '/login.html?next=' + encodeURIComponent('/camera.html?name=front_door#timeline')
+    loginRedirectTarget({ pathname: '/camera', search: '?name=front_door', hash: '#timeline' }),
+    '/login?next=' + encodeURIComponent('/camera?name=front_door#timeline')
   );
 });
 
 test('login target handles a page with no query or hash', () => {
-  assert.equal(loginRedirectTarget({ pathname: '/', search: '', hash: '' }), '/login.html?next=%2F');
+  assert.equal(loginRedirectTarget({ pathname: '/', search: '', hash: '' }), '/login?next=%2F');
 });
 
 test('login target is null on the login page so it cannot loop', () => {
-  assert.equal(loginRedirectTarget({ pathname: '/login.html', search: '?next=%2F', hash: '' }), null);
+  assert.equal(loginRedirectTarget({ pathname: '/login', search: '?next=%2F', hash: '' }), null);
 });
 
 test('login target honours a custom login path', () => {

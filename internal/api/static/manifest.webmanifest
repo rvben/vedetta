@@ -23,19 +23,19 @@
     {
       "name": "Events",
       "short_name": "Events",
-      "url": "/events.html",
+      "url": "/events",
       "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "Recordings",
       "short_name": "Recordings",
-      "url": "/recordings.html",
+      "url": "/recordings",
       "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "Settings",
       "short_name": "Settings",
-      "url": "/settings.html",
+      "url": "/settings",
       "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ],

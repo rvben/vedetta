@@ -11,7 +11,7 @@ test('cry recognition stays compact and exposes unavailable audio', async ({ pag
     return route.fulfill({ json: {} });
   });
   await page.route('**/partials/**', route => route.fulfill({ body: '', contentType: 'text/html' }));
-  await page.goto('/camera.html?name=nursery');
+  await page.goto('/camera?name=nursery');
   await expect(page.locator('#cry-state')).toHaveText('Listening');
   expect(await page.evaluate(() => needsLiveAudio)).toBe(true);
   await expect(page.locator('#cry-mode')).toContainText('Alerts off');
@@ -61,7 +61,7 @@ test('snooze and resume preserve clear notification state', async ({ page }) => 
     return route.fulfill({ json: { items: [] } });
   });
   await page.route('**/partials/**', route => route.fulfill({ body: '', contentType: 'text/html' }));
-  await page.goto('/camera.html?name=nursery');
+  await page.goto('/camera?name=nursery');
   await expect(page.locator('#cry-state')).toHaveText('Crying heard');
   await page.getByRole('button', { name: 'Snooze alerts' }).click();
   await expect(page.locator('#cry-mode')).toContainText('Snoozed until');

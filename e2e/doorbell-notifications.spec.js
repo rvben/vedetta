@@ -14,7 +14,7 @@ test.beforeEach(async ({ page }) => {
       close() {}
     };
   });
-  await page.goto('/doorbell.html');
+  await page.goto('/doorbell');
 });
 
 async function send(page, type, data) {
@@ -41,7 +41,7 @@ test('simultaneous rings stay separate and update only their own controls', asyn
   await send(page, 'doorbell_answered', first);
   await expect(front).toHaveCount(0);
   await side.getByRole('button', { name: 'Answer', exact: true }).click();
-  await expect(page).toHaveURL(/doorbell-answer\.html\?camera=side_gate&event=ring-2$/);
+  await expect(page).toHaveURL(/doorbell-answer\?camera=side_gate&event=ring-2$/);
 });
 
 test('a narrow screen with double-size text keeps the visitor name readable', async ({ page }) => {

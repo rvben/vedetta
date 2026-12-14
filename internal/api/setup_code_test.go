@@ -142,7 +142,7 @@ func TestSetupCodeCookieCarriesTheVerifiedCode(t *testing.T) {
 func TestSetupPageAndStatusStayOpen(t *testing.T) {
 	srv, _ := newSetupModeServer(t)
 
-	for _, path := range []string{"/api/setup/status", "/setup.html"} {
+	for _, path := range []string{"/api/setup/status", "/", "/setup", "/setup.html", "/login", "/login.html"} {
 		w := httptest.NewRecorder()
 		srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != http.StatusOK {

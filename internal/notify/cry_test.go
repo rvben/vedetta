@@ -20,7 +20,7 @@ func TestCryPayloadAndPushoverFilters(t *testing.T) {
 	if err := json.Unmarshal(BuildPayload(ev, nil), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Title != "Crying heard" || payload.Tag != "nursery:cry" || payload.URL != "/camera.html?name=nursery" {
+	if payload.Title != "Crying heard" || payload.Tag != "nursery:cry" || payload.URL != "/camera?name=nursery" {
 		t.Fatalf("wrong cry notification: %+v", payload)
 	}
 	p := testPushover(t)
@@ -59,7 +59,7 @@ func TestPushoverCryPhotoAndWatchLiveAction(t *testing.T) {
 			return
 		}
 		defer r.MultipartForm.RemoveAll()
-		for key, want := range map[string]string{"title": "Crying heard", "url_title": "Watch live", "url": "https://vedetta.example.com/camera.html?name=nursery"} {
+		for key, want := range map[string]string{"title": "Crying heard", "url_title": "Watch live", "url": "https://vedetta.example.com/camera?name=nursery"} {
 			if r.FormValue(key) != want {
 				t.Errorf("%s=%q, want %q", key, r.FormValue(key), want)
 			}

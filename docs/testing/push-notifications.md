@@ -33,7 +33,7 @@ Run this once before merging PWA-related changes, and once after any change to
    without new evidence on that camera, one Activity notification should
    arrive with the strongest available camera snapshot in the expanded view.
 10. Tap the notification. The PWA should launch in standalone mode, landing
-    on `/activity.html?id=<id>` with the incident and its evidence loaded.
+    on `/activity?id=<id>` with the incident and its evidence loaded.
 
 ## Incident grouping and deduplication
 
@@ -47,7 +47,7 @@ Run this once before merging PWA-related changes, and once after any change to
 
 ## Multi-page deep-link
 
-13. Share a link directly to `/events.html` to yourself. Open from the home
+13. Share a link directly to `/events` to yourself. Open from the home
     screen (long-press Vedetta icon → Share → Open). Confirm it opens in
     standalone mode, not Safari chrome. This verifies that the manifest link
     is present on every HTML page.
@@ -62,7 +62,7 @@ intact.
 16. Trigger a detection. A notification arrives.
 17. Expand it: the snapshot should be **absent** (iOS fetched the image URL
     and got 401).
-18. Tap the notification. It should land on `/login.html?next=...`, not the
+18. Tap the notification. It should land on `/login?next=...`, not the
     Activity view.
 19. This is expected graceful degradation, not a bug.
 

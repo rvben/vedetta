@@ -13,7 +13,7 @@ async function run() {
     const page = await browser.newPage({serviceWorkers:'block',reducedMotion:'reduce'});
     page.setDefaultTimeout(10000);
     await page.route('**/*', route => new URL(route.request().url()).origin===url.origin ? route.continue() : route.abort());
-    await page.goto(url.origin+'/login.html');
+    await page.goto(url.origin+'/login');
     await page.fill('#username',user);
     await page.fill('#password',password);
     await page.locator('#login-form button[type=submit]').click();

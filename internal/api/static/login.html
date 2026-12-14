@@ -221,6 +221,10 @@
       var submit = document.getElementById('submit');
       var nextRaw = new URLSearchParams(location.search).get('next');
 
+      // A server redirect carries the original fragment on the login URL.
+      // Session expiry in the browser already includes it in the return path.
+      if (nextRaw && !nextRaw.includes('#')) nextRaw += location.hash;
+
       // Password visibility toggle
       var pwToggle = document.getElementById('pw-toggle');
       var pwField = document.getElementById('password');

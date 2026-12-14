@@ -202,7 +202,7 @@ func TestActivityPartialsExposeIncidentAndEvidence(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("gallery status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	for _, want := range []string{"activity-card", "Alex", "2 events", "/activity.html?id=act_person", "data-event-time=", "Collecting evidence"} {
+	for _, want := range []string{"activity-card", "Alex", "2 events", "/activity?id=act_person", "data-event-time=", "Collecting evidence"} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("activity gallery missing %q: %s", want, rec.Body.String())
 		}
@@ -221,8 +221,8 @@ func TestActivityPartialsExposeIncidentAndEvidence(t *testing.T) {
 		"Why these belong together",
 		"no more than 90 seconds apart",
 		"Exclude Person evidence from this activity",
-		"/event.html?id=person&amp;activity=act_person&amp;camera=front_door&amp;q=Alex",
-		"/event.html?id=car&amp;activity=act_person&amp;camera=front_door&amp;q=Alex",
+		"/event?id=person&amp;activity=act_person&amp;camera=front_door&amp;q=Alex",
+		"/event?id=car&amp;activity=act_person&amp;camera=front_door&amp;q=Alex",
 	} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("activity detail missing %q: %s", want, rec.Body.String())

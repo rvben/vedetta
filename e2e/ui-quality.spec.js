@@ -6,20 +6,20 @@ const { test, expect } = require('@playwright/test');
 test.use({ serviceWorkers: 'block' });
 
 const pages = [
-  { path: '/login.html', name: 'Login' },
-  { path: '/setup.html', name: 'Setup' },
+  { path: '/login', name: 'Login' },
+  { path: '/setup', name: 'Setup' },
   { path: '/', name: 'Cameras' },
-  { path: '/camera.html?name=front_door', name: 'Camera detail' },
-  { path: '/events.html', name: 'Events' },
-  { path: '/activity.html?id=act_event-1', name: 'Activity detail' },
-  { path: '/event.html?id=event-1', name: 'Event detail' },
-  { path: '/doorbell.html', name: 'Doorbell' },
-  { path: '/doorbell-answer.html?camera=front_door', name: 'Doorbell answer' },
-  { path: '/recordings.html', name: 'Recordings' },
-  { path: '/people.html', name: 'People' },
-  { path: '/objects.html', name: 'Tracked objects' },
-  { path: '/settings.html', name: 'Settings' },
-  { path: '/storage.html', name: 'Storage' },
+  { path: '/camera?name=front_door', name: 'Camera detail' },
+  { path: '/events', name: 'Events' },
+  { path: '/activity?id=act_event-1', name: 'Activity detail' },
+  { path: '/event?id=event-1', name: 'Event detail' },
+  { path: '/doorbell', name: 'Doorbell' },
+  { path: '/doorbell-answer?camera=front_door', name: 'Doorbell answer' },
+  { path: '/recordings', name: 'Recordings' },
+  { path: '/people', name: 'People' },
+  { path: '/objects', name: 'Tracked objects' },
+  { path: '/settings', name: 'Settings' },
+  { path: '/storage', name: 'Storage' },
 ];
 
 const viewports = [
@@ -375,7 +375,7 @@ test('reduced motion shows staggered content immediately', async ({ page }) => {
 test('the saved theme is applied without waiting for the application script', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('vedetta-theme', 'light'));
   await page.route('**/app.js', route => route.abort());
-  for (const path of ['/', '/events.html', '/settings.html', '/camera.html?name=front_door']) {
+  for (const path of ['/', '/events', '/settings', '/camera?name=front_door']) {
     // domcontentloaded is the moment this test is about: the theme must be
     // right at the first paint, not once every subresource has settled.
     await page.goto(path, { waitUntil: 'domcontentloaded' });
@@ -400,12 +400,12 @@ test('every page accommodates enlarged text without horizontal overflow', async 
 
 test('small phones keep offline video and enlarged activity dates inside their panels', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
-  await openPage(page, '/camera.html?name=front_door');
+  await openPage(page, '/camera?name=front_door');
   const row = page.locator('.live-viewport-row');
   await expect(row.locator('.has-camera-state')).toBeVisible();
   expect.soft(await row.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 
-  await openPage(page, '/events.html');
+  await openPage(page, '/events');
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
   const heading = page.locator('.event-date-heading').first();
   await expect(heading).toBeVisible();

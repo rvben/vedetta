@@ -5,23 +5,47 @@ const path = require('node:path');
 test.use({ baseURL: 'http://127.0.0.1:4175', serviceWorkers: 'block' });
 
 async function signIn(page) {
-  await page.goto('/login.html');
+  await page.goto('/login');
   await page.getByLabel('Username', { exact: true }).fill('admin');
   await page.getByLabel('Password', { exact: true }).fill('secret');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
 }
 
+test('legacy bookmarks keep the query and fragment without another navigation', async ({ page }) => {
+  await signIn(page);
+  const documents = [];
+  page.on('request', request => {
+    if (request.isNavigationRequest()) documents.push(new URL(request.url()).pathname);
+  });
+  const suffix = '?id=browser-event&camera=front%20door#clip';
+  await page.goto('/event.html' + suffix);
+  await expect(page).toHaveURL('/event' + suffix);
+  expect(documents).toEqual(['/event.html']);
+  await page.reload();
+  await expect(page).toHaveURL('/event' + suffix);
+  expect(documents).toEqual(['/event.html', '/event']);
+});
+
+test('sign-in keeps the section from a bookmarked settings link', async ({ page }) => {
+  await page.goto('/settings.html?from=shortcut#recording');
+  await expect(page).toHaveURL(url => url.pathname === '/login' && url.hash === '#recording');
+  await page.getByLabel('Username', { exact: true }).fill('admin');
+  await page.getByLabel('Password', { exact: true }).fill('secret');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page).toHaveURL('/settings?from=shortcut#recording');
+});
+
 test('real authentication rejects invalid credentials and signs in', async ({ page }) => {
-  await page.goto('/events.html');
-  await expect(page).toHaveURL(url => url.pathname === '/login.html' && url.searchParams.get('next') === '/events.html');
+  await page.goto('/events');
+  await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('next') === '/events');
   await page.getByLabel('Username', { exact: true }).fill('admin');
   await page.getByLabel('Password', { exact: true }).fill('wrong');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.locator('#status')).toHaveText('invalid credentials');
   await page.getByLabel('Password', { exact: true }).fill('secret');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await page.waitForURL(url => url.pathname === '/events.html', { waitUntil: 'domcontentloaded' });
+  await page.waitForURL(url => url.pathname === '/events', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.activity-card')).toHaveCount(2);
 });
 
@@ -38,7 +62,7 @@ test('recording seeks follow the camera clock across gaps and continue at the ho
     if (url.pathname === '/api/cameras/seek/playback.m3u8') starts.add(url.searchParams.get('start'));
   });
   const start = '2026-06-10T12:00:00.000Z';
-  await page.goto('/camera.html?name=seek&t=' + start);
+  await page.goto('/camera?name=seek&t=' + start);
   const video = page.locator('#live-video');
   await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0);
   await page.keyboard.press('Space');
@@ -95,7 +119,7 @@ test('late WebRTC configuration cannot take over a playing recording', async ({ 
     offers++;
     return route.fulfill({ status: 503 });
   });
-  await page.goto('/camera.html?name=seek');
+  await page.goto('/camera?name=seek');
   await expect(page.locator('#stream-connecting')).toBeVisible();
   await expect.poll(() => !!config).toBe(true);
   await page.evaluate(() => window.startPlayback(new Date('2026-06-10T12:00:00Z')));
@@ -116,7 +140,7 @@ test('late WebRTC configuration cannot take over a playing recording', async ({ 
 
 test('real event evidence decodes H.264 and downloads the exact clip', async ({ page }) => {
   await signIn(page);
-  await page.goto('/event.html?id=browser-event');
+  await page.goto('/event?id=browser-event');
   await page.getByRole('button', { name: 'Play clip' }).click();
   const video = page.getByLabel('Event video clip');
   await expect(video).toHaveJSProperty('videoWidth', 320);
@@ -136,7 +160,7 @@ test('recognition and recording settings persist through the real API', async ({
   // project. The read-only acceptance flows above run in every browser.
   test.skip(testInfo.project.name !== 'chromium-desktop', 'one isolated persistence scenario');
   await signIn(page);
-  await page.goto('/objects.html');
+  await page.goto('/objects');
   const slider = page.locator('#thresh-1');
   // A retry shares the disposable server with the failed attempt. Change the
   // value in either state so persistence is still exercised on every attempt.
@@ -147,7 +171,7 @@ test('recognition and recording settings persist through the real API', async ({
   await expect(page.locator('#toasts')).toContainText(`Threshold set to ${Math.round(Number(threshold) * 100)}%`);
   await page.reload();
   await expect(slider).toHaveValue(threshold);
-  await page.goto('/people.html');
+  await page.goto('/people');
   const name = page.locator('#name-input-1');
   await expect(name).toHaveValue(/^(Visitor|Known visitor)$/);
   const visitor = await name.inputValue() === 'Visitor' ? 'Known visitor' : 'Visitor';
@@ -160,7 +184,7 @@ test('recognition and recording settings persist through the real API', async ({
   // hydration before editing, or that response can overwrite the new value.
   const settingsResponse = page.waitForResponse(response =>
     response.url().endsWith('/api/settings/recording') && response.request().method() === 'GET');
-  await page.goto('/settings.html#recording');
+  await page.goto('/settings#recording');
   const settings = await (await settingsResponse).json();
   const retention = page.getByLabel('Continuous retention (days)', { exact: true });
   await expect(retention).toHaveValue(String(settings.retain_days));
@@ -179,7 +203,7 @@ test('real setup creates the account and completes with no camera hardware', asy
   // Camera discovery is the hardware boundary. Abort it rather than scanning
   // the host LAN; account creation, setup cookies and completion remain real.
   await page.route('**/api/discover', route => route.abort());
-  await page.goto(fixture.url + '/setup.html');
+  await page.goto(fixture.url + '/setup');
   await page.locator('#admin-form').getByLabel('Setup code', { exact: true }).fill(fixture.code);
   await page.getByLabel('Username', { exact: true }).fill('browser-admin');
   await page.getByLabel('Password', { exact: true }).fill('browser-password');
@@ -198,9 +222,9 @@ test('real setup creates the account and completes with no camera hardware', asy
 
 test('a real saved doorbell ring is acknowledged and its evidence survives ending', async ({ page }) => {
   await signIn(page);
-  await page.goto('/doorbell.html');
+  await page.goto('/doorbell');
   await expect(page.locator('.event-card')).toHaveCount(1);
-  await page.goto('/doorbell-answer.html?camera=doorbell&event=browser-ring');
+  await page.goto('/doorbell-answer?camera=doorbell&event=browser-ring');
   await expect(page.locator('#doorstep-answered-copy')).toHaveText('Answered by admin');
   await expect(page.locator('#doorstep-snapshot')).toHaveJSProperty('naturalWidth', 320);
   await expect(page.locator('#doorstep-talk')).toBeDisabled();
@@ -221,7 +245,7 @@ test('a silent MSE connection recovers after the last buffered picture', async (
   page.on('websocket', socket => {
     if (socket.url().endsWith('/live_test/mse/ws')) clients.push(socket);
   });
-  await page.goto('/camera.html?name=live_test');
+  await page.goto('/camera?name=live_test');
   const video = page.locator('#live-video');
   // The initial seek can set currentTime before a picture has decoded.
   await expect.poll(() => video.evaluate(v =>
@@ -250,7 +274,7 @@ test('a silent MSE connection recovers after the last buffered picture', async (
 test('event evidence and values fit a phone before playback', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page);
-  await page.goto('/event.html?id=browser-event');
+  await page.goto('/event?id=browser-event');
   await expect(page.locator('#play-overlay')).toBeVisible();
   for (const selector of ['.event-media', '.event-sidebar', '.meta-row .val']) {
     const right = await page.locator(selector).evaluateAll(nodes =>
@@ -297,7 +321,7 @@ test('doorbell falls back to playable HLS when WebRTC fails', async ({ page, bro
     expect(response.ok()).toBe(true);
     await route.fulfill({ response });
   });
-  await page.goto('/doorbell-answer.html?camera=doorbell');
+  await page.goto('/doorbell-answer?camera=doorbell');
   const video = page.locator('#doorstep-video');
   await expect(page.locator('#doorstep-live-label')).toHaveText('LIVE', { timeout: 10000 });
   await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0.25);
@@ -312,7 +336,7 @@ test('a saved answer and its snapshot can arrive separately after End', async ({
   const snapshot = Promise.withResolvers();
   await page.route('**/api/cameras/doorbell/doorbell/browser-ring/answer', route => answer.resolve(route));
   await page.route('**/api/events/browser-ring/snapshot', route => snapshot.resolve(route));
-  await page.goto('/doorbell-answer.html?camera=doorbell&event=browser-ring', { waitUntil: 'domcontentloaded' });
+  await page.goto('/doorbell-answer?camera=doorbell&event=browser-ring', { waitUntil: 'domcontentloaded' });
   const reply = await answer.promise;
   const response = await reply.fetch();
   expect(response.ok()).toBe(true);
@@ -331,7 +355,7 @@ test('parked evidence stays accessible and feedback is reversible on a phone', a
   test.skip(testInfo.project.name !== 'chromium-desktop', 'One reviewer edits the shared evidence');
   await page.setViewportSize({ width: 360, height: 800 });
   await signIn(page);
-  await page.goto('/events.html');
+  await page.goto('/events');
   await expect(page.locator('.activity-card')).toHaveCount(2);
   await expect(page.locator('#events-gallery')).not.toContainText('Bicycle');
   await page.locator('#events-filter-toggle').click();

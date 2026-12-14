@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/rvben/vedetta/internal/camera"
+	"github.com/rvben/vedetta/internal/config"
+	"github.com/rvben/vedetta/internal/storage"
 )
 
 func TestAnswerDoorbell_FirstAnswererWins(t *testing.T) {
@@ -97,5 +101,53 @@ func TestAnswerDoorbell_RejectsMismatchedCamera(t *testing.T) {
 	s.AnswerDoorbell(rec, req, "back_door", "r2")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestAnswerDoorbell_ConcurrentViewers(t *testing.T) {
+	// Use a file so separate connections see the same rings.
+	db, err := storage.New(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := New(config.APIConfig{}, nil, db)
+	for _, id := range []string{"r1", "r2"} {
+		if err := db.SaveEvent(camera.Event{ID: id, CameraName: "front_door", Label: "doorbell", Kind: camera.EventKindDoorbell, Timestamp: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		s.RecordDoorbellPress("front_door")
+	}
+	viewers := []string{"one", "two", "three", "four", "five", "six", "seven", "eight"}
+	notifications := make(chan []byte, len(viewers))
+	s.sseClients[notifications] = struct{}{}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	responses := make([]*httptest.ResponseRecorder, len(viewers))
+	for i, user := range viewers {
+		req := httptest.NewRequest(http.MethodPost, "/api/cameras/front_door/doorbell/r1/answer", nil)
+		responses[i] = httptest.NewRecorder()
+		wg.Go(func() {
+			<-start
+			s.AnswerDoorbell(responses[i], withSessionPrincipal(req, user), "front_door", "r1")
+		})
+	}
+	close(start)
+	wg.Wait()
+	saved, err := db.GetEventByID("r1")
+	if err != nil || saved == nil || saved.AnsweredAt.IsZero() || saved.AnsweredBy == "" {
+		t.Fatalf("saved answer: %v, %v", saved, err)
+	}
+	for _, rec := range responses {
+		var answer map[string]string
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &answer) != nil || answer["answered_by"] != saved.AnsweredBy || answer["answered_at"] != saved.AnsweredAt.UTC().Format(time.RFC3339) {
+			t.Errorf("got %d %s, want the first saved answer", rec.Code, rec.Body)
+		}
+	}
+	if got := len(notifications); got != 1 {
+		t.Errorf("got %d notifications for one ring, want 1", got)
+	}
+	if got := s.doorbellMetrics.unansweredCount("front_door"); got != 1 {
+		t.Errorf("got %d unanswered rings, want r2 still counted", got)
 	}
 }

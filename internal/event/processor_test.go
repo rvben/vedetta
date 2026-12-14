@@ -185,8 +185,8 @@ func TestProcessorDoesNotReNotifyAnsweredDoorbellActivity(t *testing.T) {
 	if err := db.SaveEvent(ring); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateEventAnswered(ring.ID, time.Now().Add(-4*time.Minute), "alice"); err != nil {
-		t.Fatal(err)
+	if first, err := db.UpdateEventAnswered(ring.ID, ring.CameraName, time.Now().Add(-4*time.Minute), "viewer"); err != nil || !first {
+		t.Fatalf("answer ring = %t, %v", first, err)
 	}
 	inputs := eventprocessor.Inputs{
 		Events: make(chan camera.Event), EventEnds: make(chan camera.EventEnd),

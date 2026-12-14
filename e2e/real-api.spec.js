@@ -305,3 +305,24 @@ test('doorbell falls back to playable HLS when WebRTC fails', async ({ page, bro
   await expect(video).toHaveJSProperty('paused', true);
   await expect(video).not.toHaveAttribute('src');
 });
+
+test('a saved answer and its snapshot can arrive separately after End', async ({ page }) => {
+  await signIn(page);
+  const answer = Promise.withResolvers();
+  const snapshot = Promise.withResolvers();
+  await page.route('**/api/cameras/doorbell/doorbell/browser-ring/answer', route => answer.resolve(route));
+  await page.route('**/api/events/browser-ring/snapshot', route => snapshot.resolve(route));
+  await page.goto('/doorbell-answer.html?camera=doorbell&event=browser-ring', { waitUntil: 'domcontentloaded' });
+  const reply = await answer.promise;
+  const response = await reply.fetch();
+  expect(response.ok()).toBe(true);
+  await page.getByRole('button', { name: 'End', exact: true }).click();
+  await expect(page.locator('#doorstep-ended-copy')).toContainText('Waiting for confirmation');
+  await reply.fulfill({ response });
+  const receipt = page.locator('#ring-receipt');
+  await expect(receipt).toContainText('Answered by admin');
+  await expect(receipt.locator('img')).toHaveCount(0);
+  await (await snapshot.promise).continue();
+  await expect(receipt.getByRole('img', { name: 'Ring snapshot' })).toHaveJSProperty('naturalWidth', 320);
+  await expect(page.locator('#doorstep-video')).toHaveJSProperty('paused', true);
+});

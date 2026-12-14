@@ -188,3 +188,77 @@ test('denying microphone access restores doorbell listening', async ({ page, bro
   await expect(page.locator('#doorstep-listen')).toHaveAttribute('aria-pressed', 'true');
   await expect(video).toHaveJSProperty('muted', false);
 });
+
+const savedAnswer = { event_id: 'ring-1', answered_by: 'operator', answered_at: '2026-06-10T12:00:00Z' };
+
+async function openRing(page) {
+  const request = Promise.withResolvers();
+  await page.route('**/api/**', route => route.fulfill({ status: 404 }));
+  await page.route('**/api/cameras/front_door/doorbell/ring-1/answer', route => request.resolve(route));
+  await page.goto('/doorbell-answer.html?camera=front_door&event=ring-1');
+  const answer = await request.promise;
+  expect(answer.request().method()).toBe('POST');
+  return answer;
+}
+
+test('ending while an answer is pending shows the eventual receipt without reopening the call', async ({ page }) => {
+  const answer = await openRing(page);
+  await page.getByRole('button', { name: 'End', exact: true }).click();
+  const copy = page.locator('#doorstep-ended-copy');
+  const receipt = page.locator('#ring-receipt');
+  await expect(page.locator('#doorstep-ended')).toBeVisible();
+  await expect(receipt).toBeHidden();
+  await expect(copy).toContainText('Waiting for confirmation');
+  const back = page.getByRole('link', { name: 'Back to cameras' });
+  await back.focus();
+  await answer.fulfill({ json: savedAnswer });
+  await expect(copy).toContainText('marked answered');
+  await expect(receipt).toHaveText('Front Door · Answered by operator');
+  await expect(receipt.locator('img')).toHaveCount(0);
+  await expect(back).toBeFocused();
+  await expect(page.locator('#doorstep')).toHaveAttribute('data-state', 'ended');
+  await expect(page.locator('#doorstep-video')).toHaveJSProperty('paused', true);
+});
+
+test('a rejected answer after End keeps the ring available for review', async ({ page }) => {
+  const answer = await openRing(page);
+  await page.getByRole('button', { name: 'End', exact: true }).click();
+  await answer.fulfill({ status: 404, json: { error: 'ring not found' } });
+  await expect(page.locator('#doorstep-ended-copy')).toContainText('could not mark the ring answered');
+  await expect(page.locator('#ring-receipt')).toBeHidden();
+  await expect(page.getByRole('link', { name: 'Review doorbell activity' })).toHaveAttribute('href', '/doorbell.html');
+});
+
+test('a response for another ring cannot confirm this answer', async ({ page }) => {
+  const answer = await openRing(page);
+  await answer.fulfill({ json: { ...savedAnswer, event_id: 'ring-2' } });
+  await expect(page.locator('#doorstep-answered-copy')).toHaveText('Answer unconfirmed');
+  await page.getByRole('button', { name: 'End', exact: true }).click();
+  await expect(page.locator('#doorstep-ended-copy')).toContainText('could not confirm');
+  await expect(page.locator('#ring-receipt')).toBeHidden();
+});
+
+test('a manual view never sends an answer or shows a receipt', async ({ page }) => {
+  const answers = [];
+  await page.route('**/api/**', route => {
+    if (route.request().url().endsWith('/answer')) answers.push(route.request().url());
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('/doorbell-answer.html?camera=front_door');
+  await page.getByRole('button', { name: 'End', exact: true }).click();
+  await expect(page.locator('#doorstep-ended-copy')).toContainText('No doorbell ring');
+  await expect(page.locator('#ring-receipt')).toBeHidden();
+  expect(answers).toEqual([]);
+});
+
+test('a slow ring can still confirm after the wait warning', async ({ page }) => {
+  await page.clock.install();
+  const answer = await openRing(page);
+  await page.getByRole('button', { name: 'End', exact: true }).click();
+  await page.clock.fastForward(16000);
+  await expect(page.locator('#doorstep-ended-copy')).toContainText('could not confirm');
+  await expect(page.locator('#ring-receipt')).toBeHidden();
+  await answer.fulfill({ json: savedAnswer });
+  await expect(page.locator('#ring-receipt')).toHaveText('Front Door · Answered by operator');
+  await expect(page.locator('#doorstep-ended-copy')).toContainText('marked answered');
+});

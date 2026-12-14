@@ -18,6 +18,7 @@
   const connectingCopy = document.getElementById('doorstep-connecting-copy');
   const VIDEO_STALL_TIMEOUT_MS = 8000;
   const SIGNALING_TIMEOUT_MS = 15000;
+  const ANSWER_WARNING_MS = 15000;
   // The live playlist handler can wait 16 seconds for a cold camera.
   const HLS_STARTUP_TIMEOUT_MS = 16000 + VIDEO_STALL_TIMEOUT_MS;
   let liveSession = null;
@@ -29,7 +30,7 @@
   let liveState = 'connecting';
   let talkbackSupported = false;
   let talkbackCodec = '';
-  let acknowledged = false;
+  let answer = { status: 'pending' };
   let listening = false;
   let listenPreference = true;
   let listenNeedsGesture = false;
@@ -221,12 +222,32 @@
     talk.setAttribute('aria-pressed', 'false');
   }
 
-  function showAcknowledgementFailure() {
+  function showRingSnapshot() {
+    if (ended && answer.status === 'saved' && snapshot.complete &&
+        snapshot.naturalWidth && !snapshot.dataset.fallback) {
+      snapshot.alt = 'Ring snapshot';
+      document.getElementById('ring-receipt').prepend(snapshot);
+    }
+  }
+
+  function renderAnswer() {
+    if (!session.ring) return;
+    const saved = answer.status === 'saved';
+    if (ended) {
+      document.getElementById('doorstep-ended-copy').textContent = stateModel.endedCopy(answer.status);
+      if (saved) {
+        const receipt = document.getElementById('ring-receipt');
+        receipt.textContent = name + ' · ' + answer.label;
+        showRingSnapshot();
+        receipt.hidden = false;
+      }
+      return;
+    }
     const chip = document.getElementById('doorstep-answered');
-    chip.classList.add('is-warning');
-	chip.querySelector('.doorstep-answer-success').hidden = true;
-	chip.querySelector('.doorstep-answer-warning').hidden = false;
-    document.getElementById('doorstep-answered-copy').textContent = 'Answer not saved';
+    chip.classList.toggle('is-warning', !saved);
+    chip.querySelector('.doorstep-answer-success').toggleAttribute('hidden', !saved);
+    chip.querySelector('.doorstep-answer-warning').toggleAttribute('hidden', saved);
+    document.getElementById('doorstep-answered-copy').textContent = answer.label;
     chip.hidden = false;
   }
 
@@ -244,25 +265,26 @@
   }
 
   async function acknowledge() {
-    if (!stateModel.shouldAcknowledge(camera, eventID)) return;
+    if (!stateModel.shouldAcknowledge(camera, eventID)) {
+      answer = { status: 'rejected' };
+      return;
+    }
+    // The request can still confirm after the warning or after End.
+    const warning = setTimeout(() => {
+      answer = stateModel.answerResult(eventID);
+      renderAnswer();
+    }, ANSWER_WARNING_MS);
     try {
       const response = await postJSON(apiPath(`/doorbell/${encodeURIComponent(eventID)}/answer`));
-      if (!response.ok) {
-		showAcknowledgementFailure();
-		return;
-	  }
-      const answer = await response.json();
-	  acknowledged = true;
-      const chip = document.getElementById('doorstep-answered');
-      const copy = document.getElementById('doorstep-answered-copy');
-	  chip.classList.remove('is-warning');
-	  chip.querySelector('.doorstep-answer-success').hidden = false;
-	  chip.querySelector('.doorstep-answer-warning').hidden = true;
-      copy.textContent = answer.answered_by ? `Answered by ${answer.answered_by}` : 'Answered';
-      chip.hidden = false;
+      const body = response.ok ? await response.json() : null;
+      answer = stateModel.answerResult(eventID, response.status, body);
     } catch (_) {
-	  showAcknowledgementFailure();
+      // The write can succeed even when the response never reaches us.
+      answer = stateModel.answerResult(eventID);
+    } finally {
+      clearTimeout(warning);
     }
+    renderAnswer();
   }
 
   async function iceServers(signal) {
@@ -474,22 +496,15 @@
     stopVideo();
     closeTalkbackSession();
     liveState = 'ended';
+    root.dataset.state = 'ended';
     syncAudioControls();
+    root.querySelector('.doorstep-camera').inert = true;
     root.querySelector('.doorstep-dock').inert = true;
-    document.getElementById('doorstep-ended-copy').textContent = session.ring
-      ? stateModel.endedCopy(acknowledged)
-      : stateModel.manualEndedCopy();
-    if (session.ring) document.getElementById('return-wall').hidden = false;
-    if (session.ring && acknowledged) {
-      const receipt = document.getElementById('ring-receipt');
-      if (!snapshot.dataset.fallback && snapshot.naturalWidth) {
-        const image = new Image();
-        image.src = snapshot.src;
-        image.alt = 'Ring snapshot';
-        receipt.append(image);
-      }
-      receipt.append(name + ' · ' + document.getElementById('doorstep-answered-copy').textContent);
-      receipt.hidden = false;
+    if (session.ring) {
+      document.getElementById('return-wall').hidden = false;
+      renderAnswer();
+    } else {
+      document.getElementById('doorstep-ended-copy').textContent = stateModel.manualEndedCopy();
     }
     document.getElementById('doorstep-ended').hidden = false;
     endedAction.focus();
@@ -541,6 +556,7 @@
     }
   });
   if (eventID) {
+    snapshot.addEventListener('load', showRingSnapshot);
     snapshot.src = `/api/events/${encodeURIComponent(eventID)}/snapshot`;
   } else if (camera) {
     snapshot.dataset.fallback = 'camera';

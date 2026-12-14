@@ -149,15 +149,18 @@ func (d *DB) FinishEvent(eventID string, endTime time.Time, vehicleMoved bool) e
 	return tx.Commit()
 }
 
-// UpdateEventAnswered records that a doorbell ring was acknowledged. It only sets
-// the columns while answered_at IS NULL, so the first answerer wins under
-// concurrent calls.
-func (d *DB) UpdateEventAnswered(eventID string, answeredAt time.Time, answeredBy string) error {
-	_, err := d.db.Exec(
-		"UPDATE events SET answered_at = ?, answered_by = ? WHERE id = ? AND answered_at IS NULL",
-		utc(answeredAt), answeredBy, eventID,
+// UpdateEventAnswered reports whether this request recorded the first
+// answer. Only the winning writer should publish a notification.
+func (d *DB) UpdateEventAnswered(eventID, cameraName string, answeredAt time.Time, answeredBy string) (bool, error) {
+	result, err := d.db.Exec(
+		"UPDATE events SET answered_at = ?, answered_by = ? WHERE id = ? AND camera = ? AND kind = ? AND answered_at IS NULL",
+		utc(answeredAt), answeredBy, eventID, cameraName, camera.EventKindDoorbell,
 	)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 func (d *DB) UpdateEventSnapshotPath(eventID, snapshotPath string) error {

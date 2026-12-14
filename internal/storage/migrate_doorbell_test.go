@@ -46,15 +46,18 @@ func TestUpdateEventAnswered(t *testing.T) {
 	if err := db.SaveEvent(ev); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UpdateEventAnswered("r1", time.Now(), "claude"); err != nil {
-		t.Fatalf("UpdateEventAnswered: %v", err)
+	at := time.Now().UTC()
+	first, err := db.UpdateEventAnswered(ev.ID, ev.CameraName, at, "first")
+	if err != nil || !first {
+		t.Fatalf("first answer = %t, %v", first, err)
 	}
-	got, _ := db.GetEventByID("r1")
-	if got.AnsweredAt.IsZero() {
-		t.Error("AnsweredAt not persisted")
+	first, err = db.UpdateEventAnswered(ev.ID, ev.CameraName, at.Add(time.Minute), "second")
+	if err != nil || first {
+		t.Fatalf("second answer = %t, %v", first, err)
 	}
-	if got.AnsweredBy != "claude" {
-		t.Errorf("AnsweredBy = %q, want claude", got.AnsweredBy)
+	got, err := db.GetEventByID(ev.ID)
+	if err != nil || got == nil || !got.AnsweredAt.Equal(at) || got.AnsweredBy != "first" {
+		t.Fatalf("first answer changed: %v, %v", got, err)
 	}
 }
 

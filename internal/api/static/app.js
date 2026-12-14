@@ -1099,46 +1099,42 @@ function startLiveStream() {
 
 // HLS_WARMUP_RETRY_MS / HLS_MAX_WARMUP_RETRIES bound how long we wait for the
 // server to cut its first segment (it 503s with Retry-After until the first
-// keyframe arrives). HLS_STALL_TIMEOUT_MS is the post-playing watchdog: if
-// playback produces no visual frame for this long we surface an honest
-// reconnecting state and retry real video.
+// keyframe arrives). Once a playlist is ready, HLS_STALL_TIMEOUT_MS bounds
+// the wait for the first picture and each subsequent picture.
 var HLS_WARMUP_RETRY_MS = 1000;
 var HLS_MAX_WARMUP_RETRIES = 15;
 var HLS_STALL_TIMEOUT_MS = 8000;
 // A post-start error (notably an evicted-segment 404 after iOS suspends and
 // resumes a backgrounded tab) gets this many live-HLS restarts to resync to
-// the live edge before the snapshot fallback. The budget is refreshed
+// the live edge before checking camera availability. The budget is refreshed
 // each time playback recovers, so every suspend episode gets its own restart.
 var HLS_MAX_RESTARTS = 1;
 var hlsWarmupTimer = null;
-var hlsStallTimer = null;
+var stopHLSWatch = null;
 var hlsSeq = 0;
 var nativeHLSTargetDuration = 1;
 var nativeHLSHasDecodedFrame = false;
-var nativeHLSLastDecodedFrameAt = 0;
-var nativeHLSVideo = null;
-
 var liveHlsPlayer = null;
+
+function detachLiveHLS() {
+  if (stopHLSWatch) { stopHLSWatch(); stopHLSWatch = null; }
+  if (liveHlsPlayer) {
+    var player = liveHlsPlayer;
+    liveHlsPlayer = null;
+    player.destroy();
+  }
+}
+
 function clearNativeHLS() {
-  if (liveHlsPlayer) { liveHlsPlayer.destroy(); liveHlsPlayer = null; }
   hlsSeq++;
   if (hlsWarmupTimer) { clearTimeout(hlsWarmupTimer); hlsWarmupTimer = null; }
-  if (hlsStallTimer) { clearTimeout(hlsStallTimer); hlsStallTimer = null; }
-  if (nativeHLSVideo && nativeHLSVideo._hlsFrameCallbackID != null &&
-      typeof nativeHLSVideo.cancelVideoFrameCallback === 'function') {
-    nativeHLSVideo.cancelVideoFrameCallback(nativeHLSVideo._hlsFrameCallbackID);
-    nativeHLSVideo._hlsFrameCallbackID = null;
-  }
-  nativeHLSVideo = null;
+  detachLiveHLS();
   nativeHLSHasDecodedFrame = false;
-  nativeHLSLastDecodedFrameAt = 0;
 }
 
 // Live HLS uses native playback on Safari and hls.js on other browsers.
 // Start muted and expose the audio button for one-tap listening. A warmup
-// loop tolerates the initial
-// 503s while the server builds a player-ready live window; a stall watchdog
-// returns to an honest reconnecting state if playback freezes.
+// loop tolerates initial 503s while the server builds a live window.
 function startNativeHLS() {
   const name = getCameraName();
   if (!name) return;
@@ -1146,41 +1142,21 @@ function startNativeHLS() {
   hideLiveOffline();
   showStreamConnecting('Live');
   // Show the snapshot the user just tapped while HLS warms up (~1-2s+)
-  // instead of a black void; cleared on the first live frame (onPlaying).
+  // instead of a black void; cleared on the first live frame.
   showSnapshotBackdrop(name);
 
   const video = el('live-video');
   if (!video) { hideStreamConnecting(); enterDegradedState(name); return; }
 
-  // Detach handlers from any prior startNativeHLS run so listeners do not
-  // accumulate across transport restarts.
-  if (video._hlsHandlers) {
-    video.removeEventListener('playing', video._hlsHandlers.playing);
-    video.removeEventListener('timeupdate', video._hlsHandlers.timeupdate);
-    video.removeEventListener('error', video._hlsHandlers.error);
-    video._hlsHandlers = null;
-  }
-
   const seq = ++hlsSeq;
-  var started = false;
   var warmupAttempts = 0;
   var hlsRestartsUsed = 0;
-  // Native HLS uses the already-warm detection stream. A decoded video frame,
-  // not merely an advancing audio clock, is required before this attempt is
-  // allowed to claim Live.
   nativeHLSTargetDuration = 1;
-  nativeHLSHasDecodedFrame = false;
-  nativeHLSLastDecodedFrameAt = 0;
-  nativeHLSVideo = video;
 
   hide('live-snapshot');
   hide('live-mjpeg');
   video.classList.remove('hidden');
-  video.playsInline = true;
-  video.setAttribute('playsinline', '');
-  video.setAttribute('webkit-playsinline', '');
-  video.muted = true;
-  video.autoplay = true;
+  prepareVideoForMutedAutoplay(video);
   video.controls = false;
 
   currentStream = 'hls';
@@ -1192,138 +1168,46 @@ function startNativeHLS() {
 
   function fallback() {
     if (seq !== hlsSeq) return;
-    clearNativeHLS();
     stopStream();
     enterDegradedState(name);
   }
 
-  function escalateOrFallback() {
-    if (seq !== hlsSeq) return;
-    fallback();
-  }
-
-  function armStallWatchdog() {
-    // Keep one fixed visual deadline. Safari emits timeupdate for advancing
-    // AAC even when VideoToolbox renders no frames; resetting this timer from
-    // those events produced a permanent "Connecting live…" spinner.
-    if (hlsStallTimer) return;
-    var observedTime = video.currentTime;
-    hlsStallTimer = setTimeout(function () {
-      hlsStallTimer = null;
-      if (seq !== hlsSeq) return;
-      if (!nativeHlsPlaybackStalled({
-        observedTime: observedTime,
-        currentTime: video.currentTime,
-        paused: video.paused,
-        userPaused: userPaused,
-        hidden: document.hidden,
-        frameTrackingSupported: typeof video.requestVideoFrameCallback === 'function',
-        hasDecodedFrame: nativeHLSHasDecodedFrame,
-        lastDecodedFrameAt: nativeHLSLastDecodedFrameAt,
-        now: Date.now(),
-        timeout: HLS_STALL_TIMEOUT_MS,
-      })) {
-        // Playback is paused/backgrounded or a real frame arrived recently.
-        // Observe the next fixed interval without letting audio events move
-        // this deadline indefinitely.
-        armStallWatchdog();
-        return;
-      }
-      // The decoded media clock really froze: step the quality cascade down
-      // before resorting to snapshots.
-      escalateOrFallback();
-    }, HLS_STALL_TIMEOUT_MS);
-  }
-
-  function onPlaying() {
-    if (seq !== hlsSeq) return;
-    // `playing` can mean AAC audio is advancing while VideoToolbox rejected
-    // the video track. Only a delivered video frame may clear Connecting or
-    // make the page claim Live.
-    if (typeof video.requestVideoFrameCallback !== 'function' &&
-        video.videoWidth > 0 && video.videoHeight > 0) {
-      onDecodedVideoFrame();
-    }
-    armStallWatchdog();
-  }
-
-  function onDecodedVideoFrame() {
-    if (seq !== hlsSeq) return;
-    var firstDecodedFrame = !nativeHLSHasDecodedFrame;
+  function onFirstFrame() {
     nativeHLSHasDecodedFrame = true;
-    nativeHLSLastDecodedFrameAt = Date.now();
-    if (!started) {
-      started = true;
-      resetDegradedBackoff();
-      hideStreamConnecting();
-      var viewport = el('live-viewport');
-      if (viewport) { viewport.style.backgroundImage = ''; viewport.classList.remove('live-snapshot-fallback'); }
-    }
-    // Playback is healthy: refresh the restart budget so the next suspend
-    // episode also gets a live-HLS resync instead of dropping to snapshots.
     hlsRestartsUsed = 0;
-    if (firstDecodedFrame) updatePauseUI();
-  }
-
-  function observeDecodedVideoFrames() {
-    if (seq !== hlsSeq || typeof video.requestVideoFrameCallback !== 'function') return;
-    video._hlsFrameCallbackID = video.requestVideoFrameCallback(function () {
-      video._hlsFrameCallbackID = null;
-      onDecodedVideoFrame();
-      observeDecodedVideoFrames();
-    });
-  }
-
-  function onTimeUpdate() {
-    if (typeof video.requestVideoFrameCallback !== 'function' &&
-        video.videoWidth > 0 && video.videoHeight > 0) {
-      onDecodedVideoFrame();
-    }
-  }
-
-  // Restart native HLS in place: drop the errored src and re-poll the
-  // playlist so AVPlayer resyncs to the live edge (the playlist's advanced
-  // EXT-X-MEDIA-SEQUENCE). Used to recover an iOS suspend/resume stall
-  // without changing quality tier or stranding in a stale media session.
-  function restartHLS() {
-    if (liveHlsPlayer) { liveHlsPlayer.destroy(); liveHlsPlayer = null; }
-    if (hlsStallTimer) { clearTimeout(hlsStallTimer); hlsStallTimer = null; }
-    showStreamConnecting('Live');
-    started = false;
-    nativeHLSHasDecodedFrame = false;
-    nativeHLSLastDecodedFrameAt = 0;
+    resetDegradedBackoff();
+    hideStreamConnecting();
+    var viewport = el('live-viewport');
+    if (viewport) { viewport.style.backgroundImage = ''; viewport.classList.remove('live-snapshot-fallback'); }
     updatePauseUI();
-    try { video.removeAttribute('src'); video.load(); } catch (e) { /* best effort */ }
-    hlsWarmupTimer = setTimeout(attempt, HLS_WARMUP_RETRY_MS);
   }
 
   function onError() {
     if (seq !== hlsSeq) return;
     var action = nextHlsErrorAction({
-      started: started,
+      started: nativeHLSHasDecodedFrame,
       warmupAttempts: warmupAttempts,
       maxWarmupRetries: HLS_MAX_WARMUP_RETRIES,
       restartsUsed: hlsRestartsUsed,
       maxRestarts: HLS_MAX_RESTARTS,
     });
-    if (action === 'warmup-retry') {
-      warmupAttempts++;
-      hlsWarmupTimer = setTimeout(attempt, HLS_WARMUP_RETRY_MS);
+    if (action === 'escalate') {
+      fallback();
       return;
     }
+    detachLiveHLS();
     if (action === 'restart') {
+      // After an evicted segment, reload the playlist at the live edge.
       hlsRestartsUsed++;
-      restartHLS();
-      return;
+      showStreamConnecting('Live');
+      nativeHLSHasDecodedFrame = false;
+      updatePauseUI();
+      try { video.removeAttribute('src'); video.load(); } catch { /* best effort */ }
+    } else {
+      warmupAttempts++;
     }
-    escalateOrFallback();
+    hlsWarmupTimer = setTimeout(attempt, HLS_WARMUP_RETRY_MS);
   }
-
-  video._hlsHandlers = { playing: onPlaying, timeupdate: onTimeUpdate, error: onError };
-  video.addEventListener('playing', onPlaying);
-  video.addEventListener('timeupdate', onTimeUpdate);
-  video.addEventListener('error', onError);
-  observeDecodedVideoFrames();
 
   // The server returns 503 + Retry-After until the first segment exists.
   // Poll the playlist ourselves before handing the URL to the <video> so a
@@ -1339,11 +1223,23 @@ function startNativeHLS() {
           return r.text().then(function (playlist) {
             if (seq !== hlsSeq) return;
             nativeHLSTargetDuration = liveHlsTargetDuration(playlist) || 1;
+            // Each attachment owns its frame counters and deadline. Playlist
+            // warmup and a previous source must not consume the new budget.
+            var stop = watchLiveVideo(video, {
+              timeout: HLS_STALL_TIMEOUT_MS,
+              onFirstFrame,
+              onStartupTimeout: fallback,
+              onStall: fallback,
+            });
+            video.addEventListener('error', onError);
+            stopHLSWatch = function() {
+              video.removeEventListener('error', onError);
+              stop();
+            };
             if (video.canPlayType('application/vnd.apple.mpegurl')) {
               video.src = url;
               requestMutedAutoplay(video);
             } else if (typeof Hls !== 'undefined' && Hls.isSupported()) {
-              if (liveHlsPlayer) liveHlsPlayer.destroy();
               var player = new Hls({ lowLatencyMode: true, backBufferLength: 10 });
               liveHlsPlayer = player;
               player.on(Hls.Events.MANIFEST_PARSED, function() {
@@ -1358,7 +1254,6 @@ function startNativeHLS() {
               fallback();
               return;
             }
-            armStallWatchdog();
           });
         }
         if (r.status === 503 && warmupAttempts < HLS_MAX_WARMUP_RETRIES) {
@@ -1366,16 +1261,17 @@ function startNativeHLS() {
           hlsWarmupTimer = setTimeout(attempt, HLS_WARMUP_RETRY_MS);
           return;
         }
-        escalateOrFallback();
+        fallback();
       })
       .catch(function () {
         if (seq !== hlsSeq) return;
+        detachLiveHLS();
         if (warmupAttempts < HLS_MAX_WARMUP_RETRIES) {
           warmupAttempts++;
           hlsWarmupTimer = setTimeout(attempt, HLS_WARMUP_RETRY_MS);
           return;
         }
-        escalateOrFallback();
+        fallback();
       });
   }
 
@@ -1400,13 +1296,13 @@ function retryStream() {
 
 // Audio and the media clock can advance while the picture is frozen. Keep
 // one deadline per connection and move it only on a frame or viewer resume.
-function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiver }) {
+function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiver, timeout = LIVE_FRAME_TIMEOUT_MS }) {
   var stopped = false;
   var hasFrame = false;
   var lastFrameAt = performance.now();
   var frameID = null;
   // WebRTC has a separate startup deadline measured from the answer.
-  var timer = onStartupTimeout ? setTimeout(check, LIVE_FRAME_TIMEOUT_MS) : null;
+  var timer = onStartupTimeout ? setTimeout(check, timeout) : null;
 
   function resetDeadline() {
     lastFrameAt = performance.now();
@@ -1417,8 +1313,12 @@ function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiv
     if (document.hidden || userPaused || videoScrubbing ||
         (video.paused && !video.error && !video.ended && video.readyState >= 2)) {
       resetDeadline();
+    } else if (!video.requestVideoFrameCallback && !receiver) {
+      // WebKit can deliver timeupdate sparsely. Sample the element once
+      // more before declaring a stall, without waiting on WebRTC stats.
+      sampleElement();
     }
-    var remaining = LIVE_FRAME_TIMEOUT_MS - (performance.now() - lastFrameAt);
+    var remaining = timeout - (performance.now() - lastFrameAt);
     if (remaining > 0) timer = setTimeout(check, remaining);
     else if (hasFrame) onStall();
     else onStartupTimeout();
@@ -1429,7 +1329,7 @@ function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiv
     resetDeadline();
     if (!hasFrame) {
       hasFrame = true;
-      if (timer === null) timer = setTimeout(check, LIVE_FRAME_TIMEOUT_MS);
+      if (timer === null) timer = setTimeout(check, timeout);
       onFirstFrame();
     }
     if (video.requestVideoFrameCallback) frameID = video.requestVideoFrameCallback(frame);
@@ -1437,16 +1337,16 @@ function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiv
 
   var lastFrameCount = 0;
   function countFrame(count) {
-    if (count <= lastFrameCount) return;
+    if (!Number.isFinite(count) || count <= lastFrameCount) return;
     lastFrameCount = count;
     frame();
   }
 
   async function legacyFrame() {
-    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
     // MediaStream playback can leave getVideoPlaybackQuality() at zero.
     // Only the video receiver counts decoded pictures independently of audio.
     if (receiver && receiver.getStats) {
+      if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
       try {
         const stats = await receiver.getStats();
         for (const report of stats.values()) {
@@ -1460,10 +1360,23 @@ function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiv
         if (stopped) return;
       }
     }
+    sampleElement();
+  }
+
+  var lastMediaTime = null;
+  function sampleElement() {
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
     if (video.getVideoPlaybackQuality) {
       var quality = video.getVideoPlaybackQuality();
-      countFrame(quality.totalVideoFrames - quality.droppedVideoFrames);
-    } else {
+      if (quality && Number.isFinite(quality.totalVideoFrames) && Number.isFinite(quality.droppedVideoFrames)) {
+        countFrame(quality.totalVideoFrames - quality.droppedVideoFrames);
+      }
+      return;
+    }
+    // Only browsers without frame telemetry need the media clock. A
+    // repeated timeupdate at the same position is not progress.
+    if (Number.isFinite(video.currentTime) && (lastMediaTime === null || Math.abs(video.currentTime - lastMediaTime) > 0.05)) {
+      lastMediaTime = video.currentTime;
       frame();
     }
   }
@@ -1471,6 +1384,7 @@ function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiv
   if (video.requestVideoFrameCallback) frameID = video.requestVideoFrameCallback(frame);
   else {
     video.addEventListener('loadeddata', legacyFrame);
+    video.addEventListener('playing', legacyFrame);
     video.addEventListener('timeupdate', legacyFrame);
   }
   document.addEventListener('visibilitychange', resetDeadline);
@@ -1480,6 +1394,7 @@ function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiv
     clearTimeout(timer);
     if (frameID !== null) video.cancelVideoFrameCallback(frameID);
     video.removeEventListener('loadeddata', legacyFrame);
+    video.removeEventListener('playing', legacyFrame);
     video.removeEventListener('timeupdate', legacyFrame);
     document.removeEventListener('visibilitychange', resetDeadline);
     video.removeEventListener('play', resetDeadline);

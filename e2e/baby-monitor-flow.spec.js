@@ -21,7 +21,7 @@ async function cameraFixtures(page, options = {}) {
   await page.route('**/partials/**', route => route.fulfill({ body: '', contentType: 'text/html' }));
 }
 
-test('failed live connection falls back to audio-capable HLS and cleans up', async ({ page }) => {
+async function openLiveHLS(page) {
   await page.addInitScript(() => {
     window.RTCPeerConnection = class { addTransceiver() {} createOffer() { return Promise.reject(new Error('No route')); } close() {} };
     HTMLMediaElement.prototype.canPlayType = () => '';
@@ -33,17 +33,150 @@ test('failed live connection falls back to audio-capable HLS and cleans up', asy
       static isSupported() { return true; }
       on() {}
       loadSource(url) { window.__hlsSources.push(url); }
-      attachMedia(video) { video.play = () => Promise.resolve(); }
+      attachMedia(video) {
+        // Reset the previous source just as a new MediaSource would.
+        video.removeAttribute('src');
+        video.load();
+        video.play = () => Promise.resolve();
+      }
       destroy() { window.__hlsDestroyed++; }
     };
   ` }));
   await cameraFixtures(page, { online: true });
   await page.goto('/camera.html?name=nursery');
   await expect.poll(() => page.evaluate(() => window.__hlsSources)).toContain('/api/cameras/nursery/live.m3u8');
+}
+
+test('failed live connection falls back to audio-capable HLS and cleans up', async ({ page }) => {
+  await openLiveHLS(page);
   await expect(page.locator('#btn-mute')).toBeEnabled();
   expect(await page.evaluate(() => currentStream)).toBe('hls');
   await page.evaluate(() => stopStream());
   expect(await page.evaluate(() => window.__hlsDestroyed)).toBe(1);
+});
+
+async function openLegacyHLS(page, frames) {
+  await page.clock.install();
+  await page.addInitScript(() => { HTMLVideoElement.prototype.requestVideoFrameCallback = undefined; });
+  await openLiveHLS(page);
+  const video = page.locator('#live-video');
+  await video.evaluate((v, frames) => {
+    Object.defineProperties(v, {
+      paused: { value: false, writable: true },
+      readyState: { value: 4 },
+      videoWidth: { value: 320 },
+      videoHeight: { value: 180 },
+      currentTime: { configurable: true, get: () => performance.now() / 1000 },
+    });
+    v.getVideoPlaybackQuality = frames === null ? undefined :
+      () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 });
+    v.dispatchEvent(new Event('playing'));
+  }, frames);
+  return video;
+}
+
+test('HLS leaves Live when audio advances but the picture freezes without frame callbacks', async ({ page }) => {
+  const video = await openLegacyHLS(page, 10);
+  const live = page.locator('#btn-go-live');
+  await expect(live).toHaveClass(/is-live/);
+  await page.clock.fastForward(6500);
+  await video.evaluate(v => {
+    v.getVideoPlaybackQuality = () => ({ totalVideoFrames: 20, droppedVideoFrames: 0 });
+    v.dispatchEvent(new Event('timeupdate'));
+  });
+  await page.clock.fastForward(6000);
+  await expect(live).toHaveClass(/is-live/);
+  await video.evaluate(v => {
+    v.getVideoPlaybackQuality = () => ({ totalVideoFrames: 24, droppedVideoFrames: 4 });
+    v.dispatchEvent(new Event('timeupdate'));
+  });
+  await page.clock.fastForward(2500);
+  await expect(page.locator('#live-reconnecting')).toBeVisible({ timeout: 800 });
+  await expect(live).not.toHaveClass(/is-live/);
+  expect(await page.evaluate(() => window.__hlsDestroyed)).toBe(1);
+});
+
+test('HLS dimensions and an advancing clock cannot substitute for the first picture', async ({ page }) => {
+  const video = await openLegacyHLS(page, 0);
+  await page.clock.fastForward(6500);
+  await video.evaluate(v => v.dispatchEvent(new Event('timeupdate')));
+  await expect(page.locator('#btn-go-live')).not.toHaveClass(/is-live/);
+  await expect(page.locator('#stream-connecting')).toBeVisible();
+  await page.clock.fastForward(2000);
+  await expect(page.locator('#live-reconnecting')).toBeVisible({ timeout: 800 });
+});
+
+test('HLS reads sparse frame counts at the deadline and resets them on restart', async ({ page }) => {
+  const video = await openLegacyHLS(page, 10);
+  const live = page.locator('#btn-go-live');
+  await expect(live).toHaveClass(/is-live/);
+  await video.evaluate(v => {
+    v.getVideoPlaybackQuality = () => ({ totalVideoFrames: 15, droppedVideoFrames: 0 });
+  });
+  await page.clock.fastForward(9000);
+  await expect(live).toHaveClass(/is-live/);
+  await video.evaluate(v => v.dispatchEvent(new Event('error')));
+  await expect(live).not.toHaveClass(/is-live/);
+  await page.clock.fastForward(1200);
+  await expect.poll(() => page.evaluate(() => window.__hlsSources.length)).toBe(2);
+  await video.evaluate(v => {
+    v.getVideoPlaybackQuality = () => ({ totalVideoFrames: 1, droppedVideoFrames: 0 });
+    v.dispatchEvent(new Event('playing'));
+  });
+  await expect(live).toHaveClass(/is-live/);
+  await page.clock.fastForward(7200);
+  await expect(live).toHaveClass(/is-live/);
+  expect(await page.evaluate(() => window.__hlsDestroyed)).toBe(1);
+});
+
+test('HLS without frame telemetry checks the clock and tolerates a pause', async ({ page }) => {
+  const video = await openLegacyHLS(page, null);
+  await page.clock.fastForward(9000);
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+  await video.evaluate(v => {
+    Object.defineProperty(v, 'currentTime', { value: v.currentTime });
+    v.paused = true;
+  });
+  await page.clock.fastForward(10000);
+  expect(await page.evaluate(() => window.__hlsDestroyed)).toBe(0);
+  await video.evaluate(v => {
+    v.paused = false;
+    v.dispatchEvent(new Event('play'));
+  });
+  await page.clock.fastForward(9000);
+  await expect(page.locator('#live-reconnecting')).toBeVisible({ timeout: 800 });
+});
+
+test('HLS gives frame callbacks a fresh deadline after the page becomes visible', async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    HTMLVideoElement.prototype.requestVideoFrameCallback = callback => {
+      window.nextFrame = callback;
+      return 1;
+    };
+    HTMLVideoElement.prototype.cancelVideoFrameCallback = () => { window.nextFrame = null; };
+  });
+  await openLiveHLS(page);
+  const live = page.locator('#btn-go-live');
+  await page.locator('#live-video').evaluate(v => {
+    Object.defineProperty(v, 'paused', { value: false });
+    v.dispatchEvent(new Event('playing'));
+  });
+  await expect(live).not.toHaveClass(/is-live/);
+  await page.evaluate(() => window.nextFrame());
+  await expect(live).toHaveClass(/is-live/);
+  const setHidden = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { value, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await setHidden(true);
+  await page.clock.fastForward(11000);
+  await setHidden(false);
+  await page.clock.fastForward(7000);
+  await expect(live).toHaveClass(/is-live/);
+  await page.clock.fastForward(1500);
+  await expect(page.locator('#live-reconnecting')).toBeVisible({ timeout: 800 });
+  expect(await page.evaluate(() => window.nextFrame)).toBeNull();
 });
 
 test('camera controls stay collapsed and provider failure does not stop recognition', async ({ page }, testInfo) => {

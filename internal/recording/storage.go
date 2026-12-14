@@ -132,6 +132,13 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 		return nil, err
 	}
 	defer root.Close()
+	snapshots, err := r.snapshotRoots()
+	defer snapshots.close()
+	if err != nil {
+		r.storageCache.Store(&storageCache{})
+		return nil, fmt.Errorf("snapshot volume: %w", err)
+	}
+
 	cache.pageMu.Lock()
 	defer cache.pageMu.Unlock()
 	now := time.Now()
@@ -149,7 +156,7 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 		Snapshots: FilesystemStats{Root: r.snapshotPath},
 	}
 	out.Recording.DiskAvailable = new(int64(disk.Bavail) * int64(disk.Bsize))
-	if err := r.snapshotSpace(root, disk, &out.Snapshots); err != nil {
+	if err := r.snapshotSpace(root, snapshots[r.external], disk, &out.Snapshots); err != nil {
 		return nil, fmt.Errorf("snapshot volume: %w", err)
 	}
 
@@ -174,7 +181,7 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 		out.Recording.ClipBytes += cb.ClipBytes
 	}
 	out.Recording.UsedBytes = out.Recording.SegmentBytes + out.Recording.ClipBytes
-	snapshotBytes, err := r.totalSnapshotBytes(root, out.Snapshots)
+	snapshotBytes, err := r.totalSnapshotBytes(root, snapshots, out.Snapshots)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot usage: %w", err)
 	}
@@ -234,7 +241,7 @@ func (r *Recorder) cameraBreakdown(root *os.Root, camera, openPath string, today
 		}
 	}
 	if openPath != "" {
-		size, err := r.mediaSize(root, openPath)
+		size, err := r.mediaSize(root, nil, openPath)
 		if err != nil {
 			return CameraBreakdown{}, fmt.Errorf("active segment: %w", err)
 		}
@@ -314,7 +321,7 @@ func clipDirectoryBytes(root *os.Root, cam string) (int64, error) {
 	return sum, err
 }
 
-func (r *Recorder) totalSnapshotBytes(root *os.Root, stats FilesystemStats) (int64, error) {
+func (r *Recorder) totalSnapshotBytes(root *os.Root, snapshots snapshotRoots, stats FilesystemStats) (int64, error) {
 	paths, err := r.db.AllSnapshotPaths()
 	if err != nil {
 		return 0, err
@@ -333,7 +340,7 @@ func (r *Recorder) totalSnapshotBytes(root *os.Root, stats FilesystemStats) (int
 				return 0, fmt.Errorf("indexed snapshot directory %q is unavailable", missingRoot)
 			}
 		}
-		size, err := r.mediaSize(root, p)
+		size, err := r.mediaSize(root, snapshots, p)
 		// Expired snapshot references can outlive their files.
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -346,8 +353,8 @@ func (r *Recorder) totalSnapshotBytes(root *os.Root, stats FilesystemStats) (int
 	return sum, nil
 }
 
-func (r *Recorder) mediaSize(root *os.Root, path string) (int64, error) {
-	info, err := r.segments.mediaStat(root, path)
+func (r *Recorder) mediaSize(root *os.Root, snapshots snapshotRoots, path string) (int64, error) {
+	info, err := r.eventMediaStat(root, snapshots, path)
 	if err != nil {
 		return 0, err
 	}
@@ -384,26 +391,22 @@ func filesystem(root *os.Root) (syscall.Statfs_t, error) {
 	return disk, err
 }
 
-func (r *Recorder) snapshotSpace(root *os.Root, disk syscall.Statfs_t, stats *FilesystemStats) error {
-	if stats.Root == "" {
+func (r *Recorder) snapshotSpace(root, snapshots *os.Root, disk syscall.Statfs_t, stats *FilesystemStats) error {
+	if stats.Root == "" || (r.external != nil && snapshots == nil) {
 		return nil
 	}
-	var snapshots *os.Root
-	var err error
 	if rel, local := recordingRelative(root.Name(), stats.Root); local {
+		var err error
 		snapshots, err = root.OpenRoot(rel)
-	} else {
-		snapshots, err = os.OpenRoot(stats.Root)
+		// Nested directories are created on the first write.
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer snapshots.Close()
 	}
-	// The first snapshot creates its directory. Until then neither
-	// the free space nor the filesystem identity is known.
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer snapshots.Close()
 	snap, err := filesystem(snapshots)
 	if err != nil {
 		return err
@@ -440,10 +443,8 @@ func (r *Recorder) DeleteStorage(req DeleteRequest) (*DeleteResult, error) {
 	switch req.Target {
 	case DeleteSegments:
 		return r.deleteSegmentsScoped(req, openPaths)
-	case DeleteClips:
-		return r.deleteClipsScoped(req, openPaths)
-	case DeleteAll:
-		return r.deleteAllScoped(req, openPaths)
+	case DeleteClips, DeleteAll:
+		return r.deleteEventMedia(req, openPaths)
 	case DeleteFreeBytes:
 		return r.deleteFreeBytes(req, openPaths)
 	}
@@ -577,7 +578,7 @@ func clearSnapshotRef(db clipRefClearer, eventID string) error {
 	)
 }
 
-func (r *Recorder) deleteClipsScoped(req DeleteRequest, _ map[string]struct{}) (*DeleteResult, error) {
+func (r *Recorder) deleteEventMedia(req DeleteRequest, openPaths map[string]struct{}) (*DeleteResult, error) {
 	events, err := r.fetchEventsForDelete(req)
 	if err != nil {
 		return nil, err
@@ -588,6 +589,29 @@ func (r *Recorder) deleteClipsScoped(req DeleteRequest, _ map[string]struct{}) (
 		return res, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
 	}
 	defer root.Close()
+	// Verify every drive in this selection before removing segments or clips.
+	if r.snapshotIndexErr != nil {
+		return res, r.snapshotIndexErr
+	}
+	snapshots := make(snapshotRoots)
+	defer snapshots.close()
+	for _, ev := range events {
+		if v, _ := r.snapshotDrive(ev.SnapshotPath); v != nil && snapshots[v] == nil {
+			snapshots[v], err = r.openSnapshotDrive(v, false)
+			if err != nil {
+				return res, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+			}
+			if snapshots[v] == nil {
+				return res, errVolumeUnavailable
+			}
+		}
+	}
+	if req.Target == DeleteAll {
+		res, err = r.deleteSegmentsScoped(req, openPaths)
+		if err != nil {
+			return res, err
+		}
+	}
 	var refErrs []error
 	for _, ev := range events {
 		if ev.ClipPath != "" {
@@ -604,7 +628,11 @@ func (r *Recorder) deleteClipsScoped(req DeleteRequest, _ map[string]struct{}) (
 			res.Bytes += size
 		}
 		if ev.SnapshotPath != "" {
-			size, err := deleteEventFile(root, ev.SnapshotPath, req.DryRun)
+			drive := root
+			if v, _ := r.snapshotDrive(ev.SnapshotPath); v != nil {
+				drive = snapshots[v]
+			}
+			size, err := deleteEventFile(drive, ev.SnapshotPath, req.DryRun)
 			if err != nil {
 				return res, errors.Join(err, errors.Join(refErrs...))
 			}
@@ -665,30 +693,6 @@ func deleteEventFile(root *os.Root, path string, dryRun bool) (int64, error) {
 		}
 	}
 	return info.Size(), nil
-}
-
-func (r *Recorder) deleteAllScoped(req DeleteRequest, openPaths map[string]struct{}) (*DeleteResult, error) {
-	segReq := req
-	segReq.Target = DeleteSegments
-	segRes, err := r.deleteSegmentsScoped(segReq, openPaths)
-	if err != nil {
-		return nil, err
-	}
-
-	clipReq := req
-	clipReq.Target = DeleteClips
-	clipRes, err := r.deleteClipsScoped(clipReq, openPaths)
-	if err != nil {
-		return nil, err
-	}
-
-	return &DeleteResult{
-		Segments:  segRes.Segments,
-		Clips:     clipRes.Clips,
-		Snapshots: clipRes.Snapshots,
-		Bytes:     segRes.Bytes + clipRes.Bytes,
-		Cameras:   []string{req.Camera},
-	}, nil
 }
 
 func (r *Recorder) deleteFreeBytes(req DeleteRequest, openPaths map[string]struct{}) (*DeleteResult, error) {

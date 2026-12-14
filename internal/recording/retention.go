@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/rvben/vedetta/internal/storage"
@@ -104,10 +105,19 @@ func (r *Recorder) runCleanupLocked() {
 		eventCutoff = now.Add(-time.Duration(r.config.EventRetain) * 24 * time.Hour)
 	}
 	if root != nil {
-		cleanMediaDir(root, eventCutoff, false, "", nil)
+		cleanMediaDir(root, eventCutoff, false, nil, nil)
 	}
-	r.cleanSnapshotDir(root, r.snapshotPath, eventCutoff)
-	r.cleanSnapshotDir(root, r.snapshotFallbackPath, eventCutoff)
+	snapshots, err := r.snapshotRoots()
+	if err != nil {
+		slog.Warn("snapshot drive unavailable during event cleanup", "error", err)
+	}
+	defer snapshots.close()
+	if r.snapshotIndexErr == nil {
+		r.cleanSnapshotDir(root, snapshots, r.snapshotPath, eventCutoff)
+		if r.independentReserve() {
+			r.cleanSnapshotDir(root, snapshots, r.snapshotFallbackPath, eventCutoff)
+		}
+	}
 	if r.eventConfig.RetainDays > 0 {
 		eventMetadataCutoff := now.Add(-time.Duration(r.eventConfig.RetainDays) * 24 * time.Hour)
 		r.cleanEventMetadata(eventMetadataCutoff)
@@ -117,7 +127,7 @@ func (r *Recorder) runCleanupLocked() {
 		r.cleanMotionActivity(segmentCutoff)
 	}
 	reconcileEventMediaAvailability(r.db, func(path string) (os.FileInfo, error) {
-		return r.segments.mediaStat(root, path)
+		return r.eventMediaStat(root, snapshots, path)
 	})
 	r.enforceStorageCap()
 }
@@ -263,28 +273,24 @@ func (r *Recorder) cleanSegments() {
 	}
 }
 
-func (r *Recorder) cleanSnapshotDir(recordings *os.Root, dir string, cutoff time.Time) {
+func (r *Recorder) cleanSnapshotDir(recordings *os.Root, snapshots snapshotRoots, dir string, cutoff time.Time) {
 	if dir == "" {
 		return
 	}
 	var root *os.Root
 	var err error
-	var skip string
+	var skip []string
 	if rel, local := recordingRelative(r.segments.baseDir, dir); local {
 		if recordings == nil {
 			return
 		}
 		root, err = recordings.OpenRoot(rel)
-	} else {
-		// A snapshot parent must not walk into a separate recording mount.
-		var base string
-		base, err = filepath.Abs(dir)
-		if err != nil {
+	} else if v, name := r.snapshotDrive(dir); v != nil {
+		if snapshots[v] == nil {
 			return
 		}
-		if rel, local := recordingRelative(base, r.segments.baseDir); local {
-			skip = rel
-		}
+		root, err = snapshots[v].OpenRoot(name)
+	} else {
 		root, err = os.OpenRoot(dir)
 	}
 	if err != nil {
@@ -294,15 +300,25 @@ func (r *Recorder) cleanSnapshotDir(recordings *os.Root, dir string, cutoff time
 		return
 	}
 	defer root.Close()
+	// A parent directory must not walk into a separately paired mount.
+	base, err := filepath.Abs(dir)
+	if err != nil {
+		slog.Warn("cannot resolve snapshot directory", "error", err)
+		return
+	}
+	children := []string{r.segments.baseDir}
+	for _, v := range r.snapshotDrives {
+		children = append(children, v.dir)
+	}
+	for _, child := range children {
+		if rel, local := recordingRelative(base, child); local && rel != "." {
+			skip = append(skip, rel)
+		}
+	}
 	// Only user-selected object images outlive the snapshot window.
 	// A failed lookup must not turn every reference into an orphan.
 	var keep map[string]bool
 	if !cutoff.IsZero() {
-		base, err := filepath.Abs(dir)
-		if err != nil {
-			slog.Warn("cannot resolve snapshot directory", "error", err)
-			return
-		}
 		paths, err := r.db.ObjectCropPaths()
 		if err != nil {
 			slog.Warn("cannot check object references during snapshot cleanup", "error", err)
@@ -320,7 +336,7 @@ func (r *Recorder) cleanSnapshotDir(recordings *os.Root, dir string, cutoff time
 
 // Walk and remove through the same directory handle. An empty cutoff
 // disables age-based expiry but still allows empty directory cleanup.
-func cleanMediaDir(root *os.Root, cutoff time.Time, snapshots bool, skip string, keep map[string]bool) {
+func cleanMediaDir(root *os.Root, cutoff time.Time, snapshots bool, skip []string, keep map[string]bool) {
 	var clean func(string)
 	clean = func(dir string) {
 		entries, err := fs.ReadDir(root.FS(), dir)
@@ -331,7 +347,7 @@ func cleanMediaDir(root *os.Root, cutoff time.Time, snapshots bool, skip string,
 		for _, entry := range entries {
 			path := filepath.Join(dir, entry.Name())
 			if entry.IsDir() {
-				if path != skip {
+				if !slices.Contains(skip, path) {
 					clean(path)
 				}
 				continue

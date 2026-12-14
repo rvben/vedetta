@@ -173,7 +173,7 @@ func (s *Server) RestoreActivityEvidence(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) filterActivities(activities []storage.Activity) {
 	if s.recorder != nil && len(activities) > 0 {
-		if filter := s.recorder.EventMediaFilter(); filter != nil {
+		if filter, _ := s.recorder.EventMediaFilter(); filter != nil {
 			for i := range activities {
 				filter(&activities[i].PrimaryEvent)
 			}
@@ -185,7 +185,7 @@ func (s *Server) filterActivity(activity *storage.Activity) {
 	if s.recorder == nil {
 		return
 	}
-	filter := s.recorder.EventMediaFilter()
+	filter, _ := s.recorder.EventMediaFilter()
 	if filter == nil {
 		return
 	}

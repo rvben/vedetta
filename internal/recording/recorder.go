@@ -115,6 +115,10 @@ type Recorder struct {
 	snapshotPath         string
 	snapshotFallbackPath string
 	snapshotSaver        *snapshot.Saver
+	external             *snapshotVolume
+	reserve              *snapshotVolume
+	snapshotDrives       []*snapshotVolume
+	snapshotIndexErr     error
 	exportProcess        func(context.Context, io.Writer, []media.ClipInput) error
 
 	// segmentOpMu serializes every operation that creates, renames, or
@@ -149,6 +153,7 @@ func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []conf
 		exportProcess:        media.WriteClip,
 	}
 	r.storageCache.Store(&storageCache{})
+	r.initSnapshotVolume()
 	// Discard stale exports only on the paired drive.
 	if root, err := r.segments.openVolume(); err == nil {
 		_ = root.RemoveAll(".exports")

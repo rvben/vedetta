@@ -169,9 +169,22 @@ recording with no complete fragment stays on disk outside the storage cap.
 Clips and snapshots under `recording.path` appear unavailable until the drive
 returns. Vedetta keeps their links, pauses media cleanup on that drive and
 saves new snapshots to the local reserve when possible. Event metadata still
-expires according to `events.retain_days`. Snapshot directories outside
-`recording.path` operate independently. If snapshots share the removable
-drive, put them inside `recording.path` so the same marker protects them.
+expires according to `events.retain_days`.
+
+If `events.snapshot_path` is outside `recording.path`, Vedetta pairs that
+directory separately with its own `.vedetta-volume-*` file. Mount the right
+drive before first use and include this marker in backups too. On upgrade,
+Vedetta checks for an indexed snapshot with a readable JPEG header in that
+directory. If only recognition crops are indexed there, a readable indexed
+crop can establish the match. A reserve image cannot establish the match.
+
+While the snapshot drive is missing, clips on the recording drive still
+play. The storage page reports an error, and a deletion that includes
+offline snapshots stops before removing recordings. New event snapshots
+can use the local reserve at `~/.vedetta/snapshots-fallback`. Keep that
+directory separate from both media trees. Restoring the original drive
+restores access without a restart. Changing the snapshot path directs new
+images there. Older images still need their original directory and marker.
 
 Face and object recognition can continue without saving new crops while
 the recording drive is unavailable. Existing thumbnails on that drive
@@ -184,9 +197,10 @@ the file can remain on the original drive until snapshot retention removes it.
 For a permanent disk replacement, stop Vedetta and back up the index and
 any recoverable footage first. Verify the new mount and restore the footage
 before pairing. If the original marker is lost, create an empty file in
-`recording.path` with the exact `.vedetta-volume-*` filename from the
-recording error log, then restart Vedetta. This authorizes cleanup of index
-entries for missing files. Never do this during a temporary outage.
+the affected directory with the exact `.vedetta-volume-*` filename from
+the error log for that directory, then restart Vedetta. This authorizes
+cleanup of index entries for missing files. Never do this during a temporary
+outage.
 
 ### Detection and decode
 

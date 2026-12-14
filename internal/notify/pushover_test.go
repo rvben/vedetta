@@ -35,7 +35,7 @@ func testPushover(t *testing.T) *Pushover {
 	p, err := NewPushover(config.PushoverConfig{
 		AppTokenFile: app, UserKeyFile: user,
 		BaseURL: "https://vedetta.example.com", Cameras: []string{"front_door"},
-	})
+	}, os.Open)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestPushoverInvalidCredentialsAreRedacted(t *testing.T) {
 	if err := os.WriteFile(path, []byte("secret-invalid-token"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := NewPushover(config.PushoverConfig{AppTokenFile: path, UserKeyFile: path})
+	_, err := NewPushover(config.PushoverConfig{AppTokenFile: path, UserKeyFile: path}, os.Open)
 	if err == nil || strings.Contains(err.Error(), "secret-invalid-token") {
 		t.Fatalf("credential error must be redacted: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestPushoverConfiguredAPIEndpoint(t *testing.T) {
 	os.WriteFile(tokenFile, []byte(strings.Repeat("a", 30)), 0600)
 	os.WriteFile(userFile, []byte(strings.Repeat("b", 30)), 0600)
 	endpoint := "https://pushover-relay.example/sources/vedetta/1/messages.json"
-	p, err := NewPushover(config.PushoverConfig{AppTokenFile: tokenFile, UserKeyFile: userFile, APIURL: endpoint})
+	p, err := NewPushover(config.PushoverConfig{AppTokenFile: tokenFile, UserKeyFile: userFile, APIURL: endpoint}, os.Open)
 	if err != nil {
 		t.Fatal(err)
 	}

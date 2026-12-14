@@ -2,10 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"io/fs"
 	"log/slog"
 	"math"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -411,14 +411,28 @@ func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 		path    string
 	}
 	var snapshots []snapshotEntry
-	camDirs, _ := os.ReadDir(s.snapshotPath)
+	root, err := s.recorder.OpenSnapshotDirectory()
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	defer root.Close()
+	camDirs, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
 	for _, camDir := range camDirs {
 		if !camDir.IsDir() {
 			continue
 		}
 		camName := camDir.Name()
 		camPath := filepath.Join(s.snapshotPath, camName)
-		files, _ := os.ReadDir(camPath)
+		files, err := fs.ReadDir(root.FS(), camName)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
 		for _, f := range files {
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jpg") {
 				continue

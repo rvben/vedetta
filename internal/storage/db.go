@@ -1750,6 +1750,28 @@ func (d *DB) GetKV(key string) (string, bool, error) {
 	return val, true, nil
 }
 
+// SnapshotVolumeKey prefixes the marker stored for each separate snapshot directory.
+const SnapshotVolumeKey = "snapshots.volume:"
+
+// SnapshotDirectories includes earlier directories because changing the
+// configured destination does not move previously indexed snapshots.
+func (d *DB) SnapshotDirectories() ([]string, error) {
+	rows, err := d.db.Query("SELECT key FROM kv_store WHERE key GLOB ?", SnapshotVolumeKey+"*")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		out = append(out, strings.TrimPrefix(key, SnapshotVolumeKey))
+	}
+	return out, rows.Err()
+}
+
 // SetKV upserts a kv_store row. Equivalent to SetSetting; exists so that
 // *DB satisfies notify.KVStore with symmetric naming.
 func (d *DB) SetKV(key, value string) error {

@@ -38,7 +38,7 @@ func TestSaverFallsBackOnENOSPC(t *testing.T) {
 	s := NewSaver(primary, fallback, 85)
 
 	// Inject a writer that simulates a full disk on the primary.
-	s.writeFunc = func(img *image.RGBA, path string, quality int) error {
+	s.writeFunc = func(root *os.Root, img *image.RGBA, path string, quality int) error {
 		if strings.HasPrefix(path, primary) {
 			return fmt.Errorf("open %s: %w", path, &os.PathError{
 				Op:   "create",
@@ -46,7 +46,7 @@ func TestSaverFallsBackOnENOSPC(t *testing.T) {
 				Err:  syscall.ENOSPC,
 			})
 		}
-		return SaveSnapshot(img, path, quality)
+		return SaveSnapshotAt(root, img, path, quality)
 	}
 
 	img := testFrame(64, 64)
@@ -80,11 +80,11 @@ func TestSaverFallbackMirrorsRelativePath(t *testing.T) {
 	s := NewSaver(primary, fallback, 85)
 
 	enospc := &os.PathError{Op: "create", Path: "", Err: syscall.ENOSPC}
-	s.writeFunc = func(img *image.RGBA, path string, quality int) error {
+	s.writeFunc = func(root *os.Root, img *image.RGBA, path string, quality int) error {
 		if strings.HasPrefix(path, primary) {
 			return fmt.Errorf("write: %w", enospc)
 		}
-		return SaveSnapshot(img, path, quality)
+		return SaveSnapshotAt(root, img, path, quality)
 	}
 
 	img := testFrame(32, 32)
@@ -108,7 +108,7 @@ func TestSaverErrorWhenBothFail(t *testing.T) {
 	s := NewSaver(primary, fallback, 85)
 
 	enospc := &os.PathError{Op: "create", Path: "", Err: syscall.ENOSPC}
-	s.writeFunc = func(img *image.RGBA, path string, quality int) error {
+	s.writeFunc = func(root *os.Root, img *image.RGBA, path string, quality int) error {
 		// Both primary and fallback fail with ENOSPC.
 		return fmt.Errorf("write: %w", enospc)
 	}
@@ -139,11 +139,11 @@ func TestSaverDriveFailureWithRelativeConfig(t *testing.T) {
 	}
 	for _, cause := range []error{syscall.ENOSPC, syscall.EIO, syscall.EROFS, syscall.ENODEV, syscall.ENXIO} {
 		s := NewSaver("photos", "reserve", 85)
-		s.writeFunc = func(img *image.RGBA, p string, q int) error {
+		s.writeFunc = func(root *os.Root, img *image.RGBA, p string, q int) error {
 			if p == path {
 				return &os.PathError{Op: "write", Path: p, Err: cause}
 			}
-			return SaveSnapshot(img, p, q)
+			return SaveSnapshotAt(root, img, p, q)
 		}
 		if got, err := s.Save(testFrame(16, 16), path); err != nil || got != filepath.Join("reserve", "cam", "event.jpg") {
 			t.Errorf("%v: %q, %v", cause, got, err)

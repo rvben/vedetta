@@ -29,7 +29,7 @@ func (r *Recorder) saveCrop(img *image.RGBA, dir, prefix string) string {
 		return ""
 	}
 	path := filepath.Join(r.snapshotPath, dir, prefix+"_"+rand.Text()+".jpg")
-	root, name, err := r.eventMediaPath(path)
+	root, name, err := r.eventMediaPath(path, true)
 	if err == nil {
 		if root != nil {
 			defer root.Close()
@@ -84,16 +84,17 @@ func (r *Recorder) saveSnapshot(img *image.RGBA, path string) (string, error) {
 	if r.segments == nil {
 		return r.snapshotSaver.Save(img, path)
 	}
-	if _, local := recordingRelative(r.segments.baseDir, path); !local {
-		return r.snapshotSaver.Save(img, path)
-	}
-	root, err := r.segments.openVolume()
+	root, _, err := r.eventMediaPath(path, true)
 	if err != nil {
-		if _, local := recordingRelative(r.segments.baseDir, r.snapshotFallbackPath); local || r.snapshotFallbackPath == "" {
-			return "", fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+		if !r.independentReserve() {
+			return "", err
 		}
+		slog.Warn("saving snapshot to local reserve", "error", err)
 		return r.snapshotSaver.SaveFallback(img, path)
 	}
+	if root == nil {
+		return r.snapshotSaver.Save(img, path)
+	}
 	defer root.Close()
-	return r.snapshotSaver.SaveAt(root, img, path)
+	return r.snapshotSaver.SaveAt(root, img, path, r.independentReserve)
 }

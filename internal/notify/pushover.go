@@ -40,6 +40,7 @@ type pushoverJob struct {
 // Pushover delivers directly to a configured Pushover user or group, without a
 // web push subscription. Its bounded queue never stalls camera processing.
 type Pushover struct {
+	openMedia  func(string) (*os.File, error)
 	deliveryMu sync.RWMutex
 	delivery   DeliveryStatus
 	cfg        config.PushoverConfig
@@ -52,7 +53,7 @@ type Pushover struct {
 	wg         sync.WaitGroup
 }
 
-func NewPushover(cfg config.PushoverConfig) (*Pushover, error) {
+func NewPushover(cfg config.PushoverConfig, openMedia func(string) (*os.File, error)) (*Pushover, error) {
 	token, err := readPushoverCredential(cfg.AppTokenFile)
 	if err != nil {
 		return nil, fmt.Errorf("Pushover application token: %w", err)
@@ -69,7 +70,8 @@ func NewPushover(cfg config.PushoverConfig) (*Pushover, error) {
 		endpoint = cfg.APIURL
 	}
 	return &Pushover{
-		cfg: cfg, token: token, user: user, endpoint: endpoint,
+		openMedia: openMedia,
+		cfg:       cfg, token: token, user: user, endpoint: endpoint,
 		jobs: make(chan pushoverJob, 32), logger: slog.Default(),
 		client: &http.Client{
 			Timeout: 10 * time.Second,
@@ -273,7 +275,7 @@ func (p *Pushover) send(ctx context.Context, job pushoverJob) error {
 	var photo []byte
 	var err error
 	if !job.textOnly {
-		photo, err = pushoverSnapshot(job.event)
+		photo, err = pushoverSnapshot(job.event, p.openMedia)
 	}
 	if err != nil {
 		p.logger.Warn("Pushover sending without photo", "event", job.event.ID, "error", err)
@@ -324,14 +326,14 @@ func (p *Pushover) send(ctx context.Context, job pushoverJob) error {
 	return nil
 }
 
-func pushoverSnapshot(ev camera.Event) ([]byte, error) {
+func pushoverSnapshot(ev camera.Event, openMedia func(string) (*os.File, error)) ([]byte, error) {
 	if snapshot.ValidNotificationJPEG(ev.NotificationJPEG) {
 		return ev.NotificationJPEG, nil
 	}
 	if !ev.SnapshotAvailable || ev.SnapshotPath == "" {
 		return nil, errors.New("event snapshot unavailable")
 	}
-	f, err := os.Open(ev.SnapshotPath)
+	f, err := openMedia(ev.SnapshotPath)
 	if err != nil {
 		return nil, errors.New("cannot read event snapshot")
 	}

@@ -148,7 +148,7 @@ func TestPushoverPreparedPhotoSurvivesMissingFile(t *testing.T) {
 	ev := pushoverRing()
 	ev.NotificationJPEG = prepared
 	ev.SnapshotPath = "/does-not-exist.jpg"
-	got, err := pushoverSnapshot(ev)
+	got, err := pushoverSnapshot(ev, os.Open)
 	if err != nil || !bytes.Equal(got, prepared) {
 		t.Fatal("prepared photo unnecessarily depended on disk")
 	}
@@ -214,7 +214,7 @@ func BenchmarkPushoverPhotoPreparation(b *testing.B) {
 		ev := camera.Event{SnapshotAvailable: true, SnapshotPath: path}
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, err := pushoverSnapshot(ev); err != nil {
+			if _, err := pushoverSnapshot(ev, os.Open); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -223,7 +223,7 @@ func BenchmarkPushoverPhotoPreparation(b *testing.B) {
 		ev := camera.Event{NotificationJPEG: prepared}
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, err := pushoverSnapshot(ev); err != nil {
+			if _, err := pushoverSnapshot(ev, os.Open); err != nil {
 				b.Fatal(err)
 			}
 		}

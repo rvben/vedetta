@@ -129,7 +129,7 @@ func runFullMode(ctx context.Context, cancel context.CancelFunc, cfg *config.Con
 
 	dispatcher := setupNotifier(db, cfg)
 	wireNotifier(ctx, server, dispatcher, cfg)
-	sub.notifier = setupNotificationProviders(ctx, cfg, dispatcher)
+	sub.notifier = setupNotificationProviders(ctx, cfg, dispatcher, sub.recorder.OpenEventMedia)
 	server.SetCryDeliveryProvider(sub.notifier, cfg.Notifications.Pushover.Enabled)
 	startCryOutageWatcher(ctx, cfg, db, sub)
 

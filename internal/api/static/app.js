@@ -7940,7 +7940,7 @@ function startEventVideo(video, mediaName, fail, options) {
 
 function playEventClip(overlay, eventId) {
   var media = overlay.parentElement;
-  var wrap = media.querySelector('#detection-wrap');
+  var wrap = media.querySelector('#detection-wrap, .empty-state');
   resetEventPlaybackOverlay(overlay, 'clip');
 
   var previousVideo = media.querySelector('video');
@@ -7955,7 +7955,7 @@ function playEventClip(overlay, eventId) {
   video.setAttribute('aria-label', 'Event video clip');
   var eventURL = '/api/events/' + encodeURIComponent(eventId);
   EventClipPlayback.configure(video, {
-    poster: eventURL + '/snapshot',
+    poster: wrap && wrap.id === 'detection-wrap' ? eventURL + '/snapshot' : '',
     src: eventURL + '/clip'
   });
 
@@ -7976,7 +7976,7 @@ function playEventClip(overlay, eventId) {
 
 function playEventRecording(overlay, cameraName, timestamp) {
   var media = overlay.parentElement;
-  var wrap = media.querySelector('#detection-wrap');
+  var wrap = media.querySelector('#detection-wrap, .empty-state');
   resetEventPlaybackOverlay(overlay, 'recording');
 
   var previousVideo = media.querySelector('video');

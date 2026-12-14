@@ -19,7 +19,7 @@ type Saver struct {
 	quality      int
 
 	// writeFunc is the underlying writer. Replaced in tests to simulate errors.
-	writeFunc func(img *image.RGBA, path string, quality int) error
+	writeFunc func(root *os.Root, img *image.RGBA, path string, quality int) error
 }
 
 // NewSaver returns a Saver that writes to primaryRoot and falls back to
@@ -29,7 +29,7 @@ func NewSaver(primaryRoot, fallbackRoot string, quality int) *Saver {
 		primaryRoot:  primaryRoot,
 		fallbackRoot: fallbackRoot,
 		quality:      quality,
-		writeFunc:    SaveSnapshot,
+		writeFunc:    SaveSnapshotAt,
 	}
 }
 
@@ -51,11 +51,11 @@ func DefaultFallbackRoot() string {
 // and retries there. The actual path written is returned so callers can
 // persist the correct location.
 func (s *Saver) Save(img *image.RGBA, primaryPath string) (string, error) {
-	return s.finishSave(img, primaryPath, s.writeFunc(img, primaryPath, s.quality))
+	return s.finishSave(img, primaryPath, s.writeFunc(nil, img, primaryPath, s.quality))
 }
 
 // SaveAt keeps the primary write on the recorder's verified drive.
-func (s *Saver) SaveAt(root *os.Root, img *image.RGBA, primaryPath string) (string, error) {
+func (s *Saver) SaveAt(root *os.Root, img *image.RGBA, primaryPath string, allowFallback func() bool) (string, error) {
 	abs, err := filepath.Abs(primaryPath)
 	if err != nil {
 		return "", err
@@ -64,7 +64,11 @@ func (s *Saver) SaveAt(root *os.Root, img *image.RGBA, primaryPath string) (stri
 	if err != nil {
 		return "", err
 	}
-	return s.finishSave(img, primaryPath, SaveSnapshotAt(root, img, rel, s.quality))
+	err = s.writeFunc(root, img, rel, s.quality)
+	if err != nil && !allowFallback() {
+		return "", err
+	}
+	return s.finishSave(img, primaryPath, err)
 }
 
 func (s *Saver) finishSave(img *image.RGBA, primaryPath string, err error) (string, error) {
@@ -90,7 +94,19 @@ func (s *Saver) SaveFallback(img *image.RGBA, primaryPath string) (string, error
 		return "", errors.New("no snapshot fallback directory")
 	}
 	path := s.fallbackPath(primaryPath)
-	if err := s.writeFunc(img, path, s.quality); err != nil {
+	if err := os.MkdirAll(s.fallbackRoot, 0755); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(s.fallbackRoot)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	rel, err := filepath.Rel(s.fallbackRoot, path)
+	if err != nil {
+		return "", err
+	}
+	if err := s.writeFunc(root, img, rel, s.quality); err != nil {
 		return "", err
 	}
 	return path, nil

@@ -109,7 +109,7 @@ func (s *Server) GetEvent(w http.ResponseWriter, r *http.Request, id string) {
 
 func (s *Server) filterEvents(events []camera.Event) {
 	if s.recorder != nil && len(events) > 0 {
-		if filter := s.recorder.EventMediaFilter(); filter != nil {
+		if filter, _ := s.recorder.EventMediaFilter(); filter != nil {
 			for i := range events {
 				filter(&events[i])
 			}
@@ -119,9 +119,9 @@ func (s *Server) filterEvents(events []camera.Event) {
 
 func (s *Server) filterEvent(event *camera.Event) bool {
 	if s.recorder != nil {
-		if filter := s.recorder.EventMediaFilter(); filter != nil {
+		if filter, online := s.recorder.EventMediaFilter(); filter != nil {
 			filter(event)
-			return false
+			return online
 		}
 	}
 	return true

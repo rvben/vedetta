@@ -505,6 +505,7 @@ func (s *Server) handleEventDetailPartial(w http.ResponseWriter, r *http.Request
 		NextID           string
 		RecordingURL     string
 		RecordingOffline bool
+		SnapshotOffline  bool
 		HasRecording     bool
 		Duration         string
 		Sightings        []storage.ObjectSighting
@@ -525,6 +526,7 @@ func (s *Server) handleEventDetailPartial(w http.ResponseWriter, r *http.Request
 		duration = d.String()
 	}
 
+	hadSnapshot := event.SnapshotAvailable
 	online := s.filterEvent(event)
 	hasRecording := online && s.recorder.HasSegments(event.CameraName, event.Timestamp)
 
@@ -534,6 +536,7 @@ func (s *Server) handleEventDetailPartial(w http.ResponseWriter, r *http.Request
 		NextID:           nextID,
 		RecordingURL:     recURL,
 		RecordingOffline: !online,
+		SnapshotOffline:  hadSnapshot && !event.SnapshotAvailable,
 		HasRecording:     hasRecording,
 		Duration:         duration,
 		Sightings:        sightings,

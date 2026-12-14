@@ -69,7 +69,7 @@ var activitiesGalleryTmpl = template.Must(template.New("activities").Funcs(parti
 		`<a class="event-card activity-card" href="/activity?id={{.ID}}" data-event-time="{{.StartTime.UTC.Format "2006-01-02T15:04:05Z"}}" data-activity-category="{{.Category}}" data-activity-state="{{.State}}">` +
 		`<div class="event-thumb activity-thumb">` +
 		`{{if .PrimaryEvent.SnapshotAvailable}}<img src="/api/events/{{.PrimaryEvent.ID}}/snapshot?width=640" alt="{{activityTitle .}} at {{displayName .CameraName}}" loading="lazy">` +
-		`{{else}}<img src="/api/cameras/{{.CameraName}}/snapshot" alt="{{activityTitle .}} at {{displayName .CameraName}}" loading="lazy">{{end}}` +
+		`{{else if .PrimaryEvent.SnapshotPath}}<span>Snapshot unavailable</span>{{else}}<img src="/api/cameras/{{.CameraName}}/snapshot" alt="{{activityTitle .}} at {{displayName .CameraName}}" loading="lazy">{{end}}` +
 		`{{if gt .EventCount 1}}<span class="activity-evidence-count">{{.EventCount}} events</span>{{end}}` +
 		`{{if eq .State "open"}}<span class="activity-state-badge">{{activityStateLabel .State}}</span>{{end}}` +
 		`{{if .MissedDoorbell}}<span class="event-missed-badge">missed ring</span>{{else if .HasDoorbell}}<span class="event-answered-badge">doorbell</span>{{end}}` +
@@ -86,9 +86,9 @@ var activityDetailTmpl = template.Must(template.New("activity-detail").Funcs(par
 		`<div class="page-header activity-page-header"><div><h1>{{activityTitle .}} at {{displayName .CameraName}}</h1><p>{{formatTime .StartTime}} · {{activityDuration .}}</p><span class="activity-detail-state {{.State}}">{{activityStateLabel .State}}{{if eq .State "open"}} · updates as evidence arrives{{end}}</span></div>` +
 		`<a class="btn btn-secondary" href="/events">Back to Activity</a></div>` +
 		`<div class="activity-review-layout"><section class="activity-primary" aria-label="Primary evidence">` +
-		`<div class="activity-primary-media">{{if .PrimaryEvent.ClipAvailable}}<video controls preload="metadata" poster="/api/events/{{.PrimaryEvent.ID}}/snapshot"><source src="/api/events/{{.PrimaryEvent.ID}}/clip" type="video/mp4"></video>` +
+		`<div class="activity-primary-media">{{if .PrimaryEvent.ClipAvailable}}<video controls preload="metadata"{{if .PrimaryEvent.SnapshotAvailable}} poster="/api/events/{{.PrimaryEvent.ID}}/snapshot"{{end}}><source src="/api/events/{{.PrimaryEvent.ID}}/clip" type="video/mp4"></video>` +
 		`{{else if .PrimaryEvent.SnapshotAvailable}}<img src="/api/events/{{.PrimaryEvent.ID}}/snapshot" alt="{{activityTitle .}} at {{displayName .CameraName}}">` +
-		`{{else}}<img src="/api/cameras/{{.CameraName}}/snapshot" alt="Current view of {{displayName .CameraName}}">{{end}}</div>` +
+		`{{else if .PrimaryEvent.SnapshotPath}}<span>Snapshot unavailable</span>{{else}}<img src="/api/cameras/{{.CameraName}}/snapshot" alt="Current view of {{displayName .CameraName}}">{{end}}</div>` +
 		`<div class="activity-summary" aria-label="Activity summary">` +
 		`<div><span>Evidence</span><strong>{{.EventCount}} {{if eq .EventCount 1}}event{{else}}events{{end}}</strong></div>` +
 		`{{with activityFacets .Zones}}<div><span>Zones</span><strong>{{.}}</strong></div>{{end}}` +
@@ -115,7 +115,7 @@ var eventsGalleryTmpl = template.Must(template.New("gallery").Funcs(partialFuncs
 		`<a class="event-card" href="/event?id={{.ID}}" role="listitem" data-event-time="{{.Timestamp.UTC.Format "2006-01-02T15:04:05Z"}}" data-event-category="{{.Category}}">` +
 		`<div class="event-thumb">` +
 		`{{if .SnapshotAvailable}}<img src="/api/events/{{.ID}}/snapshot?width=640" alt="{{.Label}} detected by {{displayName .CameraName}}" loading="lazy">` +
-		`{{else}}<img src="/api/cameras/{{.CameraName}}/snapshot" alt="{{.Label}} detected by {{displayName .CameraName}}" loading="lazy">{{end}}` +
+		`{{else if .SnapshotPath}}<span>Snapshot unavailable</span>{{else}}<img src="/api/cameras/{{.CameraName}}/snapshot" alt="{{.Label}} detected by {{displayName .CameraName}}" loading="lazy">{{end}}` +
 		`{{if eq .Kind "doorbell"}}{{if .AnsweredAt.IsZero}}<span class="event-missed-badge">missed</span>{{else}}<span class="event-answered-badge" title="answered by {{.AnsweredBy}}">answered</span>{{end}}{{end}}` +
 		`</div>` +
 		`<div class="event-card-footer">` +
@@ -143,7 +143,7 @@ var eventDetailTmpl = template.Must(template.New("detail").Funcs(partialFuncs).P
 		`data-score="{{scorePercent .Score}}" data-event-id="{{.ID}}" ` +
 		`data-render-detection-overlay="true">` +
 		`</div>` +
-		`{{else if .RecordingOffline}}<p class="empty-state">Recording drive unavailable</p>{{else}}<img id="event-snapshot" src="/api/cameras/{{.CameraName}}/snapshot" alt="event">{{end}}` +
+		`{{else if .RecordingOffline}}<p class="empty-state">Recording drive unavailable</p>{{else if .SnapshotOffline}}<p class="empty-state">Snapshot drive unavailable</p>{{else}}<img id="event-snapshot" src="/api/cameras/{{.CameraName}}/snapshot" alt="event">{{end}}` +
 		// Prefer the pre-generated per-event clip (a plain MP4 file)
 		// over the HLS re-segmenter path when both are available. The
 		// clip plays natively in every browser including iOS Safari;

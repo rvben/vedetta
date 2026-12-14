@@ -15,7 +15,7 @@ import (
 	"github.com/rvben/vedetta/internal/storage"
 )
 
-var errVolumeUnavailable = errors.New("recording volume unavailable")
+var errVolumeUnavailable = errors.New("media volume unavailable")
 
 const volumeKey = "recording.volume"
 const markerPrefix = ".vedetta-volume-"
@@ -217,18 +217,22 @@ func (sr *SegmentRecorder) openVolume() (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(sr.baseDir)
+	return openMarkedRoot(sr.baseDir, marker)
+}
+
+func openMarkedRoot(dir, marker string) (*os.Root, error) {
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open volume %q with marker %q: %w", dir, marker, err)
 	}
 	info, err := root.Lstat(marker)
 	if err != nil {
 		root.Close()
-		return nil, fmt.Errorf("verify recording volume at %q: %w", sr.baseDir, err)
+		return nil, fmt.Errorf("verify volume at %q: %w", dir, err)
 	}
 	if !info.Mode().IsRegular() {
 		root.Close()
-		return nil, fmt.Errorf("invalid volume marker at %q", sr.baseDir)
+		return nil, fmt.Errorf("invalid volume marker %q at %q", marker, dir)
 	}
 	return root, nil
 }
@@ -326,7 +330,7 @@ func (r *Recorder) OpenSegment(path string) (*os.File, error) {
 // OpenEventMedia opens a download on the same drive that supplied the
 // marker. A separately stored snapshot does not need the recording drive.
 func (r *Recorder) OpenEventMedia(path string) (*os.File, error) {
-	root, name, err := r.eventMediaPath(path)
+	root, name, err := r.eventMediaPath(path, false)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +343,7 @@ func (r *Recorder) OpenEventMedia(path string) (*os.File, error) {
 
 // RemoveCrop deletes a known object's image after its database row is gone.
 func (r *Recorder) RemoveCrop(path string) error {
-	root, name, err := r.eventMediaPath(path)
+	root, name, err := r.eventMediaPath(path, false)
 	if err != nil {
 		return err
 	}
@@ -354,11 +358,24 @@ func (r *Recorder) RemoveCrop(path string) error {
 	return nil
 }
 
-// Media stored separately from recordings uses its own path. For nested
-// media the caller owns the verified root and must use the relative name.
-func (r *Recorder) eventMediaPath(path string) (*os.Root, string, error) {
+// A file inside a paired tree must be accessed through its verified handle.
+// Only writes can initialize a new snapshot directory.
+func (r *Recorder) eventMediaPath(path string, create bool) (*os.Root, string, error) {
+	if v, name := r.snapshotDrive(path); v != nil {
+		root, err := r.openSnapshotDrive(v, create)
+		if err != nil {
+			return nil, "", fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+		}
+		if root == nil {
+			return nil, "", os.ErrNotExist
+		}
+		return root, name, nil
+	}
 	rel, local := recordingRelative(r.segments.baseDir, path)
 	if !local {
+		if r.snapshotIndexErr != nil {
+			return nil, "", errVolumeUnavailable
+		}
 		return nil, path, nil
 	}
 	root, err := r.segments.openVolume()
@@ -368,20 +385,30 @@ func (r *Recorder) eventMediaPath(path string) (*os.Root, string, error) {
 	return root, rel, nil
 }
 
-// EventMediaFilter checks the drive once per page. During an outage the
-// returned function masks only the response copies of affected events.
-func (r *Recorder) EventMediaFilter() func(*camera.Event) {
+// EventMediaFilter checks each drive once per page. It returns a filter for
+// response copies and reports recording playback availability independently.
+func (r *Recorder) EventMediaFilter() (func(*camera.Event), bool) {
 	root, err := r.segments.openVolume()
-	if err == nil {
+	recordingsOnline := err == nil
+	if root != nil {
 		root.Close()
-		return nil
+	}
+	roots, _ := r.snapshotRoots()
+	roots.close()
+	if recordingsOnline && len(roots) == 0 && r.snapshotIndexErr == nil {
+		return nil, true
 	}
 	return func(ev *camera.Event) {
-		if _, local := recordingRelative(r.segments.baseDir, ev.ClipPath); local {
-			ev.ClipAvailable = false
+		if !recordingsOnline {
+			if _, local := recordingRelative(r.segments.baseDir, ev.ClipPath); local {
+				ev.ClipAvailable = false
+			}
+			if _, local := recordingRelative(r.segments.baseDir, ev.SnapshotPath); local {
+				ev.SnapshotAvailable = false
+			}
 		}
-		if _, local := recordingRelative(r.segments.baseDir, ev.SnapshotPath); local {
+		if v, _ := r.snapshotDrive(ev.SnapshotPath); r.snapshotIndexErr != nil || (v != nil && roots[v] == nil) {
 			ev.SnapshotAvailable = false
 		}
-	}
+	}, recordingsOnline
 }

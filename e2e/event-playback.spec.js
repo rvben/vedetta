@@ -122,3 +122,24 @@ test('a failed clip restores the snapshot and offers an in-place retry', async (
   await expect(page.locator('#play-overlay')).toHaveAttribute('aria-label', 'Play clip');
   await expect.poll(() => page.evaluate(() => window.__eventPlayAttempts)).toBe(2);
 });
+
+test('clip playback works without a snapshot drive', async ({ page }) => {
+  await mockEventPage(page);
+  await page.route('**/partials/event/**', route => route.fulfill({
+    contentType: 'text/html',
+    body: `<div class="event-media">
+      <p class="empty-state">Snapshot drive unavailable</p>
+      <button class="play-overlay" id="play-overlay" aria-label="Play clip" data-action-click="playEventClip(this, 'event-1')"></button>
+    </div>`,
+  }));
+  await page.goto('/event?id=event-1');
+  const notice = page.getByText('Snapshot drive unavailable');
+  await expect(notice).toBeVisible();
+  await page.getByRole('button', { name: 'Play clip' }).click();
+  const video = page.getByLabel('Event video clip');
+  await expect(video).toBeVisible();
+  await expect(video).not.toHaveAttribute('poster');
+  await expect(notice).toBeHidden();
+  await video.dispatchEvent('error');
+  await expect(notice).toBeVisible();
+});

@@ -10,7 +10,48 @@ import (
 	"time"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"github.com/rvben/vedetta/internal/storage"
 )
+
+// coverage excludes projected tails and files still waiting for a keyframe.
+// A previous segment from the same camera cannot vouch for a new file.
+func (s *Server) coverage(segments []storage.SegmentRecord, from, to time.Time) ([]storage.SegmentRecord, error) {
+	written := s.recorder.WrittenVideo()
+	out := segments[:0]
+	for _, seg := range segments {
+		if seg.SizeBytes == 0 {
+			v, ok := written[seg.Camera]
+			if ok && v.Path == seg.Path {
+				seg.StartTime, seg.EndTime = v.StartTime, v.EndTime
+			} else {
+				// Rotation can finalize a row between the index query and
+				// the consumer snapshot. Resolve only that ambiguous row.
+				closed, err := s.db.GetSegmentByPath(seg.Path)
+				if err != nil {
+					return nil, err
+				}
+				if closed == nil || closed.Camera != seg.Camera || closed.SizeBytes <= 0 {
+					continue
+				}
+				seg = *closed
+			}
+			if !seg.EndTime.After(from) || !seg.StartTime.Before(to) {
+				continue
+			}
+		}
+		out = append(out, seg)
+	}
+	return out, nil
+}
+
+func (s *Server) recordingCoverage(name string, from, to time.Time) ([]storage.SegmentRecord, error) {
+	segments, err := s.db.GetSegmentsOverlapping(name, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.coverage(segments, from, to)
+}
 
 // resolveTZ maps an optional IANA timezone name to a *time.Location,
 // falling back to UTC for nil, empty, or unknown names.
@@ -52,7 +93,7 @@ func (s *Server) ListSegments(w http.ResponseWriter, r *http.Request, camera str
 	}
 
 	dayStart, dayEnd := dayBoundsInTZ(params.Date, params.Tz)
-	segments, err := s.db.GetSegmentsOverlapping(camera, dayStart, dayEnd)
+	segments, err := s.recordingCoverage(camera, dayStart, dayEnd)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -93,7 +134,7 @@ func (s *Server) GetCameraTimeline(w http.ResponseWriter, r *http.Request, name 
 	}
 
 	dayStart, dayEnd := dayBoundsInTZ(params.Date, params.Tz)
-	segments, err := s.db.GetSegmentsOverlapping(name, dayStart, dayEnd)
+	segments, err := s.recordingCoverage(name, dayStart, dayEnd)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -326,7 +367,7 @@ func (s *Server) GetRecordingsSummary(w http.ResponseWriter, r *http.Request, pa
 	dayStart, dayEnd := dayBoundsInTZ(params.Date, params.Tz)
 
 	// Get all segments overlapping the day across all cameras.
-	segments, err := s.db.GetSegmentsOverlapping("", dayStart, dayEnd)
+	segments, err := s.recordingCoverage("", dayStart, dayEnd)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -339,6 +380,7 @@ func (s *Server) GetRecordingsSummary(w http.ResponseWriter, r *http.Request, pa
 	}
 
 	type cameraSummary struct {
+		Continuous bool          `json:"continuous"`
 		Name       string        `json:"name"`
 		Segments   []segmentInfo `json:"segments"`
 		TotalBytes int64         `json:"total_bytes"`
@@ -373,6 +415,7 @@ func (s *Server) GetRecordingsSummary(w http.ResponseWriter, r *http.Request, pa
 	for _, name := range cameraOrder {
 		cs := grouped[name]
 		if len(cs.Segments) > 0 {
+			cs.Continuous = s.continuousCamera(name)
 			result = append(result, *cs)
 		}
 	}

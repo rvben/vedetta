@@ -74,13 +74,15 @@ const rotationKeyframeGrace = 10 * time.Second
 var recordingBackstopInterval = 100 * time.Millisecond
 
 type rtpMsg struct {
-	pkt   *rtp.Packet
-	video bool
+	received time.Time
+	pkt      *rtp.Packet
+	video    bool
 }
 
 // RecordingConsumer implements rtsp.Consumer and writes RTP packets to fMP4 segments.
 // Packets are buffered via a channel so the RTSP reader goroutine is never blocked.
 type RecordingConsumer struct {
+	written   atomic.Pointer[SegmentInfo]
 	camera    string
 	segLen    time.Duration
 	source    *rtsp.Source
@@ -252,7 +254,7 @@ func (rc *RecordingConsumer) OnVideoRTP(pkt *rtp.Packet) {
 		return
 	}
 	select {
-	case rc.pktCh <- rtpMsg{pkt: pkt, video: true}:
+	case rc.pktCh <- rtpMsg{pkt: pkt, video: true, received: time.Now()}:
 	default:
 		rc.noteDrop()
 		return
@@ -432,7 +434,10 @@ func (rc *RecordingConsumer) dispatch(msg rtpMsg) {
 		rc.rotateAtDiscontinuity()
 	}
 	if msg.video {
-		rc.processVideo(msg.pkt)
+		if msg.received.IsZero() {
+			msg.received = time.Now()
+		}
+		rc.processVideo(msg.pkt, msg.received)
 	} else {
 		rc.processAudio(msg.pkt)
 	}
@@ -528,7 +533,7 @@ func (rc *RecordingConsumer) handlePaused() {
 	rc.writeErrors = 0
 }
 
-func (rc *RecordingConsumer) processVideo(pkt *rtp.Packet) {
+func (rc *RecordingConsumer) processVideo(pkt *rtp.Packet, received time.Time) {
 	defer rc.updateAudioError()
 
 	// A segment that has run its length is ended on a frame boundary, where
@@ -545,7 +550,7 @@ func (rc *RecordingConsumer) processVideo(pkt *rtp.Packet) {
 		return
 	}
 
-	err := rc.writer.WriteVideo(pkt)
+	err := rc.writer.writeVideoAt(pkt, received)
 	if errors.Is(err, ErrSegmentSplit) {
 		// The writer ended the segment because it has run its length, and
 		// withheld the keyframe it ended on. That keyframe opens the next
@@ -772,6 +777,9 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 		}
 		rc.writerDir = res.dir
 		rc.writer = res.w
+		rc.writer.onVideoFlush = func(start, end time.Time) {
+			rc.written.Store(&SegmentInfo{Camera: rc.camera, Path: path, StartTime: start, EndTime: end})
+		}
 		rc.updateAudioError()
 	case <-time.After(rc.createTimeout):
 		// Stalled volume: os.Create is wedged in the kernel and will not
@@ -900,6 +908,15 @@ func (rc *RecordingConsumer) closeCurrentSegment() (wroteMedia bool) {
 	rc.writer = nil
 	rc.currentPath = ""
 	return wroteMedia
+}
+
+// WrittenVideo returns the last successfully flushed video interval, even
+// while the next file is waiting for a keyframe or a disk write is blocked.
+func (rc *RecordingConsumer) WrittenVideo() (SegmentInfo, bool) {
+	if v := rc.written.Load(); v != nil {
+		return *v, true
+	}
+	return SegmentInfo{}, false
 }
 
 // Camera returns the camera name this consumer records for.

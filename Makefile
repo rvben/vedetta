@@ -242,7 +242,7 @@ check-generated:
 # the network and on advisories published after the code was written, so a
 # newly disclosed CVE would redden an unchanged tree and, because the release
 # job needs this target, silently block publication.
-check: lint vet test-js test-audio-bench test-race
+check: lint vet test-js test-vendor-sync test-audio-bench test-race
 
 # Validate the proposed pins in an isolated tool directory. The updater
 # rejects changes to its proposal, so use read-only module and codegen checks.
@@ -282,3 +282,22 @@ release-minor:
 
 release-major:
 	vership bump major
+
+# Private QA inputs stay outside git. The renderer writes a fresh desktop
+# and mobile set to VEDETTA_OUTPUT, reading UI files from VEDETTA_STATIC.
+.PHONY: check-screens check-live
+check-screens:
+	@set -eu; test -n "$(REVIEW_RENDERER)" && test -n "$(REVIEW_BASELINE)" || { echo "Set REVIEW_RENDERER and REVIEW_BASELINE"; exit 1; }; \
+	out=$$(mktemp -d); echo "Screenshots in $$out"; \
+	(cd "$$(dirname "$(REVIEW_RENDERER)")" && VEDETTA_STATIC="$(CURDIR)/internal/api/static" VEDETTA_OUTPUT="$$out" node "$$(basename "$(REVIEW_RENDERER)")"); \
+	node tools/review/compare.cjs "$(REVIEW_BASELINE)" "$$out"
+
+check-live:
+	@node tools/review/live-check.cjs
+
+.PHONY: sync-upd-web test-vendor-sync
+sync-upd-web:
+	python3 tools/dependencies/vendor.py
+
+test-vendor-sync:
+	python3 -B -m unittest discover -s tools/dependencies

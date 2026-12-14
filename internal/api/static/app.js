@@ -4059,6 +4059,43 @@ function loadRecordingsSummary(date) {
     });
 }
 
+// Require footage on both sides. Unobserved day edges are not known gaps.
+function renderCoverageGaps(card, bar, camera, blocks, midnight, daySeconds) {
+  var details = document.createElement('details');
+  details.className = 'rec-gaps';
+  var summary = document.createElement('summary');
+  details.append(summary);
+  var count = 0, total = 0;
+  var format = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    timeZoneName: daySeconds === 86400 ? undefined : 'shortOffset'
+  });
+  for (var i = 1; i < blocks.length; i++) {
+    var from = blocks[i - 1].end, to = blocks[i].start;
+    if (to - from < 3) continue;
+    count++;
+    total += to - from;
+    var start = new Date(+midnight + Math.round(from * 1000));
+    var end = new Date(+midnight + Math.round(to * 1000));
+    var mark = document.createElement('span');
+    mark.className = 'rec-gap-mark';
+    mark.style.left = from / daySeconds * 100 + '%';
+    mark.style.width = (to - from) / daySeconds * 100 + '%';
+    bar.append(mark);
+    var link = document.createElement('a');
+    link.href = '/camera.html?name=' + encodeURIComponent(camera) + '&t=' + encodeURIComponent(end.toISOString());
+    var action = document.createElement('span');
+    action.textContent = 'Play after gap';
+    link.append(format.format(start) + ' to ' + format.format(end), action);
+    details.append(link);
+  }
+  if (!count) return;
+  total = Math.round(total);
+  summary.textContent = count + (count === 1 ? ' gap' : ' gaps') + ' · ' +
+    (total < 60 ? total + 's' : Math.floor(total / 60) + 'm ' + total % 60 + 's') + ' without footage';
+  card.append(details);
+}
+
 function renderRecordingsSummary(data, date) {
   var summary = el('day-summary');
   var cardsContainer = el('camera-cards');
@@ -4191,6 +4228,7 @@ function renderRecordingsSummary(data, date) {
     });
 
     card.appendChild(barWrap);
+    if (cam.continuous) renderCoverageGaps(card, barWrap, cam.name, blocks, midnight, daySeconds);
 
     // Sum covered duration from the merged blocks already computed for the
     // coverage bar - the API does not expose a pre-computed duration field.
@@ -4687,6 +4725,18 @@ function buildHealthIssueList(data) {
     if (!monitor || !['unavailable', 'unsupported', 'overloaded'].includes(monitor.state)) return;
     var description = humanizeName(camera) + ' · Cry recognition ' + monitor.state + '.';
     issues.push(monitor.reason ? description + ' ' + monitor.reason : description);
+  });
+  var video = checks.recording_video || {};
+  Object.keys(video).forEach(function(camera) {
+    var entry = video[camera];
+    if (!entry || !['missing', 'stale', 'clock_error'].includes(entry.state)) return;
+    var reason = entry.state === 'clock_error' ? 'Check the camera clock.' :
+      entry.online === false ? 'Camera offline.' : 'Recording has stopped advancing.';
+    var through = entry.written_until && new Date(entry.written_until);
+    var last = through && Number.isFinite(+through) ?
+      ' Video written through ' + through.toLocaleString('en-GB', { hour12: false }) + '.' :
+      ' No video written this session.';
+    issues.push(humanizeName(camera) + ' · ' + reason + last);
   });
   var audio = checks.recording_audio_errors || {};
   Object.keys(audio).forEach(function(camera) {

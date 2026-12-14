@@ -53,6 +53,7 @@ type SegmentRecorder struct {
 // last lease is released, so a second event extends recording rather than
 // restarting it. Every field is guarded by SegmentRecorder.mu.
 type recordingSession struct {
+	started time.Time
 	cancel  context.CancelFunc
 	closed  chan struct{} // closed when the last lease is released
 	done    chan struct{} // closed when the record loop has exited
@@ -122,10 +123,11 @@ func (sr *SegmentRecorder) StartRecording(ctx context.Context, cameraName, rtspU
 	// caller's cancellation; leases end it instead.
 	sessCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	sess := &recordingSession{
-		cancel: cancel,
-		closed: make(chan struct{}),
-		done:   make(chan struct{}),
-		refs:   1,
+		started: time.Now(),
+		cancel:  cancel,
+		closed:  make(chan struct{}),
+		done:    make(chan struct{}),
+		refs:    1,
 	}
 	sr.sessions[cameraName] = sess
 	sr.wg.Add(1)

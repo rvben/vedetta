@@ -149,6 +149,7 @@ type SegmentWriter struct {
 	pendingVideoDTS     uint64 // base decode time for pending video GOP
 	pendingAudioDTS     uint64 // base decode time for pending audio
 	pendingBytes        int    // payload bytes buffered but not yet marshaled
+	onVideoFlush        func(start, end time.Time)
 	flushedVideoDTS     uint64 // video media time actually marshaled to the file
 	cappedPart          *cappedPart
 	lateKeyframeLogged  bool
@@ -257,6 +258,10 @@ func newSegmentWriter(f *os.File, path string, video, audio *rtsp.TrackInfo) (*S
 
 // WriteVideo processes a video RTP packet into the fMP4 segment.
 func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
+	return sw.writeVideoAt(pkt, time.Now())
+}
+
+func (sw *SegmentWriter) writeVideoAt(pkt *rtp.Packet, received time.Time) error {
 	if sw.h264Decoder == nil {
 		return nil
 	}
@@ -282,7 +287,7 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 			sw.prevVideoTimestamp, sw.prevPicture = ts, sw.pendingPicture
 		}
 		sw.pendingVideoTimestamp = pkt.Timestamp
-		sw.pendingPicture = pictureArrival{at: time.Now(), order: sw.pendingPicture.order + 1}
+		sw.pendingPicture = pictureArrival{at: received, order: sw.pendingPicture.order + 1}
 		sw.pendingSlice = sliceUnknown
 	}
 	if sw.canReorder && sw.pendingSlice == sliceUnknown && int32(pkt.Timestamp-sw.prevVideoTimestamp+reorderOffset) < 0 {
@@ -656,6 +661,10 @@ func (sw *SegmentWriter) HasMedia() bool {
 func (sw *SegmentWriter) FlushedDuration() time.Duration {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
+	return sw.flushedDuration()
+}
+
+func (sw *SegmentWriter) flushedDuration() time.Duration {
 	if sw.videoTimeScale == 0 || sw.flushedVideoDTS == 0 {
 		return 0
 	}
@@ -772,6 +781,9 @@ func (sw *SegmentWriter) flushPart(videoCount, audioCount int) error {
 	sw.pendingAudioSamples = sw.consumeSamples(sw.pendingAudioSamples, audioCount, &sw.pendingAudioDTS)
 	if videoCount != 0 {
 		sw.flushedVideoDTS = sw.pendingVideoDTS
+		if sw.onVideoFlush != nil && !sw.firstSampleTime.IsZero() {
+			sw.onVideoFlush(sw.firstSampleTime, sw.firstSampleTime.Add(sw.flushedDuration()))
+		}
 	}
 	return nil
 }

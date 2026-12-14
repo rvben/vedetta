@@ -3489,6 +3489,22 @@ components:
           type: object
           additionalProperties:
             $ref: "#/components/schemas/CryRecognitionStatus"
+        recording_video:
+          type: object
+          description: Progress of continuous cameras, excluding stopped and on-demand cameras.
+          additionalProperties:
+            type: object
+            required: [state, online]
+            properties:
+              online:
+                type: boolean
+              state:
+                type: string
+                enum: [starting, recording, missing, stale, clock_error]
+              written_until:
+                type: string
+                format: date-time
+                description: Last flushed video boundary in this session. Omitted before the first write.
         recording_audio_errors:
           type: object
           description: Camera names mapped to recording audio failure reasons; video continues.
@@ -3515,10 +3531,11 @@ components:
           type: integer
         sleeping:
           type: integer
-          description: >-
-            Count of on-demand cameras resting between events. These are also
-            excluded from online, so total minus online minus sleeping is the
-            number of cameras genuinely unreachable.
+          description: Count of on-demand cameras resting between events.
+        offline:
+          type: integer
+        stopped:
+          type: integer
 
     StorageHealthCheck:
       type: object
@@ -3611,6 +3628,14 @@ components:
         total:
           type: integer
         degraded:
+          type: integer
+        sleeping:
+          type: integer
+        online:
+          type: integer
+        stopped:
+          type: integer
+        offline:
           type: integer
 
     ReadyStorageCheck:
@@ -4059,6 +4084,9 @@ components:
       type: object
       required: [name, segments, total_bytes]
       properties:
+        continuous:
+          type: boolean
+          description: Whether continuous coverage is currently expected for this camera.
         name:
           type: string
         segments:

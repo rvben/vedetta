@@ -1,6 +1,9 @@
 package detect
 
-import "math"
+import (
+	"bytes"
+	"math"
+)
 
 // MotionScore compares two raw RGB frames and returns a normalized score
 // between 0.0 (identical) and 1.0 (completely different).
@@ -47,6 +50,7 @@ type MotionDetector struct {
 	// level per pixel, both in fixed point with bgFracBits fractional bits.
 	bgAlpha int64
 	bg      []int32
+	width   int
 
 	// Pre-allocated working buffers, sized on first Detect call.
 	blurred      []uint8
@@ -89,7 +93,7 @@ const bgFracBits = 16
 // not keep the frame.
 func (m *MotionDetector) Detect(gray []byte, width, height int) []MotionRegion {
 	pixels := width * height
-	if pixels <= 0 || len(gray) != pixels {
+	if width <= 0 || height <= 0 || pixels <= 0 || len(gray) != pixels {
 		return nil
 	}
 
@@ -97,14 +101,13 @@ func (m *MotionDetector) Detect(gray []byte, width, height int) []MotionRegion {
 	if cap(m.blurred) < pixels {
 		m.blurred = make([]uint8, pixels)
 		m.binary = make([]uint8, pixels)
-		m.labels = make([]int, pixels)
 	}
 	m.blurred = m.blurred[:pixels]
 	m.binary = m.binary[:pixels]
-	m.labels = m.labels[:pixels]
 
 	// Initialize background model on first frame
-	if m.bg == nil {
+	if len(m.bg) != pixels || m.width != width {
+		m.width = width
 		m.bg = make([]int32, pixels)
 		for i, v := range gray {
 			m.bg[i] = int32(v) << bgFracBits
@@ -142,13 +145,16 @@ func (m *MotionDetector) Detect(gray []byte, width, height int) []MotionRegion {
 
 	m.lastCoverage = float64(totalFG) / float64(pixels)
 
-	if totalFG == 0 {
-		m.lastCoverage = 0
+	if totalFG == 0 || totalFG < m.minArea {
 		return nil
 	}
 
 	// Connected component labeling to find contiguous motion regions
-	regions := m.connectedComponents(width, height)
+	// Empty rows cannot connect regions. Skip them without branching on
+	// sensor noise in the per-pixel background pass.
+	first := bytes.IndexByte(binary, 1) / width
+	last := bytes.LastIndexByte(binary, 1) / width
+	regions := m.connectedComponents(width, first, last+1)
 
 	// Compute score for each region
 	for i := range regions {
@@ -220,12 +226,16 @@ func blurBorderPixel(src []uint8, w, h, x, y int) uint8 {
 // connectedComponents performs two-pass connected component labeling on
 // m.binary and returns bounding boxes of components with area >= m.minArea.
 // It reuses m.labels and m.parent to avoid allocations.
-func (m *MotionDetector) connectedComponents(w, h int) []MotionRegion {
-	labels := m.labels
-	// Zero the labels buffer
-	for i := range labels {
-		labels[i] = 0
+func (m *MotionDetector) connectedComponents(w, first, end int) []MotionRegion {
+	h := end - first
+	n := w * h
+	if cap(m.labels) < n {
+		m.labels = make([]int, n)
+	} else {
+		m.labels = m.labels[:n]
+		clear(m.labels)
 	}
+	labels := m.labels
 
 	// Reuse parent slice: reset length to 1 (index 0 is unused, labels start at 1).
 	const initialParentCap = 64
@@ -256,7 +266,7 @@ func (m *MotionDetector) connectedComponents(w, h int) []MotionRegion {
 		}
 	}
 
-	binary := m.binary
+	binary := m.binary[first*w : end*w]
 
 	// First pass: assign provisional labels
 	for y := 0; y < h; y++ {
@@ -339,7 +349,7 @@ func (m *MotionDetector) connectedComponents(w, h int) []MotionRegion {
 	for _, b := range boxes {
 		if b.area >= m.minArea {
 			regions = append(regions, MotionRegion{
-				Box:  [4]int{b.x1, b.y1, b.x2, b.y2},
+				Box:  [4]int{b.x1, b.y1 + first, b.x2, b.y2 + first},
 				Area: b.area,
 			})
 		}

@@ -26,6 +26,49 @@ func (s *Server) GetOpenAPISpec(w http.ResponseWriter, _ *http.Request) {
 	json.NewEncoder(w).Encode(spec)
 }
 
+func cameraCounts(statuses []camera.CameraStatus) map[string]int {
+	counts := map[string]int{"total": len(statuses), "online": 0, "offline": 0, "sleeping": 0, "stopped": 0}
+	for _, st := range statuses {
+		switch {
+		case st.Stopped:
+			counts["stopped"]++
+		case st.Sleeping:
+			counts["sleeping"]++
+		case st.Online:
+			counts["online"]++
+		default:
+			counts["offline"]++
+		}
+	}
+	return counts
+}
+
+func (s *Server) continuousCamera(name string) bool {
+	for _, cfg := range s.cameraConfigs {
+		if cfg.Name == name && cfg.OnDemand {
+			return false
+		}
+	}
+	return s.recorder.Continuous(name)
+}
+
+// Wait several fragment intervals before alerting. A new recorder also
+// staggers connections by three seconds per camera.
+func recordingState(end, now time.Time, starting bool) string {
+	switch {
+	case end.IsZero() && starting:
+		return "starting"
+	case end.IsZero():
+		return "missing"
+	case end.After(now.Add(15 * time.Second)):
+		return "clock_error"
+	case now.Sub(end) >= 30*time.Second:
+		return "stale"
+	default:
+		return "recording"
+	}
+}
+
 func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 	status := "ok"
 
@@ -38,15 +81,25 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 
 	// Camera check — in-memory, never blocks
 	statuses := s.cameraStatuses()
-	onlineCount := 0
-	sleepingCount := 0
+	written := s.recorder.WrittenVideo()
+	video := make(map[string]any)
+	now := time.Now()
+	starting := now.Sub(startTime) < 30*time.Second+time.Duration(len(statuses))*3*time.Second
 	for _, st := range statuses {
-		if st.Online {
-			onlineCount++
+		if st.Stopped || st.Sleeping || !s.continuousCamera(st.Name) {
+			continue
 		}
-		if st.Sleeping {
-			sleepingCount++
+		progress := written[st.Name]
+		end := progress.EndTime
+		state := recordingState(end, now, starting || now.Sub(progress.SessionStart) < 30*time.Second)
+		row := map[string]any{"state": state, "online": st.Online}
+		if !end.IsZero() {
+			row["written_until"] = end
 		}
+		if state == "stale" || state == "missing" || state == "clock_error" {
+			status = "degraded"
+		}
+		video[st.Name] = row
 	}
 
 	// Storage check — from background-refreshed cache, never blocks
@@ -118,11 +171,8 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 			"detection":              detectionCheck,
 			"recording_audio_errors": audioErrors,
 			"cry_recognition":        cryChecks,
-			"cameras": map[string]any{
-				"total":    len(statuses),
-				"online":   onlineCount,
-				"sleeping": sleepingCount,
-			},
+			"cameras":                cameraCounts(statuses),
+			"recording_video":        video,
 			"storage": map[string]any{
 				"used_bytes":       storageStats.TotalBytes,
 				"used":             formatBytes(storageStats.TotalBytes),
@@ -178,20 +228,14 @@ func (s *Server) GetHealthReady(w http.ResponseWriter, _ *http.Request) {
 
 	cameraStatuses := s.cameraStatuses()
 	degraded := 0
-	sleeping := 0
 	for _, st := range cameraStatuses {
 		if st.Degraded {
 			degraded++
 		}
-		if st.Sleeping {
-			sleeping++
-		}
 	}
-	checks["cameras"] = map[string]any{
-		"total":    len(cameraStatuses),
-		"degraded": degraded,
-		"sleeping": sleeping,
-	}
+	counts := cameraCounts(cameraStatuses)
+	counts["degraded"] = degraded
+	checks["cameras"] = counts
 	if degraded > 0 {
 		status = "degraded"
 		statusCode = http.StatusServiceUnavailable

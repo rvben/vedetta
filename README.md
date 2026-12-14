@@ -243,6 +243,14 @@ scrape `/metrics` without access to recordings, snapshots, or identities.
 
 ## Operations
 
+- `/api/health` separates offline, stopped and sleeping cameras. For
+  continuous cameras, `checks.recording_video` reports the last video time
+  written to disk and flags 30 seconds without progress. A new session gets
+  startup time. A stalled recording does not fail the readiness probe.
+- Recordings marks gaps of at least three seconds between known intervals
+  for continuous cameras. Expand the gap list to play from the next frame.
+  A gap indicates missing coverage, including intentional stops. Its cause
+  cannot be inferred from the index.
 - `/api/health/live` reports process liveness.
 - `/api/health/ready` reports whether the service is ready for traffic.
 - `vedetta healthcheck` probes liveness on the port the config declares and
@@ -284,6 +292,20 @@ Browser setup, coverage, and physical-device acceptance are documented in
 separate because it downloads the Go vulnerability database and its result
 changes when an advisory is published rather than when the code changes. CI
 runs it as its own job. Run it before proposing a dependency bump.
+
+Weekly `upd` proposals run `make check-deps`. When the npm libraries
+embedded in the Go binary change, `make sync-upd-web` verifies their pinned
+archives and updates the bot branch. CI checks the bytes with
+`make check-vendor` and runs the browser tests before merge. For a manual
+update run `make vendor-web` locally.
+
+For a private live check, set `VEDETTA_URL` to an HTTPS origin or loopback
+tunnel and supply the username and password on separate lines on stdin to
+`make check-live`. It requires two live cameras, checks that pictures advance
+and enforces a one-second median for both opening and switching.
+`make check-screens` takes absolute paths in `REVIEW_RENDERER` (a local
+Node script) and `REVIEW_BASELINE` (approved PNGs). It flags a changed
+image set or over 0.5% changed pixels per viewport. Keep captures private.
 
 Start with [Contributing](CONTRIBUTING.md), then read the
 [architecture](docs/ARCHITECTURE.md) and [architecture decisions](docs/adr/README.md).

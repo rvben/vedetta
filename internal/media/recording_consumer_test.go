@@ -299,3 +299,30 @@ func TestRecordingConsumer_EnsureSegmentError_PausesAfterRepeatedFailures(t *tes
 		t.Error("consumer should be paused after repeated segment creation failures")
 	}
 }
+
+func TestWrittenVideoTracksFlushedMediaNotQueueTime(t *testing.T) {
+	video := &rtsp.TrackInfo{Codec: "H264", ClockRate: 90000, IsVideo: true, SPS: []byte{0x67, 0x42, 0x00, 0x0a, 0xf8, 0x41, 0xa2}, PPS: []byte{0x68, 0xce, 0x38, 0x80}}
+	rc := NewRecordingConsumer(t.TempDir(), "yard", time.Minute, recordingSource(video, nil), testDisk(t), nil)
+	defer rc.Close()
+	capture := time.Now().Add(-time.Minute)
+	feed := func(i int, nal byte) {
+		rc.dispatch(rtpMsg{pkt: h264TestPacket(uint16(i+1), uint32(i*3000), nal), video: true, received: capture.Add(time.Duration(i) * time.Second / 30)})
+	}
+	feed(0, 0x65)
+	feed(1, 0x41)
+	feed(2, 0x41)
+	if _, ok := rc.WrittenVideo(); ok {
+		t.Fatal("buffered GOP counted as written")
+	}
+	feed(3, 0x65)
+	feed(4, 0x41)
+	feed(5, 0x41)
+	got, ok := rc.WrittenVideo()
+	if !ok || !got.StartTime.Equal(capture) || !got.EndTime.Equal(capture.Add(100*time.Millisecond)) || got.Path != rc.CurrentSegmentPath() {
+		t.Fatalf("flushed interval = %+v", got)
+	}
+	rc.dispatch(rtpMsg{pkt: h264TestPacket(7, 15000, 0x41), video: true, received: time.Now()})
+	if latest, _ := rc.WrittenVideo(); !latest.EndTime.Equal(got.EndTime) {
+		t.Fatal("duplicate timestamp advanced coverage")
+	}
+}

@@ -7615,3 +7615,29 @@ a.shortcut-row:hover, a.shortcut-row:focus-visible { color: var(--text); backgro
   .storage-cam-name strong { float: right; font-size: var(--text-base); }
   #settings-nav:has(select) { display: block; }
 }
+
+.rec-gap-mark {
+  position: absolute;
+  inset-block: 0;
+  min-width: 3px;
+  pointer-events: none;
+  background: var(--amber);
+}
+.rec-gaps {
+  color: var(--amber-text);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.rec-gaps summary { cursor: pointer; padding: .65rem 0 .25rem; width: fit-content; }
+.rec-gaps a {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .3rem .8rem;
+  min-height: 44px;
+  color: var(--text);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.rec-gaps a span { color: var(--cyan); }
+.rec-gaps summary:hover, .rec-gaps a:hover span { text-decoration: underline; }

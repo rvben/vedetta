@@ -195,3 +195,21 @@ func TestSegmentRecorder_SecondEventKeepsRecordingAndStopStillWorks(t *testing.T
 		t.Fatalf("StopRecording did not stop the camera: source still has %d consumers", rig.src.ConsumerCount())
 	}
 }
+
+func TestVideoProgressRestartsGraceOnResume(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	rig := newSessionTestRig(t, ctx)
+	defer rig.sr.Wait()
+	defer cancel()
+	r := &Recorder{segments: rig.sr}
+	rig.sr.StartRecording(ctx, "front", rig.url)
+	first := r.WrittenVideo()["front"]
+	rig.sr.StopRecording("front")
+	rig.sr.Wait()
+	resume := time.Now()
+	rig.sr.StartRecording(ctx, "front", rig.url)
+	next := r.WrittenVideo()["front"]
+	if first.SessionStart.IsZero() || next.SessionStart.Before(resume) || !next.EndTime.IsZero() {
+		t.Fatalf("invalid session boundary %+v -> %+v", first, next)
+	}
+}

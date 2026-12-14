@@ -184,3 +184,56 @@ func TestHealthDegradedWhileWaitingForRecordingVolume(t *testing.T) {
 		t.Fatalf("health while recording paused: %s", body.Status)
 	}
 }
+
+func TestSummaryDoesNotProjectUnwrittenFootage(t *testing.T) {
+	srv, db := newTestServer(t)
+	now := time.Date(2026, 3, 23, 10, 0, 0, 0, time.UTC)
+	seedSegment(t, db, "porch", "/open.mp4", now, now.Add(10*time.Minute), 0)
+	req := httptest.NewRequest(http.MethodGet, "/api/recordings/summary?date=2026-03-23&tz=UTC", nil)
+	w := httptest.NewRecorder()
+	srv.mux.ServeHTTP(w, req)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"cameras":[]`) {
+		t.Fatalf("unwritten footage appeared in summary: %s", w.Body)
+	}
+}
+
+func TestRecordingFreshnessAndCameraCounts(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		end      time.Time
+		starting bool
+		want     string
+	}{
+		{time.Time{}, true, "starting"}, {time.Time{}, false, "missing"},
+		{now.Add(-29 * time.Second), false, "recording"},
+		{now.Add(-30 * time.Second), false, "stale"},
+		{now.Add(time.Minute), false, "clock_error"},
+	} {
+		if got := recordingState(tc.end, now, tc.starting); got != tc.want {
+			t.Fatalf("got %s, want %s", got, tc.want)
+		}
+	}
+	counts := cameraCounts([]camera.CameraStatus{{Online: true}, {Sleeping: true}, {Stopped: true, Sleeping: true}, {}, {}})
+	if counts["online"] != 1 || counts["stopped"] != 1 || counts["sleeping"] != 1 || counts["offline"] != 2 {
+		t.Fatal(counts)
+	}
+}
+
+func TestCoverageHandlesRotationDuringSummary(t *testing.T) {
+	srv, db := newTestServer(t)
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	end := start.Add(time.Minute)
+	seedSegment(t, db, "porch", "/rotated.mp4", start, end.Add(time.Minute), 0)
+	old, err := db.GetSegmentsOverlapping("porch", start, end)
+	if err != nil || len(old) != 1 {
+		t.Fatal("missing open segment", err)
+	}
+	seedSegment(t, db, "porch", "/rotated.mp4", start, end, 100)
+	got, err := srv.coverage(old, start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got[0].EndTime.Equal(end) {
+		t.Fatalf("lost finalized coverage: %+v", got)
+	}
+}

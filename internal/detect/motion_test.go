@@ -427,3 +427,46 @@ func TestMotionDetectorRejectsAFrameOfTheWrongLength(t *testing.T) {
 		t.Fatalf("after the rejected frames a moving block gave %d regions, want 1", len(regions))
 	}
 }
+
+func BenchmarkMotionDetector_LocalMotion(b *testing.B) {
+	const w, h = 1280, 720
+	md := NewMotionDetector(25, 200, 0)
+	frame := makeGray(w, h, 50)
+	md.Detect(frame, w, h)
+	drawRect(frame, w, 610, 530, 680, 620, 200)
+	b.ReportAllocs()
+	for b.Loop() {
+		if len(md.Detect(frame, w, h)) != 1 {
+			b.Fatal("missing moving object")
+		}
+	}
+}
+
+func TestMotionDetectorGeometryChange(t *testing.T) {
+	md := NewMotionDetector(25, 1, 0)
+	for _, shape := range [][2]int{{8, 8}, {16, 8}, {8, 16}} {
+		w, h := shape[0], shape[1]
+		frame := makeGray(w, h, uint8(w*10))
+		if len(md.Detect(frame, w, h)) != 0 || md.FrameCoverage() != 0 {
+			t.Fatal("changed geometry needs a new background")
+		}
+	}
+}
+
+func TestMotionLabelsBoundedToActiveRows(t *testing.T) {
+	const w, h = 100, 100
+	md := NewMotionDetector(25, 2, 0)
+	md.Detect(makeGray(w, h, 0), w, h)
+	for _, y := range []int{88, 0, 45, 91} {
+		frame := makeGray(w, h, 0)
+		drawRect(frame, w, 40, y, 50, y+9, 255)
+		got := md.Detect(frame, w, h)
+		want := [4]int{39, max(0, y-1), 51, min(h, y+10)}
+		if len(got) != 1 || got[0].Box != want || got[0].Area != 12*(want[3]-want[1]) {
+			t.Fatalf("want %v, got %+v", want, got)
+		}
+		if len(md.labels) > 11*w {
+			t.Fatalf("labelled %d pixels for at most 11 active rows", len(md.labels))
+		}
+	}
+}

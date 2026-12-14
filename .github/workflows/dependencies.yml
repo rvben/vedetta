@@ -28,6 +28,7 @@ jobs:
       merge-method: squash
       allowed-paths: >-
         .github/workflows/ci.yml
+        .github/workflows/vendor.yml
         .github/workflows/dependencies.yml
         Dockerfile
         Dockerfile.hwaccel

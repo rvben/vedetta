@@ -583,6 +583,44 @@ func buildCameraRetention(cams []config.CameraConfig) map[string]int {
 	return m
 }
 
+type VideoProgress struct {
+	SessionStart time.Time
+	media.SegmentInfo
+}
+
+// WrittenVideo snapshots the last flushed interval for each active recording
+// without waiting behind disk operations. Open files have projected end times
+// in the index, which must not be used to infer how far video has advanced.
+func (r *Recorder) WrittenVideo() map[string]VideoProgress {
+	out := make(map[string]VideoProgress)
+	if r == nil || r.segments == nil {
+		return out
+	}
+	sr := r.segments
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	for name, session := range sr.sessions {
+		if !session.stopped {
+			out[name] = VideoProgress{SessionStart: session.started}
+		}
+	}
+	for _, c := range sr.consumers {
+		if v, ok := c.WrittenVideo(); ok {
+			entry := out[c.Camera()]
+			if v.EndTime.Before(entry.SessionStart) {
+				continue
+			}
+			entry.SegmentInfo = v
+			out[c.Camera()] = entry
+		}
+	}
+	return out
+}
+
+func (r *Recorder) Continuous(name string) bool {
+	return r != nil && r.config.Continuous && r.cameraURLs[name] != ""
+}
+
 // AudioErrors reports cameras whose recording audio is unavailable.
 func (r *Recorder) AudioErrors() map[string]string {
 	if r.segments == nil {

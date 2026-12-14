@@ -13,10 +13,10 @@ import (
 // frequently-redeployed app shell, a stylesheet, and a vendored library.
 func staticTestFS() fstest.MapFS {
 	return fstest.MapFS{
-		"app.js":     {Data: []byte("console.log('v1');\n")},
-		"style.css":  {Data: []byte("body{margin:0}\n")},
-		"hls.min.js": {Data: []byte("/* hls.js bundle */\n")},
-		"page.html":  {Data: []byte("<!doctype html><title>v1</title>")},
+		"app.js":         {Data: []byte("console.log('v1');\n")},
+		"style.css":      {Data: []byte("body{margin:0}\n")},
+		"lib/hls.min.js": {Data: []byte("/* hls.js bundle */\n")},
+		"page.html":      {Data: []byte("<!doctype html><title>v1</title>")},
 	}
 }
 
@@ -99,7 +99,7 @@ func TestStaticHandlerCachePolicyByAsset(t *testing.T) {
 		{"/app.js", "no-cache"},
 		{"/page.html", "no-cache"},
 		{"/style.css", "no-cache"},
-		{"/hls.min.js", "public, max-age=31536000, immutable"},
+		{"/lib/hls.min.js", "no-cache"},
 	}
 	h := staticTestHandler()
 	for _, tc := range cases {

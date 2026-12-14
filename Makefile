@@ -1,4 +1,4 @@
-.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser test-race bench coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy release-patch release-minor release-major
+.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy release-patch release-minor release-major
 
 BINARY := vedetta
 BUILD_DIR := ./build
@@ -123,9 +123,27 @@ test-cry-model:
 test-js:
 	node --test internal/api/static/*.test.js
 
+# Commit these files so a Go build needs neither Node nor the npm registry.
+WEB_LIB := internal/api/static/lib
+vendor-web:
+	npm ci --ignore-scripts --no-audit --no-fund
+	mkdir -p $(WEB_LIB)
+	cp node_modules/hls.js/dist/hls.min.js $(WEB_LIB)/
+	cp node_modules/htmx.org/dist/htmx.min.js $(WEB_LIB)/
+	cp node_modules/hls.js/LICENSE $(WEB_LIB)/hls.LICENSE
+	cp node_modules/htmx.org/LICENSE $(WEB_LIB)/htmx.LICENSE
+
+# The required browser check must test the bytes selected by the lockfile.
+check-vendor:
+	@cmp node_modules/hls.js/dist/hls.min.js $(WEB_LIB)/hls.min.js && \
+	cmp node_modules/htmx.org/dist/htmx.min.js $(WEB_LIB)/htmx.min.js && \
+	cmp node_modules/hls.js/LICENSE $(WEB_LIB)/hls.LICENSE && \
+	cmp node_modules/htmx.org/LICENSE $(WEB_LIB)/htmx.LICENSE || \
+	{ echo "Run make vendor-web and commit the updated libraries."; exit 1; }
+
 # Real camera-page interaction coverage in mobile Chromium and WebKit. Install
 # the pinned browser runtimes once with: npx playwright install chromium webkit firefox
-test-browser:
+test-browser: check-vendor
 	npm run test:browser
 
 # Race-enabled run of the full Go suite. The detector instruments every memory

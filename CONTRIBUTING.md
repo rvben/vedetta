@@ -52,6 +52,12 @@ with Python 3 and venv support. It reinstalls npm dependencies, checks module
 and generated files, resolves the audio requirements and runs `make check`
 using the proposed tool versions.
 
+The npm lockfile also pins hls.js and htmx. After either pin changes, run
+`make vendor-web` and include `internal/api/static/lib` in the update. The
+required browser job compares those files and licenses with the installed
+packages before running Playwright. A proposal that changes a pin without
+refreshing the embedded copy will stay blocked until the copies match.
+
 ## Pull requests
 
 Keep pull requests focused. Explain:

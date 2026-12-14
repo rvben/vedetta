@@ -16,7 +16,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1024,7 +1023,7 @@ func staticFileHandler(fsys fs.FS, fileServer http.Handler) http.Handler {
 			sum := sha256.Sum256(rr.body)
 			etag := `"` + hex.EncodeToString(sum[:16]) + `"`
 			w.Header().Set("ETag", etag)
-			w.Header().Set("Cache-Control", staticCacheControl(r.URL.Path))
+			w.Header().Set("Cache-Control", "no-cache")
 			if match := r.Header.Get("If-None-Match"); match != "" && etagMatches(match, etag) {
 				w.WriteHeader(http.StatusNotModified)
 				return
@@ -1034,19 +1033,6 @@ func staticFileHandler(fsys fs.FS, fileServer http.Handler) http.Handler {
 		w.WriteHeader(rr.code)
 		_, _ = w.Write(rr.body)
 	})
-}
-
-// staticCacheControl picks a caching policy by asset. Vendored libraries are
-// content-stable and safe to cache for a year; everything else (app.js, the
-// HTML shells, style.css, sw.js) must be revalidated on every load so a deploy
-// is picked up immediately. The ETag keeps revalidation cheap via 304.
-func staticCacheControl(urlPath string) string {
-	switch path.Base(urlPath) {
-	case "hls.min.js", "htmx.min.js":
-		return "public, max-age=31536000, immutable"
-	default:
-		return "no-cache"
-	}
 }
 
 // etagMatches reports whether an If-None-Match header value satisfies the

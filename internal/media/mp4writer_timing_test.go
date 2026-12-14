@@ -422,3 +422,57 @@ func TestSegmentWriter_ReferenceLoss(t *testing.T) {
 		})
 	}
 }
+
+func TestSegmentWriter_StallAfterBPicture(t *testing.T) {
+	sw, err := NewSegmentWriter(filepath.Join(t.TempDir(), "stall.mp4"), reorderingVideoTrack(), &rtsp.TrackInfo{Codec: "AAC", ClockRate: 32000, ChannelCount: 1, PayloadType: 97})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := fragmentedFrame(4, 36000, idrSlice, 0xb1)
+	for i, ts := range []uint32{0, 27000, 9000, 18000} {
+		pkt := h264TestPacket(uint16(i), ts, deltaSlice)
+		if i == 0 {
+			pkt.Payload[0] = idrSlice
+		}
+		if i >= 2 {
+			pkt.Payload = []byte{1, 0xa8, 0x10}
+		}
+		if err := sw.WriteVideo(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sw.WriteVideo(frame[0]); err != nil {
+		t.Fatal(err)
+	}
+	for j := range 320 {
+		if err := sw.WriteAudio(indexedAAC(j)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sw.WriteVideo(frame[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, parts := recordingParts(t, sw.path)
+	var pts []int64
+	for _, part := range parts {
+		for _, tr := range part.Tracks {
+			if tr.ID != 1 {
+				continue
+			}
+			dts := int64(tr.BaseTime)
+			for _, s := range tr.Samples {
+				if s.PTSOffset < 0 {
+					t.Errorf("presentation precedes decode at tick %d by %d ticks", dts, -s.PTSOffset)
+				}
+				pts = append(pts, dts+int64(s.PTSOffset))
+				dts += int64(s.Duration)
+			}
+		}
+	}
+	if !slices.Equal(pts, []int64{0, 27000, 9000, 18000, 36000}) {
+		t.Errorf("picture timestamps %v", pts)
+	}
+}

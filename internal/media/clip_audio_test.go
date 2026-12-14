@@ -81,21 +81,27 @@ func TestClipAACBeforeKeyframe(t *testing.T) {
 	}
 }
 
+type stalledKeyframe struct {
+	name                                    string
+	partial, delimiter, next, reorder, loss bool
+}
+
 // The final keyframe stays in the depacketizer while audio fills the
 // packet queue. A seek to that picture must include the sound heard there.
 func TestClipAACStalledOnKeyframe(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		partial, loss bool
-	}{
-		{"buffered", false, false},
-		{"between fragments", true, false},
-		{"between fragments with audio loss", true, true},
+	for _, tc := range []stalledKeyframe{
+		{name: "buffered"},
+		{name: "after delimiter", delimiter: true},
+		{name: "between fragments", partial: true},
+		{name: "between fragments with audio loss", partial: true, loss: true},
+		{name: "delimiter with audio loss and reordering", delimiter: true, loss: true, reorder: true},
+		{name: "between fragments with audio loss and reordering", partial: true, loss: true, reorder: true},
+		{name: "following fragment with audio loss and reordering", next: true, loss: true, reorder: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const cut = 4800 * time.Millisecond
 			const before, total = 150, 470 // 32 ms per AAC frame
-			source := recordStalledKeyframe(t, tc.partial, tc.loss, before, total)
+			source := tc.record(t, before, total)
 			missing := -1
 			if tc.loss {
 				missing = before + 1
@@ -127,11 +133,24 @@ func TestClipAACStalledOnKeyframe(t *testing.T) {
 	}
 }
 
-func recordStalledKeyframe(t *testing.T, partial, loss bool, before, total int) string {
+func (tc stalledKeyframe) record(t *testing.T, before, total int) string {
 	t.Helper()
-	sw := newAACWriter(t)
-
+	video := reliabilityVideoTrack()
+	if tc.reorder {
+		video = reorderingVideoTrack()
+	}
+	sw, err := NewSegmentWriter(filepath.Join(t.TempDir(), "stall.mp4"), video, &rtsp.TrackInfo{Codec: "AAC", ClockRate: 32000, ChannelCount: 1, PayloadType: 97})
+	if err != nil {
+		t.Fatal(err)
+	}
 	last := fragmentedFrame(48, 48*9000, idrSlice, 0xb1)
+	if tc.next {
+		last = fragmentedFrame(49, 49*9000, deltaSlice, 0xb2)
+	}
+	if tc.delimiter {
+		last[0].Payload = []byte{9, 0xf0}
+		last[1] = h264TestPacket(49, 48*9000, idrSlice)
+	}
 	j := 0
 	for i := range 49 {
 		kind := byte(deltaSlice)
@@ -139,18 +158,23 @@ func recordStalledKeyframe(t *testing.T, partial, loss bool, before, total int) 
 			kind = idrSlice
 		}
 		pkt := h264TestPacket(uint16(i), uint32(i*9000), kind)
-		if i == 48 && partial {
+		if i == 48 && (tc.partial || tc.delimiter) {
 			pkt = last[0]
 		}
 		if err := sw.WriteVideo(pkt); err != nil {
 			t.Fatal(err)
+		}
+		if i == 48 && tc.next {
+			if err := sw.WriteVideo(last[0]); err != nil {
+				t.Fatal(err)
+			}
 		}
 		end := ((i+1)*100 + 31) / 32
 		if i == 48 {
 			end = total
 		}
 		for ; j < end; j++ {
-			if loss && j == before+1 {
+			if tc.loss && j == before+1 {
 				continue
 			}
 			if err := sw.WriteAudio(indexedAAC(j)); err != nil {
@@ -158,7 +182,7 @@ func recordStalledKeyframe(t *testing.T, partial, loss bool, before, total int) 
 			}
 		}
 	}
-	if partial {
+	if tc.partial || tc.delimiter || tc.next {
 		if err := sw.WriteVideo(last[1]); err != nil {
 			t.Fatal(err)
 		}

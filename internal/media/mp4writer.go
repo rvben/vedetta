@@ -41,7 +41,7 @@ var ErrSegmentSplit = errors.New("segment split on a frame boundary")
 type pictureArrival struct {
 	at    time.Time
 	order uint64
-	idr   bool
+	slice sliceKind
 }
 
 // VideoCarry is what one segment hands to the next when it is split: the
@@ -136,7 +136,6 @@ type SegmentWriter struct {
 	// buffered picture. Incomplete fragments can separate them by several frames.
 	pendingVideoTimestamp uint32
 	pendingVideoInterval  uint32
-	pendingSlice          sliceKind
 	holdingVideo          bool
 	heldVideoUnit         [][]byte // nil when waiting to time a lost picture
 	pendingPicture        pictureArrival
@@ -292,13 +291,12 @@ func (sw *SegmentWriter) writeVideoAt(pkt *rtp.Packet, received time.Time) error
 		}
 		sw.pendingVideoTimestamp = pkt.Timestamp
 		sw.pendingPicture = pictureArrival{at: received, order: sw.pendingPicture.order + 1}
-		sw.pendingSlice = sliceUnknown
 	}
-	if sw.hasAudio && !sw.pendingPicture.idr {
-		_, sw.pendingPicture.idr = rtsp.H264RandomAccessFlags(pkt)
-	}
-	if sw.canReorder && sw.pendingSlice == sliceUnknown && int32(pkt.Timestamp-sw.prevVideoTimestamp+reorderOffset) < 0 {
-		sw.pendingSlice = firstSlice(pkt.Payload)
+	if sw.pendingPicture.slice == sliceUnknown {
+		checkB := sw.canReorder && int32(pkt.Timestamp-sw.prevVideoTimestamp+reorderOffset) < 0
+		if sw.hasAudio || checkB {
+			sw.pendingPicture.slice = firstSlice(pkt.Payload, checkB)
+		}
 	}
 	// A slice header can settle a held picture even while the decoder
 	// still needs more packets for the incoming one.
@@ -632,18 +630,26 @@ func (sw *SegmentWriter) WriteAudio(pkt *rtp.Packet) error {
 	if !sw.initWritten {
 		return nil
 	}
-	// Either the buffered picture or a partial first NAL at the next
-	// timestamp can start a GOP. Finish the preceding audio before
-	// draining packets from the keyframe into the open file.
+	// A delimiter or parameter sets can precede the first slice by
+	// the entire stall. Until that slice arrives a keyframe is possible.
 	boundary := sw.pendingPicture
-	if ts, ok := sw.h264Decoder.BufferedTimestamp(); ok && ts != sw.pendingVideoTimestamp && sw.prevPicture.idr {
+	ts, buffered := sw.h264Decoder.BufferedTimestamp()
+	partial := buffered && ts != sw.pendingVideoTimestamp
+	bufferedIDR := partial && sw.prevPicture.slice == sliceIDR
+	if bufferedIDR {
 		boundary = sw.prevPicture
 	}
-	if boundary.idr && boundary.order > sw.audioCommittedThrough {
+	if boundary.slice.mayStartGOP() && boundary.order > sw.audioCommittedThrough {
 		if err := sw.flushAudioBefore(boundary.order); err != nil {
 			return err
 		}
-		if err := sw.flushGOP(); err != nil {
+		// A pending B-picture still needs the preceding decode slots.
+		// Keep them mutable until the picture leaves the decoder.
+		videoCount := len(sw.pendingVideoSamples)
+		if sw.canReorder && !bufferedIDR && (partial || boundary.slice == sliceUnknown) {
+			videoCount = 0
+		}
+		if err := sw.flushPart(videoCount, len(sw.pendingAudioSamples)); err != nil {
 			return err
 		}
 	}

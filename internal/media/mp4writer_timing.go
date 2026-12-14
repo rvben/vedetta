@@ -21,7 +21,7 @@ func (sw *SegmentWriter) videoTiming(au [][]byte, rtpTimestamp, nextTimestamp ui
 	if step > 0 && step < int32(sw.videoTimeScale*2) {
 		sampleDuration = uint32(step)
 	} else if sw.canReorder && !keyframe && step < 0 && step > -int32(sw.videoTimeScale*2) {
-		switch sw.pendingSlice {
+		switch sw.pendingPicture.slice {
 		case sliceUnknown:
 			// A delimiter or SEI can release the previous frame before
 			// we know whether the next picture is a B-slice or a reset.
@@ -68,14 +68,19 @@ type sliceKind uint8
 
 const (
 	sliceUnknown sliceKind = iota
+	sliceIDR
 	sliceB
 	sliceOther
 )
 
-// firstSlice reads only enough of an incoming H.264 RTP payload to
-// distinguish a B-picture from a clock reset. An FU-A start carries the
-// slice header and a STAP-A can carry several units before the picture.
-func firstSlice(payload []byte) sliceKind {
+func (s sliceKind) mayStartGOP() bool {
+	return s == sliceIDR || s == sliceUnknown
+}
+
+// An FU-A start carries the slice header and a STAP-A can carry several
+// units before the picture. Only a backward timestamp needs the slice type
+// to distinguish a B-picture from a clock reset.
+func firstSlice(payload []byte, checkB bool) sliceKind {
 	if len(payload) == 0 {
 		return sliceUnknown
 	}
@@ -87,7 +92,7 @@ func firstSlice(payload []byte) sliceKind {
 			if n == 0 || n > len(rest) {
 				break
 			}
-			if kind := classifySlice(rest[:n]); kind != sliceUnknown {
+			if kind := classifySlice(rest[:n], checkB); kind != sliceUnknown {
 				return kind
 			}
 			rest = rest[n:]
@@ -99,14 +104,17 @@ func firstSlice(payload []byte) sliceKind {
 		}
 		payload = payload[1:]
 	}
-	return classifySlice(payload)
+	return classifySlice(payload, checkB)
 }
 
-func classifySlice(nal []byte) sliceKind {
+func classifySlice(nal []byte, checkB bool) sliceKind {
 	switch h264.NALUType(nal[0] & 31) {
 	case h264.NALUTypeIDR:
-		return sliceOther
+		return sliceIDR
 	case h264.NALUTypeNonIDR:
+		if !checkB {
+			return sliceOther
+		}
 		// first_mb_in_slice, slice_type (1 and 6 both denote B).
 		if fields, ok := h264au.ReadGolombs(nal, 0, 2); ok && (fields[1] == 1 || fields[1] == 6) {
 			return sliceB
@@ -185,19 +193,16 @@ func scheduleDecode(samples []*fmp4.Sample) {
 // A cap can fall between a reference picture and the pictures presented
 // before it. Keep their slots mutable and cut audio at the same instant.
 func (sw *SegmentWriter) flushVideoPrefix(audioReset bool) error {
-	// A gap can end an audio run while the first IDR slice is still
-	// arriving. Keep the run behind the preceding picture, which only
-	// leaves the decoder when that slice completes. Its payload still
-	// counts toward the part byte limit.
-	if audioReset && sw.pendingPicture.idr && sw.audioCommittedThrough == sw.pendingPicture.order &&
+	// A gap can end an audio run before the first slice has arrived.
+	// Keep it behind any preceding pictures still awaiting their decode
+	// times. Its payload still counts toward the part byte limit.
+	if audioReset && sw.pendingPicture.slice.mayStartGOP() && sw.audioCommittedThrough == sw.pendingPicture.order &&
 		len(sw.pendingAudioSamples) > 0 && sw.pendingBytes < maxPendingPartBytes {
-		if ts, ok := sw.h264Decoder.BufferedTimestamp(); ok && ts != sw.pendingVideoTimestamp {
-			sw.deferredAudio = append(sw.deferredAudio, &fmp4.PartTrack{
-				ID: sw.audioTrackID, BaseTime: sw.pendingAudioDTS, Samples: sw.pendingAudioSamples,
-			})
-			sw.pendingAudioSamples = nil
-			return nil
-		}
+		sw.deferredAudio = append(sw.deferredAudio, &fmp4.PartTrack{
+			ID: sw.audioTrackID, BaseTime: sw.pendingAudioDTS, Samples: sw.pendingAudioSamples,
+		})
+		sw.pendingAudioSamples = nil
+		return nil
 	}
 	if !sw.canReorder {
 		return sw.flushGOP()

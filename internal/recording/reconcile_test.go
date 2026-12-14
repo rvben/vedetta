@@ -1,6 +1,7 @@
 package recording
 
 import (
+	"iter"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,12 +25,14 @@ type fakeMediaStore struct {
 	writes []mediaWrite
 }
 
-func (f *fakeMediaStore) EventMediaRefs() ([]storage.EventMediaRef, error) {
-	return f.refs, nil
+func (f *fakeMediaStore) EventMediaBatches() iter.Seq2[[]storage.EventMediaRef, error] {
+	return func(yield func([]storage.EventMediaRef, error) bool) { yield(f.refs, nil) }
 }
 
-func (f *fakeMediaStore) UpdateEventMediaAvailability(ref storage.EventMediaRef, snapshotAvailable, clipAvailable bool) error {
-	f.writes = append(f.writes, mediaWrite{id: ref.ID, snap: snapshotAvailable, clip: clipAvailable})
+func (f *fakeMediaStore) UpdateEventMediaAvailability(changes []storage.EventMediaRef) error {
+	for _, ref := range changes {
+		f.writes = append(f.writes, mediaWrite{id: ref.ID, snap: ref.SnapshotAvailable, clip: ref.ClipAvailable})
+	}
 	return nil
 }
 
@@ -148,14 +151,6 @@ func TestEmptyClipsLeaveBackfillAndStayUnavailable(t *testing.T) {
 	}
 }
 
-// A startup scan can hold references from before a replacement committed.
-type staleMediaRefs struct {
-	*storage.DB
-	refs []storage.EventMediaRef
-}
-
-func (s staleMediaRefs) EventMediaRefs() ([]storage.EventMediaRef, error) { return s.refs, nil }
-
 func TestReconcileDoesNotHideReplacement(t *testing.T) {
 	_, db := newTestRecorder(t)
 	dir := t.TempDir()
@@ -163,20 +158,23 @@ func TestReconcileDoesNotHideReplacement(t *testing.T) {
 	if err := db.SaveEvent(event); err != nil {
 		t.Fatal(err)
 	}
-	refs, err := db.EventMediaRefs()
-	if err != nil || len(refs) != 1 {
-		t.Fatalf("refs %+v, %v", refs, err)
-	}
 	path := filepath.Join(dir, "new.mp4")
 	writeProbeableSegment(t, path)
 	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SetEventClip(event.ID, path, fi.Size()); err != nil {
-		t.Fatal(err)
+	checked := false
+	reconcileEventMediaAvailability(db, func(old string) (os.FileInfo, error) {
+		checked = true
+		if _, err := db.SetEventClip(event.ID, path, fi.Size()); err != nil {
+			t.Fatal(err)
+		}
+		return os.Stat(old)
+	})
+	if !checked {
+		t.Fatal("missing clip was never checked")
 	}
-	reconcileEventMediaAvailability(staleMediaRefs{db, refs}, os.Stat)
 	got, err := db.GetEventByID(event.ID)
 	if err != nil || got == nil || !got.ClipAvailable || got.ClipPath != path {
 		t.Fatalf("replacement after stale scan: %+v, %v", got, err)

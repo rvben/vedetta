@@ -91,24 +91,25 @@ func recordingMarker(dir string, db *storage.DB) (string, error) {
 // An empty index may pair immediately. Otherwise require a readable
 // example of the media indexed on this drive, ignoring local reserves.
 func matchesEventMedia(root *os.Root, db *storage.DB, pending bool) (bool, error) {
-	refs, err := db.EventMediaRefs()
-	if err != nil {
-		return false, err
-	}
 	// A pending upgrade still needs evidence if retention has expired
 	// the last row. Old availability flags can reflect an earlier outage.
 	hasEventMedia := false
-	for _, ref := range refs {
-		if rel, local := recordingRelative(root.Name(), ref.ClipPath); local {
-			hasEventMedia = true
-			if duration, err := probeSegment(root, rel); err == nil && duration > 0 {
-				return true, nil
-			}
+	for refs, err := range db.EventMediaBatches() {
+		if err != nil {
+			return false, err
 		}
-		if rel, local := recordingRelative(root.Name(), ref.SnapshotPath); local {
-			hasEventMedia = true
-			if readableJPEG(root, rel) {
-				return true, nil
+		for _, ref := range refs {
+			if rel, local := recordingRelative(root.Name(), ref.ClipPath); local {
+				hasEventMedia = true
+				if duration, err := probeSegment(root, rel); err == nil && duration > 0 {
+					return true, nil
+				}
+			}
+			if rel, local := recordingRelative(root.Name(), ref.SnapshotPath); local {
+				hasEventMedia = true
+				if readableJPEG(root, rel) {
+					return true, nil
+				}
 			}
 		}
 	}
@@ -390,20 +391,28 @@ func (r *Recorder) eventMediaPath(path string, create bool) (*os.Root, string, e
 func (r *Recorder) EventMediaFilter() (func(*camera.Event), bool) {
 	root, err := r.segments.openVolume()
 	recordingsOnline := err == nil
+	var offlineDir string
 	if root != nil {
+		if nested, local := recordingRelative(root.Name(), r.snapshotPath); local {
+			if info, err := root.Stat(nested); err != nil || !info.IsDir() {
+				offlineDir = filepath.Join(root.Name(), nested)
+			}
+		}
 		root.Close()
+	} else {
+		offlineDir = r.segments.baseDir
 	}
 	roots, _ := r.snapshotRoots()
 	roots.close()
-	if recordingsOnline && len(roots) == 0 && r.snapshotIndexErr == nil {
+	if recordingsOnline && offlineDir == "" && len(roots) == 0 && r.snapshotIndexErr == nil {
 		return nil, true
 	}
 	return func(ev *camera.Event) {
-		if !recordingsOnline {
-			if _, local := recordingRelative(r.segments.baseDir, ev.ClipPath); local {
+		if offlineDir != "" {
+			if _, local := recordingRelative(offlineDir, ev.ClipPath); local {
 				ev.ClipAvailable = false
 			}
-			if _, local := recordingRelative(r.segments.baseDir, ev.SnapshotPath); local {
+			if _, local := recordingRelative(offlineDir, ev.SnapshotPath); local {
 				ev.SnapshotAvailable = false
 			}
 		}

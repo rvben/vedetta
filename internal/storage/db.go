@@ -230,18 +230,6 @@ func (d *DB) ClearEventClip(eventID string) error {
 	return err
 }
 
-// UpdateEventMediaAvailability applies a filesystem observation only while
-// the event still references the files that were checked. Startup scans can
-// overlap clip replacement or snapshot updates.
-func (d *DB) UpdateEventMediaAvailability(ref EventMediaRef, snapshotAvailable, clipAvailable bool) error {
-	_, err := d.db.Exec(`
-		UPDATE events SET snapshot_available = ?, clip_available = ?
-		WHERE id = ? AND COALESCE(snapshot_path, '') = ? AND COALESCE(clip_path, '') = ?`,
-		snapshotAvailable, clipAvailable, ref.ID, ref.SnapshotPath, ref.ClipPath,
-	)
-	return err
-}
-
 // EventFilters narrows event queries. Empty fields are ignored.
 type EventFilters struct {
 	Camera   string
@@ -1562,47 +1550,6 @@ func (d *DB) DeleteEvent(id string) error {
 		}
 	}
 	return tx.Commit()
-}
-
-// EventMediaRef is the minimal projection of an event needed to reconcile its
-// recorded media against the filesystem. It deliberately omits the heavy event
-// fields so reconciliation does not hydrate full event rows.
-type EventMediaRef struct {
-	ID                string
-	SnapshotPath      string
-	SnapshotAvailable bool
-	ClipPath          string
-	ClipAvailable     bool
-}
-
-// EventMediaRefs returns the media references for every event that has a
-// non-empty snapshot or clip path. Used by media-availability reconciliation.
-func (d *DB) EventMediaRefs() ([]EventMediaRef, error) {
-	rows, err := d.db.Query(`
-		SELECT id, snapshot_path, snapshot_available, clip_path, clip_available
-		FROM events
-		WHERE (snapshot_path != '' AND snapshot_path IS NOT NULL)
-		   OR (clip_path != '' AND clip_path IS NOT NULL)`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var refs []EventMediaRef
-	for rows.Next() {
-		var (
-			ref      EventMediaRef
-			snapPath sql.NullString
-			clipPath sql.NullString
-		)
-		if err := rows.Scan(&ref.ID, &snapPath, &ref.SnapshotAvailable, &clipPath, &ref.ClipAvailable); err != nil {
-			return nil, err
-		}
-		ref.SnapshotPath = snapPath.String
-		ref.ClipPath = clipPath.String
-		refs = append(refs, ref)
-	}
-	return refs, rows.Err()
 }
 
 // RecognitionCropPaths collects the media that can survive event expiry

@@ -104,18 +104,22 @@ func (r *Recorder) runCleanupLocked() {
 	if r.config.EventRetain > 0 {
 		eventCutoff = now.Add(-time.Duration(r.config.EventRetain) * 24 * time.Hour)
 	}
-	if root != nil {
-		cleanMediaDir(root, eventCutoff, false, nil, nil)
-	}
 	snapshots, err := r.snapshotRoots()
 	if err != nil {
 		slog.Warn("snapshot drive unavailable during event cleanup", "error", err)
 	}
 	defer snapshots.close()
+	nested, err := snapshots.pinNested(root, r.snapshotPath)
+	if err != nil {
+		slog.Warn("nested snapshot directory unavailable during cleanup", "error", err)
+	}
+	if root != nil {
+		cleanMediaDir(root, eventCutoff, false, nil, nil)
+	}
 	if r.snapshotIndexErr == nil {
-		r.cleanSnapshotDir(root, snapshots, r.snapshotPath, eventCutoff)
+		r.cleanSnapshotDir(snapshots, r.snapshotPath, eventCutoff)
 		if r.independentReserve() {
-			r.cleanSnapshotDir(root, snapshots, r.snapshotFallbackPath, eventCutoff)
+			r.cleanSnapshotDir(snapshots, r.snapshotFallbackPath, eventCutoff)
 		}
 	}
 	if r.eventConfig.RetainDays > 0 {
@@ -126,9 +130,9 @@ func (r *Recorder) runCleanupLocked() {
 		segmentCutoff := now.Add(-time.Duration(r.config.RetainDays) * 24 * time.Hour)
 		r.cleanMotionActivity(segmentCutoff)
 	}
-	reconcileEventMediaAvailability(r.db, func(path string) (os.FileInfo, error) {
-		return r.eventMediaStat(root, snapshots, path)
-	})
+	scan := mediaScan{recorder: r, recordings: root, snapshots: snapshots, nested: nested}
+	reconcileEventMediaAvailability(r.db, scan.stat)
+	scan.close()
 	r.enforceStorageCap()
 }
 
@@ -273,18 +277,20 @@ func (r *Recorder) cleanSegments() {
 	}
 }
 
-func (r *Recorder) cleanSnapshotDir(recordings *os.Root, snapshots snapshotRoots, dir string, cutoff time.Time) {
+func (r *Recorder) cleanSnapshotDir(snapshots snapshotRoots, dir string, cutoff time.Time) {
 	if dir == "" {
 		return
 	}
 	var root *os.Root
 	var err error
 	var skip []string
-	if rel, local := recordingRelative(r.segments.baseDir, dir); local {
-		if recordings == nil {
+	if _, local := recordingRelative(r.segments.baseDir, dir); local {
+		// The independent reserve cannot overlap the recording tree.
+		primary := snapshots[nil]
+		if primary == nil {
 			return
 		}
-		root, err = recordings.OpenRoot(rel)
+		root, err = primary.OpenRoot(".")
 	} else if v, name := r.snapshotDrive(dir); v != nil {
 		if snapshots[v] == nil {
 			return

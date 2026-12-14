@@ -2,6 +2,7 @@ package recording
 
 import (
 	"errors"
+	"iter"
 	"log/slog"
 	"os"
 
@@ -12,8 +13,8 @@ import (
 // an interface keeps the skip-when-unchanged logic unit-testable; *storage.DB
 // satisfies it in production.
 type eventMediaStore interface {
-	EventMediaRefs() ([]storage.EventMediaRef, error)
-	UpdateEventMediaAvailability(ref storage.EventMediaRef, snapshotAvailable, clipAvailable bool) error
+	EventMediaBatches() iter.Seq2[[]storage.EventMediaRef, error]
+	UpdateEventMediaAvailability(changes []storage.EventMediaRef) error
 }
 
 // A failed drive check says nothing about whether an individual file
@@ -32,22 +33,26 @@ func reconcileEventMediaAvailability(store eventMediaStore, stat func(string) (o
 		}
 		return fi.Mode().IsRegular() && fi.Size() > 0
 	}
-	refs, err := store.EventMediaRefs()
-	if err != nil {
-		slog.Error("failed to query events for media reconciliation", "error", err)
-		return
-	}
-
-	for _, ref := range refs {
-		snapshotAvailable := available(ref.SnapshotPath, ref.SnapshotAvailable)
-		clipAvailable := available(ref.ClipPath, ref.ClipAvailable)
-
-		if snapshotAvailable == ref.SnapshotAvailable && clipAvailable == ref.ClipAvailable {
-			continue // nothing changed; avoid a needless row write
+	for refs, err := range store.EventMediaBatches() {
+		if err != nil {
+			slog.Error("failed to query events for media reconciliation", "error", err)
+			return
 		}
-
-		if err := store.UpdateEventMediaAvailability(ref, snapshotAvailable, clipAvailable); err != nil {
-			slog.Error("failed to update media availability", "id", ref.ID, "error", err)
+		changes := refs[:0]
+		for _, ref := range refs {
+			snapshotAvailable := available(ref.SnapshotPath, ref.SnapshotAvailable)
+			clipAvailable := available(ref.ClipPath, ref.ClipAvailable)
+			if snapshotAvailable == ref.SnapshotAvailable && clipAvailable == ref.ClipAvailable {
+				continue
+			}
+			ref.SnapshotAvailable = snapshotAvailable
+			ref.ClipAvailable = clipAvailable
+			changes = append(changes, ref)
+		}
+		if len(changes) > 0 {
+			if err := store.UpdateEventMediaAvailability(changes); err != nil {
+				slog.Error("failed to update media availability", "error", err)
+			}
 		}
 	}
 }

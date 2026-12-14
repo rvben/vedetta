@@ -178,9 +178,20 @@ func TestEventMediaDuringRecordingDriveOutage(t *testing.T) {
 }
 
 func TestEventMediaDuringSeparateSnapshotOutage(t *testing.T) {
+	checkSnapshotOutage(t, false)
+}
+
+func TestEventMediaDuringNestedSnapshotOutage(t *testing.T) {
+	checkSnapshotOutage(t, true)
+}
+
+func checkSnapshotOutage(t *testing.T, nested bool) {
 	s, db := newTestServer(t)
 	root := s.recorder.Path()
 	dir := filepath.Join(t.TempDir(), "primary")
+	if nested {
+		dir = filepath.Join(root, "snapshots")
+	}
 	if err := os.Mkdir(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +233,14 @@ func TestEventMediaDuringSeparateSnapshotOutage(t *testing.T) {
 	check(true)
 	if err := os.Rename(dir, dir+".saved"); err != nil {
 		t.Fatal(err)
+	}
+	check(false)
+	if nested {
+		if err := os.Rename(dir+".saved", dir); err != nil {
+			t.Fatal(err)
+		}
+		check(true)
+		return
 	}
 	if err := os.Mkdir(dir, 0755); err != nil {
 		t.Fatal(err)

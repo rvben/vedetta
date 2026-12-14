@@ -146,18 +146,10 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 
 	cache.pageMu.Lock()
 	defer cache.pageMu.Unlock()
-	// Use the same handle for identity, free space and the file scan.
-	// Otherwise a disconnect during the index read can look like expiry.
-	nested, local := recordingRelative(root.Name(), r.snapshotPath)
-	if local {
-		primary, err := root.OpenRoot(nested)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			cache.page = nil
-			return nil, fmt.Errorf("snapshot directory: %w", err)
-		}
-		// The nil key represents the primary inside the recording tree.
-		// snapshots.close releases it with the other pinned directories.
-		snapshots[nil] = primary
+	nested, err := snapshots.pinNested(root, r.snapshotPath)
+	if err != nil {
+		cache.page = nil
+		return nil, fmt.Errorf("snapshot directory: %w", err)
 	}
 	dirs, err := snapshots.identities()
 	if err != nil {
@@ -217,7 +209,7 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 		out.Recording.ClipBytes += cb.ClipBytes
 		out.Recording.UsedBytes += cb.SegmentBytes + cb.ClipBytes
 	}
-	snapshotBytes, err := r.totalSnapshotBytes(root, snapshots)
+	snapshotBytes, err := r.totalSnapshotBytes(root, snapshots, nested)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot usage: %w", err)
 	}
@@ -375,42 +367,18 @@ func clipDirectoryBytes(root *os.Root, cam string) (int64, error) {
 	return sum, err
 }
 
-func (r *Recorder) totalSnapshotBytes(root *os.Root, snapshots snapshotRoots) (int64, error) {
+func (r *Recorder) totalSnapshotBytes(root *os.Root, snapshots snapshotRoots, nested string) (int64, error) {
 	paths, err := r.db.AllSnapshotPaths()
 	if err != nil {
 		return 0, err
 	}
-	var primaryPath string
-	if r.snapshotPath != "" && r.external == nil {
-		primaryPath, err = filepath.Abs(r.snapshotPath)
-		if err != nil {
-			return 0, err
-		}
-	}
-	// Several events can reference one file. Sorting also lets the scan
-	// reuse one directory handle at a time, regardless of library size.
+	// Several events can reference one file. Group paths by directory.
 	slices.Sort(paths)
-	var scan snapshotScan
+	scan := mediaScan{recorder: r, recordings: root, snapshots: snapshots, nested: nested}
 	defer scan.close()
 	var sum int64
 	for _, p := range slices.Compact(paths) {
-		drive, name, err := r.indexedMediaPath(root, snapshots, p)
-		if err != nil {
-			return 0, err
-		}
-		if primaryPath != "" {
-			if rel, local := recordingRelative(primaryPath, p); local {
-				if snapshots[nil] == nil {
-					return 0, fmt.Errorf("indexed snapshot directory %q is unavailable", primaryPath)
-				}
-				drive, name = snapshots[nil], rel
-			}
-		}
-		info, err := scan.stat(drive, name)
-		if err != nil && !errors.Is(err, os.ErrNotExist) && drive != nil && drive == snapshots[nil] {
-			// A link may reach a sibling inside the recording tree.
-			info, err = r.eventMediaStat(root, snapshots, p)
-		}
+		info, err := scan.stat(p)
 		// Expired snapshot references can outlive their files.
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -424,48 +392,6 @@ func (r *Recorder) totalSnapshotBytes(root *os.Root, snapshots snapshotRoots) (i
 		sum += info.Size()
 	}
 	return sum, nil
-}
-
-type snapshotScan struct {
-	drive *os.Root
-	dir   string
-	root  *os.Root
-}
-
-func (s *snapshotScan) close() {
-	if s.root != nil {
-		s.root.Close()
-		s.root = nil
-	}
-}
-
-func (s *snapshotScan) stat(drive *os.Root, name string) (os.FileInfo, error) {
-	if drive == nil {
-		return os.Stat(name)
-	}
-	dir, file := filepath.Split(name)
-	if dir == "" {
-		return drive.Stat(name)
-	}
-	if s.drive != drive || s.dir != dir {
-		s.close()
-		s.drive, s.dir = drive, dir
-		root, err := drive.OpenRoot(dir)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			// A searchable directory can allow stat without read access.
-			s.drive = nil
-			return drive.Stat(name)
-		}
-		s.root = root
-	}
-	if s.root == nil {
-		return nil, os.ErrNotExist
-	}
-	info, err := s.root.Lstat(file)
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return drive.Stat(name)
-	}
-	return info, err
 }
 
 func (r *Recorder) mediaSize(root *os.Root, snapshots snapshotRoots, path string) (int64, error) {

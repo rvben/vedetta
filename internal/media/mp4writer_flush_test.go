@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtp"
+
 	"github.com/rvben/vedetta/internal/rtsp"
 )
 
@@ -155,4 +157,96 @@ func fileSize(t *testing.T, path string) int64 {
 		t.Fatalf("stat %s: %v", path, err)
 	}
 	return info.Size()
+}
+
+func TestSegmentWriter_StallSpillFailure(t *testing.T) {
+	for _, failure := range []string{"create", "short read"} {
+		t.Run(failure, func(t *testing.T) {
+			sw := newAACWriter(t)
+			if failure == "create" {
+				dir, err := os.OpenRoot(filepath.Dir(sw.path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := dir.Close(); err != nil {
+					t.Fatal(err)
+				}
+				sw.dir = dir
+			}
+			idr := stallFragmentedIDR(t, sw)
+			for j := range maxPendingPartBytes/512 + 512 {
+				if err := sw.WriteAudio(sizedAAC(j, 512)); err != nil {
+					t.Errorf("temporary audio failure interrupted video: %v", err)
+					break
+				}
+			}
+			if failure == "short read" {
+				if sw.audioSpill == nil {
+					t.Fatal("no spill after crossing the byte limit")
+				}
+				info, err := sw.audioSpill.Stat()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := sw.audioSpill.Truncate(info.Size() - 1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := sw.WriteVideo(idr); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sw.Close(); err != nil {
+				t.Fatalf("video failed to close: %v", err)
+			}
+			if sw.AudioError() == nil {
+				t.Error("missing audio failure")
+			}
+			if sw.FlushedDuration() != 300*time.Millisecond {
+				t.Errorf("durable video = %s", sw.FlushedDuration())
+			}
+			if got, _ := videoPresentationTimes(t, sw.path); len(got) != 3 {
+				t.Errorf("got %d intact pictures, want 3", len(got))
+			}
+		})
+	}
+}
+
+func TestSegmentWriter_StallSpillDestinationError(t *testing.T) {
+	sw := newAACWriter(t)
+	idr := stallFragmentedIDR(t, sw)
+	for j := range maxPendingPartBytes/512 + 512 {
+		if err := sw.WriteAudio(sizedAAC(j, 512)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sw.WriteVideo(idr); err != nil {
+		t.Fatal(err)
+	}
+	// Commit the preceding picture, then interrupt the transfer to the segment.
+	if err := sw.flushPart(len(sw.pendingVideoSamples), 0); err != nil {
+		t.Fatal(err)
+	}
+	dest := sw.f
+	breakWriterFile(t, sw)
+	err := sw.flushDeferredAudio()
+	_ = sw.f.Close()
+	sw.f = dest
+	if err == nil {
+		t.Fatal("missing transfer failure")
+	}
+	durable := sw.FlushedDuration()
+	if _, err := sw.Close(); err == nil || sw.FlushedDuration() != durable {
+		t.Errorf("continued past an interrupted fragment: duration %v, error %v", sw.FlushedDuration(), err)
+	}
+}
+
+func stallFragmentedIDR(t *testing.T, sw *SegmentWriter) *rtp.Packet {
+	t.Helper()
+	idr := fragmentedFrame(2, 18000, idrSlice, 1)
+	for _, pkt := range []*rtp.Packet{h264TestPacket(0, 0, idrSlice), h264TestPacket(1, 9000, deltaSlice), idr[0]} {
+		if err := sw.WriteVideo(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return idr[1]
 }

@@ -96,6 +96,7 @@ type cappedPart struct {
 type SegmentWriter struct {
 	mu   sync.Mutex
 	path string
+	dir  *os.Root // borrowed from the recording consumer
 	f    *os.File
 
 	videoTrackID int
@@ -118,6 +119,9 @@ type SegmentWriter struct {
 
 	audioCommittedThrough uint64 // last picture whose audio overflowed into this file
 	deferredAudio         []*fmp4.PartTrack
+	audioSpill            *os.File
+	spilledBytes          int64
+	spillErr              error // a failed copy can leave a partial fragment in the segment
 
 	initWritten       bool
 	seqNum            uint32
@@ -165,11 +169,12 @@ func NewSegmentWriter(path string, video, audio *rtsp.TrackInfo) (*SegmentWriter
 		return nil, fmt.Errorf("create segment file: %w", err)
 	}
 
-	return newSegmentWriter(f, path, video, audio)
+	return newSegmentWriter(nil, f, path, video, audio)
 }
 
-func newSegmentWriter(f *os.File, path string, video, audio *rtsp.TrackInfo) (*SegmentWriter, error) {
+func newSegmentWriter(dir *os.Root, f *os.File, path string, video, audio *rtsp.TrackInfo) (*SegmentWriter, error) {
 	sw := &SegmentWriter{
+		dir:            dir,
 		path:           path,
 		f:              f,
 		videoTrackID:   1,
@@ -276,6 +281,9 @@ func (sw *SegmentWriter) writeVideoAt(pkt *rtp.Packet, received time.Time) error
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 
+	if sw.spillErr != nil {
+		return sw.spillErr
+	}
 	// Positive offsets bridge lost pictures and are consumed before timing
 	// the next intact picture. Only a reorder offset affects slice detection.
 	reorderOffset := uint32(min(sw.videoPTSOffset, 0))
@@ -517,15 +525,24 @@ func (sw *SegmentWriter) writeVideoAccessUnit(au [][]byte, sampleDuration uint32
 
 	sw.reportLateKeyframe(au)
 
-	// On keyframe: flush the previous GOP before starting a new one
-	if h264.IsRandomAccess(au) && len(sw.pendingVideoSamples) > 0 {
-		audioCount := len(sw.pendingAudioSamples)
-		if arrival.order <= sw.audioCommittedThrough {
-			// Overflow already closed the previous GOP's audio. Its last
-			// picture can follow if the IDR stalled between fragments.
-			audioCount = 0
+	// If the stalled keyframe arrives, only the previous GOP's video
+	// can precede its audio. If the keyframe was lost, release that
+	// audio with the old GOP before the next keyframe starts.
+	if !sample.IsNonSyncSample && arrival.order <= sw.audioCommittedThrough {
+		if err := sw.flushPart(len(sw.pendingVideoSamples), 0); err != nil {
+			return err
 		}
-		if err := sw.flushPart(len(sw.pendingVideoSamples), audioCount); err != nil {
+	}
+	// A full spill can leave no audio in memory to trigger a flush.
+	// Resolve it even when a delimiter precedes a delta picture.
+	if sw.audioCommittedThrough != 0 && arrival.order >= sw.audioCommittedThrough {
+		if err := sw.flushDeferredAudio(); err != nil {
+			return err
+		}
+		sw.audioCommittedThrough = 0
+	}
+	if !sample.IsNonSyncSample && len(sw.pendingVideoSamples) > 0 {
+		if err := sw.flushGOP(); err != nil {
 			return err
 		}
 	}
@@ -611,6 +628,9 @@ func (sw *SegmentWriter) capPendingPart() error {
 func (sw *SegmentWriter) WriteAudio(pkt *rtp.Packet) error {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
+	if sw.spillErr != nil {
+		return sw.spillErr
+	}
 	if !sw.hasAudio || sw.audioErr != nil || pkt == nil || len(pkt.Payload) == 0 || sw.pendingPicture.order == 0 {
 		return nil
 	}
@@ -662,6 +682,9 @@ func (sw *SegmentWriter) WriteAudio(pkt *rtp.Packet) error {
 
 // writeAudio muxes a packet once the opening picture is known, with sw.mu held.
 func (sw *SegmentWriter) writeAudio(pkt *rtp.Packet) error {
+	if sw.audioErr != nil {
+		return nil
+	}
 	if sw.recordingAudio != nil {
 		return sw.writeG711Audio(pkt)
 	}
@@ -780,8 +803,11 @@ func (sw *SegmentWriter) flushGOP() error {
 // Commit only the samples that reached disk. The remaining samples may
 // still need their decode times adjusted when a B-picture arrives.
 func (sw *SegmentWriter) flushPart(videoCount, audioCount int) error {
+	if sw.spillErr != nil {
+		return sw.spillErr
+	}
 	// Only the preceding picture may pass the audio waiting for its IDR.
-	if audioCount > 0 && len(sw.deferredAudio) > 0 {
+	if audioCount > 0 {
 		if err := sw.flushDeferredAudio(); err != nil {
 			return err
 		}
@@ -835,9 +861,21 @@ func (sw *SegmentWriter) writePart(tracks []*fmp4.PartTrack) error {
 }
 
 func (sw *SegmentWriter) flushDeferredAudio() error {
+	if sw.spillErr != nil {
+		return sw.spillErr
+	}
+	if sw.audioSpill != nil {
+		if err := sw.flushAudioSpill(); err != nil {
+			return err
+		}
+	}
+	return sw.drainDeferredAudio(sw.writePart)
+}
+
+func (sw *SegmentWriter) drainDeferredAudio(write func([]*fmp4.PartTrack) error) error {
 	for len(sw.deferredAudio) > 0 {
 		track := sw.deferredAudio[0]
-		if err := sw.writePart([]*fmp4.PartTrack{track}); err != nil {
+		if err := write([]*fmp4.PartTrack{track}); err != nil {
 			return err
 		}
 		sw.consumeSamples(track.Samples, len(track.Samples), &track.BaseTime)

@@ -193,15 +193,30 @@ func scheduleDecode(samples []*fmp4.Sample) {
 // A cap can fall between a reference picture and the pictures presented
 // before it. Keep their slots mutable and cut audio at the same instant.
 func (sw *SegmentWriter) flushVideoPrefix(audioReset bool) error {
-	// A gap can end an audio run before the first slice has arrived.
-	// Keep it behind any preceding pictures still awaiting their decode
-	// times. Its payload still counts toward the part byte limit.
-	if audioReset && sw.pendingPicture.slice.mayStartGOP() && sw.audioCommittedThrough == sw.pendingPicture.order &&
-		len(sw.pendingAudioSamples) > 0 && sw.pendingBytes < maxPendingPartBytes {
-		sw.deferredAudio = append(sw.deferredAudio, &fmp4.PartTrack{
-			ID: sw.audioTrackID, BaseTime: sw.pendingAudioDTS, Samples: sw.pendingAudioSamples,
-		})
-		sw.pendingAudioSamples = nil
+	// A gap ends an audio run, but its samples still belong behind
+	// any pictures whose decode times depend on the incoming slice.
+	if (audioReset || sw.pendingBytes >= maxPendingPartBytes) && len(sw.pendingAudioSamples) > 0 && sw.audioWaitingForVideo() {
+		spill := sw.pendingBytes >= maxPendingPartBytes && sw.audioErr == nil
+		if spill {
+			// A large reference picture can occupy almost the entire
+			// budget. Allow one small batch to avoid a part per AAC frame.
+			audioBytes := sw.pendingBytes
+			for _, sample := range sw.pendingVideoSamples {
+				audioBytes -= len(sample.Payload)
+			}
+			spill = audioBytes >= 256<<10
+		}
+		if audioReset || spill {
+			sw.deferredAudio = append(sw.deferredAudio, &fmp4.PartTrack{
+				ID: sw.audioTrackID, BaseTime: sw.pendingAudioDTS, Samples: sw.pendingAudioSamples,
+			})
+			sw.pendingAudioSamples = nil
+		}
+		if spill {
+			if err := sw.spillAudio(); err != nil {
+				sw.failAudio(err)
+			}
+		}
 		return nil
 	}
 	if !sw.canReorder {

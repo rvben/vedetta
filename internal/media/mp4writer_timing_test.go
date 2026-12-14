@@ -264,6 +264,9 @@ func videoPresentationTimes(t *testing.T, path string) ([]int64, int64) {
 	var end int64
 	for _, part := range parts {
 		tr := part.Tracks[0]
+		if tr.ID != 1 {
+			continue
+		}
 		end = int64(tr.BaseTime)
 		for _, s := range tr.Samples {
 			got = append(got, end+int64(s.PTSOffset))
@@ -423,11 +426,17 @@ func TestSegmentWriter_ReferenceLoss(t *testing.T) {
 	}
 }
 
-func TestSegmentWriter_StallAfterBPicture(t *testing.T) {
+func newReorderingAACWriter(t *testing.T) *SegmentWriter {
+	t.Helper()
 	sw, err := NewSegmentWriter(filepath.Join(t.TempDir(), "stall.mp4"), reorderingVideoTrack(), &rtsp.TrackInfo{Codec: "AAC", ClockRate: 32000, ChannelCount: 1, PayloadType: 97})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return sw
+}
+
+func TestSegmentWriter_StallAfterBPicture(t *testing.T) {
+	sw := newReorderingAACWriter(t)
 	frame := fragmentedFrame(4, 36000, idrSlice, 0xb1)
 	for i, ts := range []uint32{0, 27000, 9000, 18000} {
 		pkt := h264TestPacket(uint16(i), ts, deltaSlice)
@@ -474,5 +483,89 @@ func TestSegmentWriter_StallAfterBPicture(t *testing.T) {
 	}
 	if !slices.Equal(pts, []int64{0, 27000, 9000, 18000, 36000}) {
 		t.Errorf("picture timestamps %v", pts)
+	}
+}
+
+func TestSegmentWriter_StalledB(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		timestamps []uint32
+	}{
+		{"before B", []uint32{0, 27000, 9000, 9000, 18000, 36000}},
+		{"before reference", []uint32{0, 9000, 36000, 36000, 18000, 27000, 45000}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := newReorderingAACWriter(t)
+			var latest uint32
+			for i, ts := range tc.timestamps {
+				pkt := h264TestPacket(uint16(i), ts, deltaSlice)
+				switch {
+				case i == 0:
+					pkt.Payload[0] = idrSlice
+				case i == 2:
+					pkt.Payload = []byte{9, 0xf0}
+				case ts < latest:
+					pkt.Payload = []byte{1, 0xa8, 0x10}
+				}
+				latest = max(latest, ts)
+				if err := sw.WriteVideo(pkt); err != nil {
+					t.Fatalf("packet %d: %v", i, err)
+				}
+				if i == 2 {
+					for j := range maxPendingPartBytes/512 + 512 {
+						if err := sw.WriteAudio(sizedAAC(j, 512)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			if _, err := sw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			pts, _ := videoPresentationTimes(t, sw.path)
+			var want []int64
+			for i, ts := range tc.timestamps {
+				if i != 2 {
+					want = append(want, int64(ts))
+				}
+			}
+			if !slices.Equal(pts, want) {
+				t.Errorf("presentation %v, want %v", pts, want)
+			}
+		})
+	}
+}
+
+func TestSegmentWriter_StallLargeVideo(t *testing.T) {
+	sw := newReorderingAACWriter(t)
+	for i := range 10 {
+		pkt := h264TestPacket(uint16(i), uint32(i)*9000, deltaSlice)
+		if i == 0 {
+			pkt.Payload[0] = idrSlice
+		}
+		if i == 9 {
+			pkt.Payload = []byte{9, 0xf0}
+		} else if i < 8 {
+			pkt.Payload = append(pkt.Payload, make([]byte, (1<<20)-32)...)
+		}
+		if err := sw.WriteVideo(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for j := range 2056 {
+		if err := sw.WriteAudio(sizedAAC(j, 512)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sw.WriteVideo(h264TestPacket(10, 81000, deltaSlice)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, parts := recordingParts(t, sw.path)
+	checkStalledAAC(t, parts, 0, 2056, -1, 28800)
+	if len(parts) > 8 {
+		t.Errorf("1 MiB of continuous audio produced %d parts", len(parts))
 	}
 }

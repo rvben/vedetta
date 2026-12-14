@@ -2,12 +2,14 @@ package media
 
 import (
 	"bytes"
+	"encoding/binary"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
+	"github.com/pion/rtp"
 
 	"github.com/rvben/vedetta/internal/rtsp"
 )
@@ -84,6 +86,7 @@ func TestClipAACBeforeKeyframe(t *testing.T) {
 type stalledKeyframe struct {
 	name                                    string
 	partial, delimiter, next, reorder, loss bool
+	frameSize, completeAfter                int
 }
 
 // The final keyframe stays in the depacketizer while audio fills the
@@ -91,6 +94,10 @@ type stalledKeyframe struct {
 func TestClipAACStalledOnKeyframe(t *testing.T) {
 	for _, tc := range []stalledKeyframe{
 		{name: "buffered"},
+		{name: "cap fragmented", frameSize: 512, partial: true},
+		{name: "cap fragmented loss with reordering", frameSize: 512, partial: true, loss: true, reorder: true},
+		{name: "cap after delimiter with reordering", frameSize: 512, delimiter: true, reorder: true, completeAfter: 320},
+		{name: "cap delimiter with reordering", frameSize: 512, delimiter: true, reorder: true},
 		{name: "after delimiter", delimiter: true},
 		{name: "between fragments", partial: true},
 		{name: "between fragments with audio loss", partial: true, loss: true},
@@ -100,7 +107,13 @@ func TestClipAACStalledOnKeyframe(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const cut = 4800 * time.Millisecond
-			const before, total = 150, 470 // 32 ms per AAC frame
+			const before = 150 // 32 ms per AAC frame
+			total := 470
+			end := cut + 100*time.Millisecond
+			if tc.frameSize > 0 {
+				total = before + maxPendingPartBytes/tc.frameSize + 512
+				end = time.Duration(total) * 32 * time.Millisecond
+			}
 			source := tc.record(t, before, total)
 			missing := -1
 			if tc.loss {
@@ -111,7 +124,7 @@ func TestClipAACStalledOnKeyframe(t *testing.T) {
 				first, limit int
 			}{
 				{0, cut, 0, before},
-				{cut, cut + 100*time.Millisecond, before, total},
+				{cut, end, before, total},
 			} {
 				path := filepath.Join(t.TempDir(), "clip.mp4")
 				if err := writeTestClip(t, path, ClipInput{Path: source, Start: window.start, End: window.end}); err != nil {
@@ -177,12 +190,17 @@ func (tc stalledKeyframe) record(t *testing.T, before, total int) string {
 			if tc.loss && j == before+1 {
 				continue
 			}
-			if err := sw.WriteAudio(indexedAAC(j)); err != nil {
+			if tc.completeAfter > 0 && j == before+tc.completeAfter {
+				if err := sw.WriteVideo(last[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := sw.WriteAudio(sizedAAC(j, max(2, tc.frameSize))); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	if tc.partial || tc.delimiter || tc.next {
+	if (tc.partial || tc.delimiter || tc.next) && tc.completeAfter == 0 {
 		if err := sw.WriteVideo(last[1]); err != nil {
 			t.Fatal(err)
 		}
@@ -283,4 +301,80 @@ func checkClipStart(t *testing.T, source string, parts fmp4.Parts, video, audio 
 	if !slices.Equal(frames, want) {
 		t.Errorf("%s AAC frames %v, want %v", source, frames, want)
 	}
+}
+
+// A stall can end exactly at the byte limit with no audio left in the
+// packet queue. Its audio must not move to a subsequent silent keyframe.
+func TestClipAACStallEndsAtByteLimit(t *testing.T) {
+	t.Run("fragmented keyframe", func(t *testing.T) {
+		sw := newAACWriter(t)
+		checkExactStall(t, sw, stallFragmentedIDR(t, sw), 3200)
+	})
+	t.Run("lost final fragment", func(t *testing.T) {
+		sw := newAACWriter(t)
+		stallFragmentedIDR(t, sw)
+		checkExactStall(t, sw, nil, 3200)
+	})
+	t.Run("delimiter before delta", func(t *testing.T) {
+		sw := newReorderingAACWriter(t)
+		aud := h264TestPacket(2, 18000, 9)
+		aud.Payload = []byte{9, 0xf0}
+		for _, pkt := range []*rtp.Packet{h264TestPacket(0, 0, idrSlice), h264TestPacket(1, 9000, deltaSlice), aud} {
+			if err := sw.WriteVideo(pkt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkExactStall(t, sw, h264TestPacket(3, 18000, deltaSlice), 6400)
+	})
+}
+
+func checkExactStall(t *testing.T, sw *SegmentWriter, next *rtp.Packet, audioBase uint64) {
+	t.Helper()
+	// 64 full drains of the 256-packet queue plus each triggering packet.
+	const count = 64 * 257
+	videoBytes := 0
+	for j := range 2 * count {
+		if j == 257 {
+			videoBytes = sw.pendingBytes - 257*510
+		}
+		size := 510
+		if j%count == count-1 {
+			size = maxPendingPartBytes - 510*(count-1) - videoBytes
+		}
+		if err := sw.WriteAudio(sizedAAC(j, size)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sw.pendingBytes != videoBytes || len(sw.queuedAudio) != 0 {
+		t.Fatalf("expected two complete spills, still holding %d bytes and %d packets", sw.pendingBytes, len(sw.queuedAudio))
+	}
+	if next != nil {
+		if err := sw.WriteVideo(next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pkt := range []*rtp.Packet{h264TestPacket(4, 27000, deltaSlice), h264TestPacket(5, 36000, idrSlice)} {
+		if err := sw.WriteVideo(pkt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, parts := recordingParts(t, sw.path)
+	checkStalledAAC(t, parts, 0, 2*count, -1, audioBase)
+	path := filepath.Join(t.TempDir(), "later.mp4")
+	if err := writeTestClip(t, path, ClipInput{Path: sw.path, Start: 400 * time.Millisecond, End: 500 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedAACIndexes(t, path); len(got) != 0 {
+		t.Errorf("silent keyframe got %d stalled audio frames", len(got))
+	}
+}
+
+func sizedAAC(j, size int) *rtp.Packet {
+	pkt := indexedAAC(j)
+	pkt.Payload = append(pkt.Payload, make([]byte, size-2)...)
+	binary.BigEndian.PutUint16(pkt.Payload[2:4], uint16(size<<3))
+	return pkt
 }

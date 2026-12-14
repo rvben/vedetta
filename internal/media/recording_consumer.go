@@ -194,7 +194,7 @@ func NewRecordingConsumer(segDir, camera string, segLen time.Duration, source *r
 			if err != nil {
 				return nil, err
 			}
-			return newSegmentWriter(f, path, video, audio)
+			return newSegmentWriter(dir, f, path, video, audio)
 		},
 		keyframeGrace: rotationKeyframeGrace,
 

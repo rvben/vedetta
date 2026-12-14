@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -176,11 +177,14 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 			return nil, fmt.Errorf("storage breakdown for %q: %w", cam, err)
 		}
 		cb.ClipBytes = clips[cam]
+		if cb.SegmentBytes > math.MaxInt64-cb.ClipBytes || cb.SegmentBytes+cb.ClipBytes > math.MaxInt64-out.Recording.UsedBytes {
+			return nil, errors.New("recording usage overflow")
+		}
 		out.Cameras = append(out.Cameras, cb)
 		out.Recording.SegmentBytes += cb.SegmentBytes
 		out.Recording.ClipBytes += cb.ClipBytes
+		out.Recording.UsedBytes += cb.SegmentBytes + cb.ClipBytes
 	}
-	out.Recording.UsedBytes = out.Recording.SegmentBytes + out.Recording.ClipBytes
 	snapshotBytes, err := r.totalSnapshotBytes(root, snapshots, out.Snapshots)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot usage: %w", err)
@@ -224,26 +228,19 @@ func (r *Recorder) cameraBreakdown(root *os.Root, camera, openPath string, today
 		Name:                camera,
 		EffectiveRetainDays: r.effectiveRetainDays(camera),
 	}
-	segs, err := r.db.SegmentsByCameraInRange(camera, time.Unix(0, 0), time.Now().AddDate(100, 0, 0))
+	usage, err := r.db.CameraSegmentUsage(camera, openPath, time.Unix(0, 0), time.Now().AddDate(100, 0, 0))
 	if err != nil {
 		return CameraBreakdown{}, fmt.Errorf("read segments: %w", err)
 	}
-	for _, s := range segs {
-		cb.SegmentBytes += s.SizeBytes
-		// Rotation can finalize the open segment after the path list
-		// was captured. A finalized row already includes its size.
-		if s.Path == openPath && s.SizeBytes > 0 {
-			openPath = ""
-		}
-		if cb.OldestSegment == nil || s.StartTime.Before(*cb.OldestSegment) {
-			ts := s.StartTime
-			cb.OldestSegment = &ts
-		}
-	}
-	if openPath != "" {
+	cb.SegmentBytes = usage.Bytes
+	cb.OldestSegment = usage.Oldest
+	if openPath != "" && !usage.OpenFinalized {
 		size, err := r.mediaSize(root, nil, openPath)
 		if err != nil {
 			return CameraBreakdown{}, fmt.Errorf("active segment: %w", err)
+		}
+		if size > math.MaxInt64-cb.SegmentBytes {
+			return CameraBreakdown{}, errors.New("active segment size overflows camera usage")
 		}
 		cb.SegmentBytes += size
 	}

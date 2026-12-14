@@ -2014,6 +2014,26 @@ func TestSegmentsByCameraInRange(t *testing.T) {
 	}
 }
 
+func TestCameraSegmentUsageBoundaries(t *testing.T) {
+	db := newTestDB(t)
+	from := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	until := from.Add(time.Hour)
+	for i, start := range []time.Time{from.Add(-time.Nanosecond), from, until.Add(-time.Nanosecond), until} {
+		mustSaveSegment(t, db, makeSegment("porch", fmt.Sprintf("%d.mp4", i), start, start.Add(time.Minute), 1<<i))
+	}
+	mustSaveSegment(t, db, makeSegment("garage", "garage.mp4", from, until, 16))
+	for _, path := range []string{"0.mp4", "1.mp4", "2.mp4", "3.mp4", "garage.mp4"} {
+		usage, err := db.CameraSegmentUsage("porch", path, from, until)
+		if err != nil {
+			t.Fatal(err)
+		}
+		included := path == "1.mp4" || path == "2.mp4"
+		if usage.Bytes != 6 || usage.Oldest == nil || !usage.Oldest.Equal(from) || usage.OpenFinalized != included {
+			t.Errorf("usage for open path %q = %+v, want 6 bytes from %v, finalized %v", path, usage, from, included)
+		}
+	}
+}
+
 func TestOldestSegmentsUntilBytes(t *testing.T) {
 	db := newTestDB(t)
 	base := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)

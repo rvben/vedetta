@@ -190,11 +190,16 @@ func TestStorageBreakdownRejectsPartialReads(t *testing.T) {
 	for _, tc := range []struct{ name, fail, recover string }{
 		{"segments", "ALTER TABLE segments RENAME COLUMN path TO missing_path", "ALTER TABLE segments RENAME COLUMN missing_path TO path"},
 		{"snapshots", "ALTER TABLE events RENAME COLUMN snapshot_path TO missing_path", "ALTER TABLE events RENAME COLUMN missing_path TO snapshot_path"},
-		// Each row can be read separately, but the daily SUM overflows.
-		{"daily", `UPDATE segments SET size_bytes = 9223372036854775807;
+		{"overflow", `UPDATE segments SET size_bytes = 9223372036854775807;
 			INSERT INTO segments (camera, path, start_time, end_time, size_bytes)
 			SELECT camera, 'extra.mp4', start_time, end_time, 1 FROM segments`,
 			"DELETE FROM segments WHERE path = 'extra.mp4'; UPDATE segments SET size_bytes = 21474836480"},
+		// The oldest timestamp is valid, but the chart also contains a truncated date.
+		{"daily", `INSERT INTO segments (camera, path, start_time, end_time, size_bytes)
+			SELECT camera, 'old.mp4', datetime('now', '-40 days'), end_time, 1 FROM segments
+			UNION ALL
+			SELECT camera, 'bad.mp4', substr(date('now', '-12 days'), 1, 9), end_time, 1 FROM segments`,
+			"DELETE FROM segments WHERE path IN ('old.mp4', 'bad.mp4')"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, conn := storageFailureFixture(t)

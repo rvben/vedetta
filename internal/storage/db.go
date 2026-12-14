@@ -1057,6 +1057,43 @@ func (d *DB) SegmentsByCameraOlderThan(camera string, cutoff time.Time) ([]Segme
 	return scanSegments(rows)
 }
 
+type CameraSegmentUsage struct {
+	Bytes         int64
+	Oldest        *time.Time
+	OpenFinalized bool
+}
+
+// CameraSegmentUsage summarizes segments starting in [from, until). Rotation
+// can finalize openPath at any time, so check it in the same read as the sum.
+func (d *DB) CameraSegmentUsage(camera, openPath string, from, until time.Time) (CameraSegmentUsage, error) {
+	var usage CameraSegmentUsage
+	var oldest sql.NullString
+	var invalid int
+	// SQLite SUM skips NULLs and coerces nonnumeric text to zero.
+	err := d.db.QueryRow(`
+		SELECT COALESCE(SUM(size_bytes), 0), MIN(start_time),
+		       COALESCE(MAX(path = ? AND size_bytes > 0), 0),
+		       COUNT(*) FILTER (WHERE typeof(size_bytes) != 'integer' OR size_bytes < 0)
+		FROM segments
+		WHERE camera = ? AND start_time >= ? AND start_time < ?`,
+		openPath, camera, utc(from), utc(until),
+	).Scan(&usage.Bytes, &oldest, &usage.OpenFinalized, &invalid)
+	if err != nil {
+		return CameraSegmentUsage{}, err
+	}
+	if invalid != 0 {
+		return CameraSegmentUsage{}, fmt.Errorf("invalid segment sizes for camera %q", camera)
+	}
+	if oldest.Valid {
+		start, err := parseStoredTime(oldest.String)
+		if err != nil {
+			return CameraSegmentUsage{}, err
+		}
+		usage.Oldest = &start
+	}
+	return usage, nil
+}
+
 // SegmentsByCameraInRange returns all segments for the given camera whose
 // start_time falls in the half-open interval [from, to), ordered oldest first.
 func (d *DB) SegmentsByCameraInRange(camera string, from, to time.Time) ([]SegmentRecord, error) {

@@ -458,3 +458,47 @@ func TestPendingActivityNotificationsAreClaimedOnce(t *testing.T) {
 		t.Fatalf("pending after claim = %+v, %v", pending, err)
 	}
 }
+
+func TestFeedbackKeepsRealAlertInMixedActivity(t *testing.T) {
+	db := newTestDB(t)
+	start := time.Now()
+	wrong := activityEvent("mistake", "drive", "person", start)
+	wrong.SnapshotAvailable = true
+	mustSaveEvent(t, db, wrong)
+	mustSaveEvent(t, db, activityEvent("real", "drive", "dog", start.Add(time.Second)))
+	a, err := db.SetFalsePositive("act_mistake", "mistake", "local", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Category != camera.CategoryAlert || a.PrimaryEvent.ID != "real" || !a.Events[0].FalsePositive || a.Events[0].Category != camera.CategoryAlert {
+		t.Fatalf("correction hid a real alert or changed the raw detection: %+v", a)
+	}
+	for _, tc := range []struct {
+		label, category string
+		count           int
+	}{
+		{"person", "alert", 0}, {"person", "detection", 1}, {"dog", "alert", 1}, {"", "alert", 1},
+	} {
+		got, err := db.CountActivitiesFiltered(ActivityFilters{Label: tc.label, Category: tc.category})
+		if err != nil || got != tc.count {
+			t.Errorf("%+v count=%d, err=%v", tc, got, err)
+		}
+	}
+}
+
+func TestFeedbackDoesNotMaskDepartureDuringLiveCorrection(t *testing.T) {
+	db := newTestDB(t)
+	e := activityEvent("bike", "garage", "bicycle", time.Now())
+	e.Category = camera.CategoryDetection
+	mustSaveEvent(t, db, e)
+	if _, err := db.SetFalsePositive("act_bike", e.ID, "local", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishEvent(e.ID, e.Timestamp.Add(time.Second), true); err != nil {
+		t.Fatal(err)
+	}
+	a, err := db.GetActivityByID("act_bike")
+	if err != nil || a.Category != camera.CategoryAlert {
+		t.Fatalf("departure hidden by live correction: %+v %v", a, err)
+	}
+}

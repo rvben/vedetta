@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/storage"
 )
 
@@ -195,4 +196,58 @@ func (s *Server) filterActivity(activity *storage.Activity) {
 	for i := range activity.ExcludedEvidence {
 		filter(&activity.ExcludedEvidence[i].Event)
 	}
+}
+
+func (s *Server) MarkFalsePositive(w http.ResponseWriter, r *http.Request, id, eventID string) {
+	s.setFalsePositive(w, r, id, eventID, true)
+}
+
+func (s *Server) UndoFalsePositive(w http.ResponseWriter, r *http.Request, id, eventID string) {
+	s.setFalsePositive(w, r, id, eventID, false)
+}
+
+func (s *Server) setFalsePositive(w http.ResponseWriter, r *http.Request, id, eventID string, marked bool) {
+	event, err := s.db.GetEventByID(eventID)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if event == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "event not found"})
+		return
+	}
+	if event.Kind != camera.EventKindObject {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "only object detections can be marked"})
+		return
+	}
+	var ref *camera.Reference
+	if marked && event.SnapshotAvailable {
+		img, err := s.loadSnapshotImage(event.SnapshotPath)
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "snapshot unavailable"})
+			return
+		}
+		sample := camera.SnapshotReference(*event, img)
+		if len(sample.Pixels) > 0 {
+			ref = &sample
+		}
+	}
+	activity, err := s.db.SetFalsePositive(id, eventID, storageActor(r), marked, ref)
+	if errors.Is(err, storage.ErrActivityEvidenceMissing) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if s.cameras != nil {
+		s.cameras.RefreshFeedback(event.CameraName)
+	}
+	if marked && ref == nil {
+		w.Header().Set("X-Feedback-Scope", "event")
+	}
+	s.filterActivity(activity)
+	s.BroadcastActivitySSE("activity_updated", *activity)
+	writeJSON(w, http.StatusOK, activity)
 }

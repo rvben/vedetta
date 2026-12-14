@@ -96,6 +96,10 @@ var routeScopes = map[string]scopeClass{
 	"POST /api/discover/probe":                classAdmin,
 	"POST /api/cameras":                       classAdmin,
 
+	// Feedback changes the priority of future detections on the camera.
+	"PUT /api/activities/{id}/evidence/{eventId}/false-positive":    classAdmin,
+	"DELETE /api/activities/{id}/evidence/{eventId}/false-positive": classAdmin,
+
 	// Live media and camera control: no stored state changes.
 	"POST /api/cameras/{name}/webrtc/offer":               classWrite,
 	"POST /api/cameras/{name}/talkback/offer":             classWrite,

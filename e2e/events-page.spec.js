@@ -1,5 +1,8 @@
 const { test, expect } = require('@playwright/test');
 
+// The gallery is intercepted by Playwright, including on WebKit reloads.
+test.use({ serviceWorkers: "block" });
+
 function activityCard(id, timestamp, options = {}) {
   const label = options.label || 'person';
   const camera = options.camera || 'Front Door';
@@ -221,4 +224,32 @@ test.describe('absolute times', () => {
     await expect.poll(() => requests.length).toBeGreaterThan(0);
     expect(requests[0].searchParams.get('before')).toBeNull();
   });
+});
+
+test('Activity defaults to alerts and preserves explicit priority on reload', async ({page}) => {
+  const requests = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/partials/activities-gallery') requests.push(url.searchParams.get('category'));
+  });
+  await page.goto('/events.html');
+  await expect(page.locator('.event-card')).toHaveCount(3);
+  expect(requests).toEqual(['alert']);
+  await expect(page.locator('#events-summary')).toContainText('3 alerts');
+  await page.evaluate(() => document.dispatchEvent(new CustomEvent('vedetta:activity', {detail:{category:'detection'}})));
+  await expect(page.locator('#events-new-banner')).toBeHidden();
+  await page.locator('#events-filter-toggle').click();
+  await page.getByRole('button', {name:'Any priority'}).click();
+  await expect(page).toHaveURL(/category=all/);
+  await expect.poll(() => requests.at(-1)).toBeNull();
+  await expect(page.locator('.event-card').first()).toHaveAttribute('href', /category=all/);
+  await page.reload();
+  await expect(page.locator('.event-card')).toHaveCount(3);
+  expect(requests.at(-1)).toBeNull();
+  await page.locator('#events-filter-toggle').click();
+  await page.getByRole('button', {name:'Low priority'}).click();
+  await expect.poll(() => requests.at(-1)).toBe('detection');
+  await page.getByRole('button', {name:'Reset filters'}).click();
+  await expect.poll(() => requests.at(-1)).toBe('alert');
+  await expect(page).not.toHaveURL(/category=/);
 });

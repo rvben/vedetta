@@ -146,6 +146,39 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/activities/{id}/evidence/{eventId}/false-positive:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: eventId
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      operationId: markFalsePositive
+      summary: Mark a mistaken object detection and lower the priority of visually matching repeats
+      tags: [activities]
+      responses: &feedbackResponses
+        "200":
+          description: Updated activity detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Activity"
+        "404":
+          description: Activity or evidence not found
+        "409":
+          description: Only object detections can be marked
+    delete:
+      operationId: undoFalsePositive
+      summary: Remove the correction and its visual reference
+      tags: [activities]
+      responses: *feedbackResponses
+
   /api/activities/{id}/evidence/{eventId}/exclude:
     post:
       operationId: excludeActivityEvidence
@@ -3660,6 +3693,9 @@ components:
       type: object
       required: [id, camera, label, score, box, timestamp, snapshot_available, clip_available]
       properties:
+        false_positive:
+          type: boolean
+          description: The reviewer marked this detection as incorrect. The original evidence is retained.
         id:
           type: string
         camera:

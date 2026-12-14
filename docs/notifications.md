@@ -6,13 +6,37 @@ Pushover is an operator-managed destination configured in `config.yml`; it does
 not require a browser subscription, and browser mute/preferences do not change
 its delivery. Use its camera and event filters to choose what it sends.
 
+## Reviewing activity
+
+Activity opens on alerts. Under **Filters**, choose **Low priority** to find
+parked vehicles and other quiet evidence, or **Any priority** to see everything.
+An incident with an alert still shows the other evidence collected with it.
+
+On an Activity, select **False positive** beside an incorrect object detection.
+The original event, snapshot and clip remain available. **Undo false positive**
+removes the correction. Use **Exclude** when the detection was correct but
+belongs to a different incident.
+
+With a usable snapshot, Vedetta keeps a small colour grid from the detected
+area locally until you undo the correction or retention removes that event.
+A stationary repeat needs the same camera, label, position and a closely
+matching image to become low priority. Movement or a sustained change in
+appearance ends that match. Without a usable image the correction applies
+only to the selected event. If you correct a parked vehicle while its event
+is open, departure still alerts. Movement recorded before the correction
+reaches the camera takes priority over that correction.
+Corrections do not recall delivered notifications.
+
 ## Vehicle alerts
 
 Parked bicycles, motorcycles, cars, trucks and buses start as low-priority
 detections. Repeated sightings in the same spot share one detection while
 the tracker remembers the vehicle. At 5 fps the tracker can bridge up to
-five minutes without a fresh match. A restart or a longer absence can
-produce a new low-priority detection.
+five minutes without a fresh match. On restart Vedetta checks recent parked
+vehicles against the new camera frames using a small colour grid stored
+locally for each parked vehicle. A match less than five minutes old
+resumes quietly. A longer gap, a different view or a substantial lighting
+change can produce a new low-priority detection.
 If a vehicle starts moving during the event, Vedetta marks that event as an
 alert when it ends. Movement first seen after the recording limit starts a
 new event. The parked vehicle's own cooldown does not suppress its departure.

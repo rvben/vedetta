@@ -252,3 +252,17 @@ func TestSettledEventsAreCapped(t *testing.T) {
 		t.Error("the oldest settled event survived eviction")
 	}
 }
+
+func TestFeedbackDoesNotSilenceNextPerson(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Events.CooldownSeconds = 60
+	p := newLoopProcessor(t, cfg)
+	first := camera.Event{ID: "repeat", CameraName: "front", Label: "person", Category: camera.CategoryDetection, Timestamp: time.Now(), FeedbackMatch: true}
+	p.acceptEvent(t.Context(), first)
+	p.handleEnd(t.Context(), camera.EventEnd{EventID: first.ID, CameraName: first.CameraName, EndTime: time.Now()})
+	next := camera.Event{ID: "visitor", CameraName: "front", Label: "person", Category: camera.CategoryAlert, Timestamp: time.Now()}
+	p.acceptEvent(t.Context(), next)
+	if got, err := p.options.DB.GetEventByID(next.ID); err != nil || got == nil {
+		t.Fatalf("quiet repeat hid a different person: %v", err)
+	}
+}

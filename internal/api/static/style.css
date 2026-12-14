@@ -1477,6 +1477,29 @@ body.activity-surface input[type="search"] {
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.activity-evidence-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  padding-inline: 0.5rem;
+}
+
+.activity-evidence-actions .btn {
+  min-height: 2.75rem;
+  font-size: var(--text-xs);
+}
+
+.activity-evidence-actions .activity-feedback {
+  margin-right: auto;
+  padding-inline: 0.5rem;
+  color: var(--text-secondary);
+}
+
+.activity-evidence-row:has(.activity-evidence-actions) .activity-evidence-item {
+  grid-column: 1 / -1;
+}
+
 .activity-evidence-row:last-child { border-bottom: 0; }
 
 .activity-evidence-item {

@@ -540,7 +540,10 @@ func (p *Processor) finalizeEvent(ctx context.Context, active *activeEvent, endT
 
 	slog.Info("event ended", "event", event.ID, "camera", event.CameraName,
 		"label", event.Label, "duration", endTime.Sub(event.Timestamp).Round(time.Second))
-	p.cooldowns[cooldownKey(event)] = cooldown{eventID: event.ID, end: endTime}
+	// A quiet visual match must not silence another subject in this zone.
+	if !event.FeedbackMatch {
+		p.cooldowns[cooldownKey(event)] = cooldown{eventID: event.ID, end: endTime}
+	}
 
 	if active.tempCancel != nil {
 		temporaryCancel := active.tempCancel

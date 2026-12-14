@@ -6999,6 +6999,10 @@ function eventGalleryRequestURL(params) {
   var gallery = el('events-gallery');
   var partial = gallery && gallery.dataset.partial ? gallery.dataset.partial : '/partials/events-gallery';
   if (request.get('kind') === 'cry') partial = '/partials/events-gallery';
+  // The Activity page defaults to alerts. Keep the explicit all-priorities
+  // choice in shareable links, but omit the category on the wire.
+  if (request.get('category') === 'all') request.delete('category');
+  else if (partial === '/partials/activities-gallery' && request.get('category') !== 'detection') request.set('category', 'alert');
   return partial + '?' + request.toString();
 }
 

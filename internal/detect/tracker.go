@@ -27,7 +27,8 @@ type TrackedObject struct {
 	// It stays false for an object that has only sat still (a parked vehicle),
 	// which lets the camera categorize its events as low-priority detections
 	// rather than alerts.
-	Moved bool
+	Moved  bool
+	Parked bool // currently stationary vehicle, including one that arrived and stopped
 	// Detected reports whether a detection matched this track on the most recent
 	// update. A confirmed track keeps being returned while it coasts through
 	// frames without a detection, and a stationary one coasts for 50x the normal
@@ -398,6 +399,7 @@ func (t *Tracker) confirmedObjects() []TrackedObject {
 				State:      string(tr.state),
 				FramesSeen: tr.hits,
 				Moved:      tr.moved,
+				Parked:     tr.lastWasStationary && IsParkableVehicle(tr.label),
 				Detected:   tr.disappeared == 0,
 			})
 		}

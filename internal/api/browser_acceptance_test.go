@@ -99,6 +99,9 @@ func TestBrowserAcceptanceServer(t *testing.T) {
 	if err := db.SaveEvent(camera.Event{ID: "browser-ring", CameraName: "doorbell", Label: "doorbell", Kind: camera.EventKindDoorbell, Timestamp: now.Add(-time.Minute), SnapshotPath: snapshotPath, SnapshotAvailable: true}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SaveEvent(camera.Event{ID: "browser-bike", CameraName: "garage", Label: "bicycle", Score: .83, Category: camera.CategoryDetection, Timestamp: now, EndTime: now.Add(2 * time.Second), Box: [4]int{20, 20, 120, 160}, SnapshotPath: snapshotPath, SnapshotAvailable: true}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.SavePerson("Visitor", false, nil); err != nil {
 		t.Fatal(err)
 	}

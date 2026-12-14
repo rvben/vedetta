@@ -126,12 +126,13 @@
         if (!button || button.disabled || button.classList.contains('btn-loading')) return;
         const action = button.dataset.activityEvidenceAction;
         const eventID = button.dataset.eventId;
-        if (!eventID || (action !== 'exclude' && action !== 'restore')) return;
+        if (!eventID || !['exclude', 'restore', 'mark', 'undo'].includes(action)) return;
+        const feedback = action === 'mark' || action === 'undo';
 
         button.classList.add('btn-loading');
         button.setAttribute('aria-busy', 'true');
-        const endpoint = '/api/activities/' + encodeURIComponent(id) + '/evidence/' + encodeURIComponent(eventID) + '/' + action;
-        const options = { method: 'POST' };
+        const endpoint = '/api/activities/' + encodeURIComponent(id) + '/evidence/' + encodeURIComponent(eventID) + '/' + (feedback ? 'false-positive' : action);
+        const options = { method: feedback ? (action === 'mark' ? 'PUT' : 'DELETE') : 'POST' };
         if (action === 'exclude') {
           options.headers = { 'Content-Type': 'application/json' };
           options.body = JSON.stringify({ reason: 'Does not belong to this activity' });
@@ -139,10 +140,17 @@
         fetch(endpoint, options).then(function(response) {
           return response.json().catch(function() { return {}; }).then(function(body) {
             if (!response.ok) throw new Error(body.error || 'The activity could not be updated');
+            if (action === 'mark') body.eventOnly = response.headers.get('X-Feedback-Scope') === 'event';
             return body;
           });
         }).then(function(activity) {
-          toast(action === 'exclude' ? 'Evidence excluded — you can restore it below' : 'Evidence restored to this activity');
+          const messages = {
+            mark: activity.eventOnly ? 'Marked this event only. No usable snapshot.' : 'Marked incorrect. Similar stationary repeats will be low priority.',
+            undo: 'False positive removed',
+            exclude: 'Evidence excluded. You can restore it below.',
+            restore: 'Evidence restored to this activity'
+          };
+          toast(messages[action]);
           refreshActivity(activity.id);
         }).catch(function(error) {
           button.classList.remove('btn-loading');

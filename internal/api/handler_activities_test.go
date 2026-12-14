@@ -310,3 +310,61 @@ func TestBroadcastActivitySSE(t *testing.T) {
 		t.Fatal("activity SSE was not broadcast")
 	}
 }
+
+func TestActivityFalsePositive(t *testing.T) {
+	srv, db := newTestServer(t)
+	saveSnapshotEvent(t, db, "wrong", 320, 180)
+	call := func(method, activity string, code int) {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/activities/"+activity+"/evidence/wrong/false-positive", nil)
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, req)
+		if rec.Code != code {
+			t.Fatalf("%s got %d: %.150s", method, rec.Code, rec.Body.String())
+		}
+	}
+	call(http.MethodPut, "act_other", 404)
+	call(http.MethodPut, "act_wrong", 200)
+	call(http.MethodPut, "act_wrong", 200)
+	check := func(want string, marked bool) {
+		t.Helper()
+		a, err := db.GetActivityByID("act_wrong")
+		if err != nil || a.Category != want || len(a.Events) != 1 {
+			t.Fatalf("wrong priority or lost evidence: %+v %v", a, err)
+		}
+		n, err := db.CountActivitiesFiltered(storage.ActivityFilters{Category: camera.CategoryAlert})
+		if err != nil || (n == 0) != marked {
+			t.Fatalf("alert results=%d err=%v", n, err)
+		}
+		rec := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rec, httptest.NewRequest("GET", "/partials/activity/act_wrong", nil))
+		if rec.Code != 200 || strings.Contains(rec.Body.String(), "Undo false positive") != marked {
+			t.Fatalf("feedback state missing, status %d", rec.Code)
+		}
+	}
+	check(camera.CategoryDetection, true)
+	call(http.MethodDelete, "act_wrong", 200)
+	check(camera.CategoryAlert, false)
+}
+
+func TestFeedbackGainsReferenceWhenSnapshotArrives(t *testing.T) {
+	_, db := newTestServer(t)
+	seedEvent(t, db, "later", "garage", "person", .8, time.Now())
+	if _, err := db.SetFalsePositive("act_later", "later", "local", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	ref := &camera.Reference{Label: "person", Width: 320, Height: 240, Box: [4]int{10, 20, 100, 200}, Pixels: make([]byte, 192)}
+	if _, err := db.SetFalsePositive("act_later", "later", "local", true, ref); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := db.FalsePositives("garage")
+	if err != nil || len(refs) != 1 || refs[0].EventID != "later" {
+		t.Fatalf("expected one visual reference, got %d: %v", len(refs), err)
+	}
+	if err := db.DeleteEvent("later"); err != nil {
+		t.Fatal(err)
+	}
+	if refs, err := db.FalsePositives("garage"); err != nil || len(refs) != 0 {
+		t.Fatal("feedback survived event deletion")
+	}
+}

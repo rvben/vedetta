@@ -126,6 +126,11 @@ func (d *DB) FinishEvent(eventID string, endTime time.Time, vehicleMoved bool) e
 	defer func() { _ = tx.Rollback() }()
 	query := "UPDATE events SET end_time = ? WHERE id = ?"
 	if vehicleMoved {
+		// A correction made while the vehicle was still parked cannot
+		// classify its subsequent movement. Close both changes atomically.
+		if _, err := tx.Exec("DELETE FROM detection_feedback WHERE event_id = ?", eventID); err != nil {
+			return err
+		}
 		query = "UPDATE events SET end_time = ?, category = 'alert' WHERE id = ?"
 	}
 	if _, err := tx.Exec(query, utc(endTime), eventID); err != nil {
@@ -486,7 +491,7 @@ const (
 		ORDER BY start_time`
 
 	sqlEventsInRangeByCamera = `
-		SELECT id, camera, label, score, box_x1, box_y1, box_x2, box_y2, timestamp, end_time, snapshot_path, snapshot_available, clip_path, clip_available, zone_name, object_name, sub_label, category, kind, answered_at, answered_by
+		SELECT ` + eventSelectCols + `
 		FROM events
 		WHERE camera = ? AND timestamp >= ? AND timestamp < ?
 		ORDER BY timestamp`
@@ -766,7 +771,7 @@ func (d *DB) CountEventsSince(kind string, since time.Time) (int, error) {
 // GetEventByID returns a single event by ID, or nil if not found.
 func (d *DB) GetEventByID(id string) (*camera.Event, error) {
 	row := d.db.QueryRow(`
-		SELECT id, camera, label, score, box_x1, box_y1, box_x2, box_y2, timestamp, end_time, snapshot_path, snapshot_available, clip_path, clip_available, zone_name, object_name, sub_label, category, kind, answered_at, answered_by
+		SELECT `+eventSelectCols+`
 		FROM events WHERE id = ?`, id)
 
 	var e camera.Event
@@ -780,7 +785,7 @@ func (d *DB) GetEventByID(id string) (*camera.Event, error) {
 	err := row.Scan(&e.ID, &e.CameraName, &e.Label, &e.Score,
 		&e.Box[0], &e.Box[1], &e.Box[2], &e.Box[3],
 		&e.Timestamp, &endTime, &snapshot, &snapshotAvailable, &clip, &clipAvailable, &zoneName, &objectName, &subLabel, &category,
-		&kind, &answeredAt, &answeredBy,
+		&kind, &answeredAt, &answeredBy, &e.FalsePositive,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1468,7 +1473,7 @@ func scanEvents(rows *sql.Rows) ([]camera.Event, error) {
 		err := rows.Scan(&e.ID, &e.CameraName, &e.Label, &e.Score,
 			&box[0], &box[1], &box[2], &box[3],
 			&e.Timestamp, &endTime, &snapshot, &snapshotAvailable, &clip, &clipAvailable, &zoneName, &objectName, &subLabel, &category,
-			&kind, &answeredAt, &answeredBy,
+			&kind, &answeredAt, &answeredBy, &e.FalsePositive,
 		)
 		if err != nil {
 			return nil, err
@@ -1812,7 +1817,7 @@ func (d *DB) Raw() *sql.DB {
 // pref/mute/cooldown work for users who aren't subscribed.
 
 // eventSelectCols is the fixed column list matched by scanEvents.
-const eventSelectCols = "id, camera, label, score, box_x1, box_y1, box_x2, box_y2, timestamp, end_time, snapshot_path, snapshot_available, clip_path, clip_available, zone_name, object_name, sub_label, category, kind, answered_at, answered_by"
+const eventSelectCols = "id, camera, label, score, box_x1, box_y1, box_x2, box_y2, timestamp, end_time, snapshot_path, snapshot_available, clip_path, clip_available, zone_name, object_name, sub_label, category, kind, answered_at, answered_by, id IN (SELECT event_id FROM detection_feedback)"
 
 // clipPredicate matches events that have at least one media file attached.
 const clipPredicate = "(clip_path != '' OR snapshot_path != '')"

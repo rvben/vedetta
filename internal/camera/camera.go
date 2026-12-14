@@ -32,6 +32,7 @@ type Event struct {
 	Timestamp         time.Time   `json:"timestamp"`
 	EndTime           time.Time   `json:"end_time,omitempty"` // when the tracked object left the frame
 	SnapshotPath      string      `json:"snapshot_path,omitempty"`
+	FalsePositive     bool        `json:"false_positive,omitempty"`
 	SnapshotAvailable bool        `json:"snapshot_available"`
 	ClipPath          string      `json:"clip_path,omitempty"`
 	ClipAvailable     bool        `json:"clip_available"`
@@ -49,6 +50,7 @@ type Event struct {
 	// Only the tracker and event processor share these lifecycle fields.
 	VehicleMotion       *VehicleMotion `json:"-"`
 	PreviousDetectionID string         `json:"-"`
+	FeedbackMatch       bool           `json:"-"`
 }
 
 // WithoutImages returns a copy for consumers that need only event metadata.
@@ -60,11 +62,8 @@ func (e Event) WithoutImages() Event {
 	return e
 }
 
-// Event categories set review/notification priority: alerts are noteworthy
-// (people, animals, and vehicles that are actually traveling); detections are
-// low-priority (a parked/stationary vehicle, including one re-detected after a
-// restart). Consumers (MQTT/Home Assistant, the dashboard) use this to avoid
-// alert fatigue without ever hiding an event.
+// Alerts appear in the default review feed. Parked vehicles and visually
+// matching repeats of a corrected detection stay available at low priority.
 const (
 	CategoryAlert     = "alert"
 	CategoryDetection = "detection"
@@ -89,8 +88,10 @@ func eventCategory(label string, moved bool) string {
 }
 
 type confirmedTrack struct {
-	eventID string
-	motion  *VehicleMotion
+	eventID    string
+	motion     *VehicleMotion
+	feedback   bool
+	mismatches int
 }
 
 // VehicleMotion links the camera's first qualifying movement to the event
@@ -233,6 +234,9 @@ type Camera struct {
 	// stale disk frame never counts toward IsOnline.
 	cachedSnapshotTime time.Time
 	confirmedTracks    map[int]confirmedTrack
+	scene              *sceneMemory
+	sceneStore         SceneStore
+	refreshFeedback    chan struct{}
 	maxEventDuration   time.Duration
 	trackNames         map[int]string // trackID → display name (from re-ID match or click-to-name); guarded by mu
 
@@ -307,6 +311,7 @@ func NewCamera(cfg config.CameraConfig, detector *detect.Detector, motion config
 		config:               cfg,
 		maxEventDuration:     recording.MaxEventDuration,
 		detector:             detector,
+		refreshFeedback:      make(chan struct{}, 1),
 		tracker:              detect.NewTracker(30, 3),
 		motionDetector:       detect.NewMotionDetector(motion.PixelThreshold, motion.MinArea, motion.BackgroundAlpha),
 		events:               events,
@@ -641,6 +646,10 @@ func (c *Camera) Start(ctx context.Context) <-chan struct{} {
 
 	go func() {
 		defer running.Done()
+		if c.sceneStore != nil {
+			c.scene = newScene(c.config.Name, c.sceneStore, c.refreshFeedback)
+			defer c.scene.close()
+		}
 		c.readFrames(ctx)
 	}()
 
@@ -1016,7 +1025,28 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 			continue
 		}
 		track, active := c.confirmedTracks[obj.TrackID]
-		if active {
+		if c.scene != nil && c.scene.resume(obj, frame, active) {
+			continue
+		}
+		// An operator can correct the evidence while the track is still
+		// live. Give subsequent movement a separate, unmarked event.
+		if active && !track.feedback && c.scene != nil && c.scene.marked(track.eventID) {
+			track.feedback = true
+		}
+		quiet := c.scene != nil && (!active || track.feedback) && c.scene.repeat(obj, frame)
+		if active && track.feedback {
+			// Ignore one transient flash. Movement or a sustained change needs
+			// fresh evidence even when the previous track still overlaps.
+			if quiet {
+				track.mismatches = 0
+			} else {
+				track.mismatches++
+			}
+			c.confirmedTracks[obj.TrackID] = track
+			if !obj.Moved && track.mismatches < 2 {
+				continue
+			}
+		} else if active {
 			if track.motion == nil || !obj.Moved || !detect.IsParkableVehicle(obj.Label) {
 				continue
 			}
@@ -1051,6 +1081,10 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 			ClipAvailable:     false,
 		}
 
+		if quiet {
+			ev.Category = CategoryDetection
+			ev.FeedbackMatch = true
+		}
 		if active {
 			// A departure after the recording limit needs fresh evidence.
 			ev.PreviousDetectionID = track.eventID
@@ -1070,7 +1104,9 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 			}
 		}
 
-		c.confirmTrack(obj.TrackID, ev)
+		if c.confirmTrack(obj.TrackID, ev) && c.scene != nil && !quiet {
+			c.scene.remember(obj, frame)
+		}
 	}
 
 	// Face recognition for person detections in face_recognition zones.
@@ -1127,6 +1163,9 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 
 	// Notify when tracked objects leave the frame
 	for _, obj := range c.tracker.DeletedTracks() {
+		if c.scene != nil {
+			c.scene.forget(obj.TrackID)
+		}
 		if track, ok := c.confirmedTracks[obj.TrackID]; ok {
 			c.emitEventEnd(EventEnd{
 				EventID:    track.eventID,
@@ -1164,8 +1203,8 @@ func captureEventSnapshot(tracked []detect.TrackedObject, frame *detectFrame) (c
 // so the next matched frame retries. Marking it confirmed on a dropped event would
 // orphan the track - the manager never saves the event, yet later event-end and
 // face messages would reference an event ID that never existed.
-func (c *Camera) confirmTrack(trackID int, ev Event) {
-	if ev.Category == CategoryDetection {
+func (c *Camera) confirmTrack(trackID int, ev Event) bool {
+	if ev.Category == CategoryDetection && !ev.FeedbackMatch {
 		ev.VehicleMotion = NewVehicleMotion(ev.Timestamp.Add(c.maxEventDuration))
 	}
 	if c.emitEvent(ev) {
@@ -1174,8 +1213,10 @@ func (c *Camera) confirmTrack(trackID int, ev Event) {
 		if ev.PreviousDetectionID != "" {
 			c.emitEventEnd(EventEnd{EventID: ev.PreviousDetectionID, CameraName: c.config.Name, EndTime: ev.Timestamp})
 		}
-		c.confirmedTracks[trackID] = confirmedTrack{eventID: ev.ID, motion: ev.VehicleMotion}
+		c.confirmedTracks[trackID] = confirmedTrack{eventID: ev.ID, motion: ev.VehicleMotion, feedback: ev.FeedbackMatch}
+		return true
 	}
+	return false
 }
 
 // emitEvent forwards a new event to the manager without ever blocking the

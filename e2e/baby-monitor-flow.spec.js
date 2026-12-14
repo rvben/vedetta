@@ -215,7 +215,7 @@ test('crying filter survives reload and switches to cry episodes rather than obj
   await expect.poll(() => requested).toContain('kind=cry');
   await page.reload();
   await expect(page.getByRole('button', { name: 'Crying', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: 'All activity', exact: true }).click();
+  await page.getByRole('button', { name: 'All types', exact: true }).click();
   await expect(page).not.toHaveURL(/kind=cry/);
 });
 

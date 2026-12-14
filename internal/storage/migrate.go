@@ -51,6 +51,13 @@ const baselineSchema = `
 	CREATE INDEX IF NOT EXISTS idx_events_label ON events(label);
 	CREATE INDEX IF NOT EXISTS idx_events_camera_timestamp ON events(camera, timestamp);
 
+	CREATE TABLE IF NOT EXISTS detection_feedback (
+		event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+		actor TEXT NOT NULL,
+		created_at DATETIME NOT NULL,
+		reference BLOB
+	);
+
 	CREATE TABLE IF NOT EXISTS activities (
 		id TEXT PRIMARY KEY,
 		camera TEXT NOT NULL,

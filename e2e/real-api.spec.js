@@ -326,3 +326,29 @@ test('a saved answer and its snapshot can arrive separately after End', async ({
   await expect(receipt.getByRole('img', { name: 'Ring snapshot' })).toHaveJSProperty('naturalWidth', 320);
   await expect(page.locator('#doorstep-video')).toHaveJSProperty('paused', true);
 });
+
+test('parked evidence stays accessible and feedback is reversible on a phone', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium-desktop', 'One reviewer edits the shared evidence');
+  await page.setViewportSize({ width: 360, height: 800 });
+  await signIn(page);
+  await page.goto('/events.html');
+  await expect(page.locator('.activity-card')).toHaveCount(2);
+  await expect(page.locator('#events-gallery')).not.toContainText('Bicycle');
+  await page.locator('#events-filter-toggle').click();
+  await page.getByRole('button', { name: 'Low priority' }).click();
+  await expect(page.locator('.activity-card')).toHaveCount(1);
+  await page.locator('#apply-filters').click();
+  await page.locator('.activity-card').click();
+  const mark = page.getByRole('button', {name:'Mark Bicycle as a false positive'});
+  await mark.click();
+  const undo = page.getByRole('button', {name:'Undo false positive for Bicycle'});
+  await expect(undo).toBeVisible();
+  await page.reload();
+  await expect(undo).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await undo.click();
+  await expect(mark).toBeVisible();
+  await page.getByRole('link', {name:'Back to Activity'}).click();
+  await expect(page).toHaveURL(/category=detection/);
+  await expect(page.locator('.activity-card')).toContainText('Bicycle');
+});

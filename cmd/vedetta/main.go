@@ -436,6 +436,7 @@ func initSubsystems(ctx context.Context, cfg *config.Config, db *storage.DB) *su
 	stoppedCameras := initRecording(ctx, cfg, db, &sub)
 	initDetection(cfg, &sub)
 	initCameraManager(cfg, &sub)
+	sub.manager.SetSceneStore(db)
 	initCryRecognition(cfg, db, &sub)
 
 	// Continuous recording starts after the manager is built: NewManager (via

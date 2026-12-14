@@ -72,7 +72,7 @@
           <span class="sr-only">Time range</span>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
           <select id="event-range" data-action-change="selectEventRange()" aria-label="Event time range">
-            <option value="">All activity</option>
+            <option value="">All time</option>
             <option value="today">Today</option>
             <option value="24h">Last 24 hours</option>
             <option value="7d">Last 7 days</option>
@@ -98,7 +98,7 @@
       </div>
 
       <div class="chip-bar" role="toolbar" aria-label="Activity type">
-        <button class="chip active" data-filter="kind" data-value="" data-action-click="toggleChip(this, 'kind')" aria-pressed="true">All activity</button>
+        <button class="chip active" data-filter="kind" data-value="" data-action-click="toggleChip(this, 'kind')" aria-pressed="true">All types</button>
         <button class="chip" data-filter="kind" data-value="cry" data-action-click="toggleChip(this, 'kind')" aria-pressed="false">Crying</button>
         <button class="chip" data-filter="kind" data-value="doorbell" data-action-click="toggleChip(this, 'kind')" aria-pressed="false">Doorbell</button>
       </div>
@@ -117,8 +117,8 @@
         <section class="events-filter-group" aria-labelledby="events-priority-label">
           <h2 id="events-priority-label">Priority</h2>
           <div class="chip-bar" id="category-chips" role="toolbar" aria-label="Priority">
-            <button class="chip active" data-filter="category" data-value="" data-action-click="toggleChip(this, 'category')" aria-pressed="true">Any priority</button>
-            <button class="chip" data-filter="category" data-value="alert" data-action-click="toggleChip(this, 'category')" aria-pressed="false">Alerts</button>
+            <button class="chip active" data-filter="category" data-value="" data-action-click="toggleChip(this, 'category')" aria-pressed="true">Alerts</button>
+            <button class="chip" data-filter="category" data-value="all" data-action-click="toggleChip(this, 'category')" aria-pressed="false">Any priority</button>
             <button class="chip" data-filter="category" data-value="detection" data-action-click="toggleChip(this, 'category')" aria-pressed="false">Low priority</button>
           </div>
         </section>
@@ -156,7 +156,7 @@
     <div class="event-gallery"
          id="events-gallery"
          data-partial="/partials/activities-gallery"
-         hx-get="/partials/activities-gallery"
+         hx-get="/partials/activities-gallery?category=alert"
          hx-trigger="load"
          hx-swap="innerHTML"
          aria-label="Camera activity">
@@ -184,9 +184,7 @@
   <script src="/app.js"></script>
   <script>
     var eventsTotalAll = 0;
-    var eventsTodayCount = 0;
-    var eventsOpenCount = 0;
-    var eventsVisibleTotal = 0;
+    var eventsVisibleTotal = null;
     var pendingEventCount = 0;
 
     function setEventChipValue(type, value) {
@@ -204,6 +202,7 @@
       var params = new URLSearchParams(location.search);
       ['kind', 'label', 'camera', 'object', 'category', 'state'].forEach(function(type) {
         var value = params.get(type) || '';
+        if (type === 'category' && value === 'alert') value = '';
         if (!setEventChipValue(type, value)) setEventChipValue(type, '');
       });
       var search = document.getElementById('event-search');
@@ -331,22 +330,20 @@
       var summary = document.getElementById('events-summary');
       if (!summary) return;
       var hasFilter = eventsHasActiveFilter();
-      if (isFinite(visibleTotal)) eventsVisibleTotal = visibleTotal;
+      if (Number.isFinite(visibleTotal)) eventsVisibleTotal = visibleTotal;
+      if (eventsVisibleTotal === null) return;
 
       if (collectEventFilterParams().get('kind') === 'cry') {
         summary.textContent = eventsVisibleTotal.toLocaleString() + ' cry episode' + (eventsVisibleTotal === 1 ? '' : 's');
         return;
       }
       if (hasFilter) {
-        var n = isFinite(eventsVisibleTotal) ? eventsVisibleTotal : 0;
+        var n = eventsVisibleTotal;
         summary.textContent = n.toLocaleString() + ' activit' + (n === 1 ? 'y' : 'ies') + ' in this view';
         if (eventsTotalAll > 0) summary.textContent += ' · ' + eventsTotalAll.toLocaleString() + ' recorded';
       } else {
-        var total = eventsTotalAll || eventsVisibleTotal;
-        var parts = [total.toLocaleString() + ' activit' + (total === 1 ? 'y' : 'ies') + ' recorded'];
-        if (eventsTodayCount > 0) parts.push(eventsTodayCount.toLocaleString() + ' today');
-        if (eventsOpenCount > 0) parts.push(eventsOpenCount.toLocaleString() + ' collecting evidence');
-        summary.textContent = parts.join(' · ');
+        summary.textContent = eventsVisibleTotal.toLocaleString() + (eventsVisibleTotal === 1 ? ' alert' : ' alerts');
+        if (eventsTotalAll > eventsVisibleTotal) summary.textContent += ' · ' + eventsTotalAll.toLocaleString() + ' recorded';
       }
     }
 
@@ -525,7 +522,8 @@
       enhanceEventGallery();
     });
 
-    document.addEventListener('vedetta:activity', function() {
+    document.addEventListener('vedetta:activity', function(event) {
+      if (event.detail && event.detail.category === 'detection' && !collectEventFilterParams().has('category')) return;
       pendingEventCount++;
       var banner = document.getElementById('events-new-banner');
       var label = document.getElementById('events-new-banner-label');
@@ -608,8 +606,6 @@
       if (results[0].status === 'fulfilled') populateEventCameras(results[0].value);
       if (results[1].status === 'fulfilled') {
         eventsTotalAll = results[1].value.total || 0;
-        eventsTodayCount = results[1].value.today || 0;
-        eventsOpenCount = results[1].value.open || 0;
       }
       if (results[2].status === 'fulfilled') populateEventObjects(results[2].value);
       applyEventFiltersFromURL();

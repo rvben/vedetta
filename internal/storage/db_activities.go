@@ -265,7 +265,7 @@ func reconcileActivityTx(tx *sql.Tx, activityID string) (string, error) {
 		err := tx.QueryRow(`
 			SELECT MIN(e.camera), MIN(e.timestamp),
 			       MAX(COALESCE(e.end_time, e.timestamp)),
-			       CASE WHEN SUM(CASE WHEN e.category = 'alert' THEN 1 ELSE 0 END) > 0
+			       CASE WHEN SUM(CASE WHEN e.category = 'alert' AND e.id NOT IN (SELECT event_id FROM detection_feedback) THEN 1 ELSE 0 END) > 0
 			            THEN 'alert' ELSE 'detection' END
 			FROM activity_events ae
 			JOIN events e ON e.id = ae.event_id
@@ -404,7 +404,7 @@ func activityFilterClause(filters ActivityFilters) (string, []any) {
 		evidenceArgs = append(evidenceArgs, filters.Object, filters.Object)
 	}
 	if filters.Category != "" {
-		evidence = append(evidence, "e.category = ?")
+		evidence = append(evidence, "CASE WHEN e.id IN (SELECT event_id FROM detection_feedback) THEN 'detection' ELSE e.category END = ?")
 		evidenceArgs = append(evidenceArgs, filters.Category)
 	}
 	if filters.Kind != "" {
@@ -761,7 +761,7 @@ func (d *DB) hydrateActivity(activity *Activity, includeEvents bool) error {
 	zones := map[string]struct{}{}
 	names := map[string]struct{}{}
 	best := -1
-	bestScore := -1.0
+	var bestScore float64
 	for i, event := range events {
 		if event.Label != "" {
 			labels[event.Label] = struct{}{}
@@ -781,6 +781,9 @@ func (d *DB) hydrateActivity(activity *Activity, includeEvents bool) error {
 			}
 		}
 		rank := float64(event.Score)
+		if event.FalsePositive {
+			rank -= 2000
+		}
 		if event.SnapshotAvailable {
 			rank += 1000
 		}
@@ -790,7 +793,7 @@ func (d *DB) hydrateActivity(activity *Activity, includeEvents bool) error {
 		if event.SubLabel != "" || event.ObjectName != "" {
 			rank += 50
 		}
-		if rank > bestScore {
+		if best < 0 || rank > bestScore {
 			best = i
 			bestScore = rank
 		}

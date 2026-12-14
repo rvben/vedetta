@@ -55,6 +55,7 @@ type Manager struct {
 	draining        map[string]<-chan struct{}
 	startHooks      []CameraStartHook
 	order           []string // config-file order
+	sceneStore      SceneStore
 	detector        *detect.Detector
 	motionCfg       config.MotionConfig
 	events          chan<- Event
@@ -236,6 +237,7 @@ func (m *Manager) StartCamera(ctx context.Context, name string) error {
 	}
 
 	camCtx, camCancel := context.WithCancel(ctx)
+	cam.sceneStore = m.sceneStore
 	stopped := cam.Start(camCtx)
 	m.running[name] = &runningCamera{ctx: camCtx, cancel: camCancel, stopped: stopped}
 	hooks := append([]CameraStartHook(nil), m.startHooks...)
@@ -406,4 +408,17 @@ func (m *Manager) SubmitDoorbellPress(cameraName string) (string, bool) {
 	}
 
 	return eventID, true
+}
+
+// SetSceneStore configures persistence before cameras start.
+func (m *Manager) SetSceneStore(store SceneStore) { m.sceneStore = store }
+
+// RefreshFeedback coalesces edits until the detector's worker reads them.
+func (m *Manager) RefreshFeedback(name string) {
+	if c := m.GetCamera(name); c != nil {
+		select {
+		case c.refreshFeedback <- struct{}{}:
+		default:
+		}
+	}
 }

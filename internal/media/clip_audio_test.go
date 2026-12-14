@@ -81,6 +81,121 @@ func TestClipAACBeforeKeyframe(t *testing.T) {
 	}
 }
 
+// The final keyframe stays in the depacketizer while audio fills the
+// packet queue. A seek to that picture must include the sound heard there.
+func TestClipAACStalledOnKeyframe(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		partial, loss bool
+	}{
+		{"buffered", false, false},
+		{"between fragments", true, false},
+		{"between fragments with audio loss", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const cut = 4800 * time.Millisecond
+			const before, total = 150, 470 // 32 ms per AAC frame
+			source := recordStalledKeyframe(t, tc.partial, tc.loss, before, total)
+			missing := -1
+			if tc.loss {
+				missing = before + 1
+			}
+			for _, window := range []struct {
+				start, end   time.Duration
+				first, limit int
+			}{
+				{0, cut, 0, before},
+				{cut, cut + 100*time.Millisecond, before, total},
+			} {
+				path := filepath.Join(t.TempDir(), "clip.mp4")
+				if err := writeTestClip(t, path, ClipInput{Path: source, Start: window.start, End: window.end}); err != nil {
+					t.Fatal(err)
+				}
+				_, parts := recordingParts(t, path)
+				checkStalledAAC(t, parts, window.first, window.limit, missing, 0)
+			}
+			playlist, err := new(HLSCache).Playlist([]string{source}, []string{"/test"}, nil, cut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var hls fmp4.Parts
+			if err := hls.Unmarshal(bytes.Join(readPlaylistChunks(t, source, playlist), nil)); err != nil {
+				t.Fatal(err)
+			}
+			checkStalledAAC(t, hls, before, total, missing, before*1024)
+		})
+	}
+}
+
+func recordStalledKeyframe(t *testing.T, partial, loss bool, before, total int) string {
+	t.Helper()
+	sw := newAACWriter(t)
+
+	last := fragmentedFrame(48, 48*9000, idrSlice, 0xb1)
+	j := 0
+	for i := range 49 {
+		kind := byte(deltaSlice)
+		if i%24 == 0 {
+			kind = idrSlice
+		}
+		pkt := h264TestPacket(uint16(i), uint32(i*9000), kind)
+		if i == 48 && partial {
+			pkt = last[0]
+		}
+		if err := sw.WriteVideo(pkt); err != nil {
+			t.Fatal(err)
+		}
+		end := ((i+1)*100 + 31) / 32
+		if i == 48 {
+			end = total
+		}
+		for ; j < end; j++ {
+			if loss && j == before+1 {
+				continue
+			}
+			if err := sw.WriteAudio(indexedAAC(j)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if partial {
+		if err := sw.WriteVideo(last[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return sw.path
+}
+
+func checkStalledAAC(t *testing.T, parts fmp4.Parts, first, limit, missing int, base uint64) {
+	t.Helper()
+	want := first
+	for _, part := range parts {
+		for _, tr := range part.Tracks {
+			if tr.ID != 2 {
+				continue
+			}
+			pos := tr.BaseTime
+			for _, s := range tr.Samples {
+				if want == missing {
+					want++
+				}
+				tick := base + uint64(want-first)*1024
+				if s.Payload[0] != byte(want) || pos != tick {
+					t.Fatalf("AAC tag %d at tick %d, want packet %d at %d", s.Payload[0], pos, want, tick)
+				}
+				pos += uint64(s.Duration)
+				want++
+			}
+		}
+	}
+	if want != limit {
+		t.Errorf("AAC range [%d, %d) ended at packet %d", first, limit, want)
+	}
+}
+
 // AAC can have a higher clock rate than video and stop before the seek.
 func TestTrimMP4AfterHighRateAudioStops(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "high-rate.mp4")

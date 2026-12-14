@@ -241,6 +241,55 @@ func TestSegmentWriter_AACWhileSplitWaitsForVideo(t *testing.T) {
 	}
 }
 
+// A keyframe whose audio has already drained from the queue stays in
+// that file. The next keyframe can still open the following segment.
+func TestSegmentWriter_SplitAfterAudioQueueFills(t *testing.T) {
+	first, second := newAACWriter(t), newAACWriter(t)
+	for i, kind := range []byte{idrSlice, deltaSlice, idrSlice} {
+		if err := first.WriteVideo(h264TestPacket(uint16(i), uint32(i*2880), kind)); err != nil {
+			t.Fatal(err)
+		}
+		if err := first.WriteAudio(indexedAAC(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !first.SplitAtNextKeyframe() {
+		t.Fatal("split not requested")
+	}
+	for i := 3; i < 322; i++ {
+		if err := first.WriteAudio(indexedAAC(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, kind := range []byte{deltaSlice, idrSlice} {
+		if err := first.WriteVideo(h264TestPacket(uint16(i+3), uint32(i+3)*2880, kind)); err != nil {
+			t.Fatalf("picture %d: %v", i+3, err)
+		}
+	}
+	if err := first.WriteAudio(indexedAAC(322)); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.WriteVideo(h264TestPacket(5, 5*2880, deltaSlice)); !errors.Is(err, ErrSegmentSplit) {
+		t.Fatalf("split returned %v", err)
+	}
+	carry := first.TakeCarry()
+	if _, err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.WriteCarry(carry); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedAACIndexes(t, first.path); len(got) != 322 {
+		t.Errorf("first file has %d AAC frames, want 322", len(got))
+	}
+	if got := recordedAACIndexes(t, second.path); !slices.Equal(got, []byte{322 % 256}) {
+		t.Errorf("second file has %v, want only packet 322", got)
+	}
+}
+
 func TestG711RecordingStartsWhileWaitingForKeyframe(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "waiting.mp4")
 	sw, err := NewSegmentWriter(path, reliabilityVideoTrack(), &rtsp.TrackInfo{Codec: "PCMA", ClockRate: 8000, ChannelCount: 1, PayloadType: 8})

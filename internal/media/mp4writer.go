@@ -41,6 +41,7 @@ var ErrSegmentSplit = errors.New("segment split on a frame boundary")
 type pictureArrival struct {
 	at    time.Time
 	order uint64
+	idr   bool
 }
 
 // VideoCarry is what one segment hands to the next when it is split: the
@@ -114,6 +115,9 @@ type SegmentWriter struct {
 	aacFragment    *aacFragment
 	audioErr       error
 	queuedAudio    []timedAudio
+
+	audioCommittedThrough uint64 // last picture whose audio overflowed into this file
+	deferredAudio         []*fmp4.PartTrack
 
 	initWritten       bool
 	seqNum            uint32
@@ -290,6 +294,9 @@ func (sw *SegmentWriter) writeVideoAt(pkt *rtp.Packet, received time.Time) error
 		sw.pendingPicture = pictureArrival{at: received, order: sw.pendingPicture.order + 1}
 		sw.pendingSlice = sliceUnknown
 	}
+	if sw.hasAudio && !sw.pendingPicture.idr {
+		_, sw.pendingPicture.idr = rtsp.H264RandomAccessFlags(pkt)
+	}
 	if sw.canReorder && sw.pendingSlice == sliceUnknown && int32(pkt.Timestamp-sw.prevVideoTimestamp+reorderOffset) < 0 {
 		sw.pendingSlice = firstSlice(pkt.Payload)
 	}
@@ -351,7 +358,10 @@ func (sw *SegmentWriter) writeVideoAt(pkt *rtp.Packet, received time.Time) error
 		return gap
 	}
 
-	if sw.splitRequested && sw.initWritten && (keyframe || sw.splitAnyFrame) {
+	// A stalled picture whose audio has already drained belongs to this
+	// file. Keep the split pending for the next eligible boundary.
+	if sw.splitRequested && sw.initWritten && (keyframe || sw.splitAnyFrame) &&
+		sw.prevPicture.order > sw.audioCommittedThrough {
 		// The decoder already holds the start of the next frame, so it moves
 		// to the next segment and Close must not flush it into this file.
 		carry := &VideoCarry{
@@ -393,9 +403,9 @@ func (sw *SegmentWriter) timestampGap() error {
 	return ErrTimestampGap
 }
 
-// SplitAtNextKeyframe asks WriteVideo to withhold the next keyframe and return
-// ErrSegmentSplit instead of writing it. It reports false when this writer can
-// never do so: it has no H.264 track, or no keyframe has opened the file yet.
+// SplitAtNextKeyframe asks WriteVideo to withhold the next keyframe whose
+// audio can still move with it and return ErrSegmentSplit. It reports false
+// when there is no H.264 track or no keyframe has opened the file yet.
 func (sw *SegmentWriter) SplitAtNextKeyframe() bool {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
@@ -511,7 +521,13 @@ func (sw *SegmentWriter) writeVideoAccessUnit(au [][]byte, sampleDuration uint32
 
 	// On keyframe: flush the previous GOP before starting a new one
 	if h264.IsRandomAccess(au) && len(sw.pendingVideoSamples) > 0 {
-		if err := sw.flushGOP(); err != nil {
+		audioCount := len(sw.pendingAudioSamples)
+		if arrival.order <= sw.audioCommittedThrough {
+			// Overflow already closed the previous GOP's audio. Its last
+			// picture can follow if the IDR stalled between fragments.
+			audioCount = 0
+		}
+		if err := sw.flushPart(len(sw.pendingVideoSamples), audioCount); err != nil {
 			return err
 		}
 	}
@@ -616,6 +632,22 @@ func (sw *SegmentWriter) WriteAudio(pkt *rtp.Packet) error {
 	if !sw.initWritten {
 		return nil
 	}
+	// Either the buffered picture or a partial first NAL at the next
+	// timestamp can start a GOP. Finish the preceding audio before
+	// draining packets from the keyframe into the open file.
+	boundary := sw.pendingPicture
+	if ts, ok := sw.h264Decoder.BufferedTimestamp(); ok && ts != sw.pendingVideoTimestamp && sw.prevPicture.idr {
+		boundary = sw.prevPicture
+	}
+	if boundary.idr && boundary.order > sw.audioCommittedThrough {
+		if err := sw.flushAudioBefore(boundary.order); err != nil {
+			return err
+		}
+		if err := sw.flushGOP(); err != nil {
+			return err
+		}
+	}
+	sw.audioCommittedThrough = sw.pendingPicture.order
 	if err := sw.flushAudioBefore(0); err != nil {
 		return err
 	}
@@ -711,8 +743,8 @@ func (sw *SegmentWriter) Close() (time.Duration, error) {
 	// Flush any remaining buffered samples. This is the only write for the
 	// last GOP of the segment, so its failure must reach the caller: silently
 	// dropping it registers a truncated file as a complete segment.
-	var gopErr error
-	if len(sw.pendingVideoSamples) > 0 || len(sw.pendingAudioSamples) > 0 {
+	gopErr := sw.flushDeferredAudio()
+	if gopErr == nil {
 		gopErr = sw.flushGOP()
 	}
 
@@ -742,6 +774,12 @@ func (sw *SegmentWriter) flushGOP() error {
 // Commit only the samples that reached disk. The remaining samples may
 // still need their decode times adjusted when a B-picture arrives.
 func (sw *SegmentWriter) flushPart(videoCount, audioCount int) error {
+	// Only the preceding picture may pass the audio waiting for its IDR.
+	if audioCount > 0 && len(sw.deferredAudio) > 0 {
+		if err := sw.flushDeferredAudio(); err != nil {
+			return err
+		}
+	}
 	var tracks []*fmp4.PartTrack
 
 	if videoCount > 0 {
@@ -767,16 +805,9 @@ func (sw *SegmentWriter) flushPart(videoCount, audioCount int) error {
 		return nil
 	}
 
-	part := fmp4.Part{
-		SequenceNumber: sw.seqNum,
-		Tracks:         tracks,
+	if err := sw.writePart(tracks); err != nil {
+		return err
 	}
-
-	if err := part.Marshal(sw.f); err != nil {
-		return fmt.Errorf("marshal fmp4 GOP: %w", err)
-	}
-
-	sw.seqNum++
 	sw.pendingVideoSamples = sw.consumeSamples(sw.pendingVideoSamples, videoCount, &sw.pendingVideoDTS)
 	sw.pendingAudioSamples = sw.consumeSamples(sw.pendingAudioSamples, audioCount, &sw.pendingAudioDTS)
 	if videoCount != 0 {
@@ -784,6 +815,28 @@ func (sw *SegmentWriter) flushPart(videoCount, audioCount int) error {
 		if sw.onVideoFlush != nil && !sw.firstSampleTime.IsZero() {
 			sw.onVideoFlush(sw.firstSampleTime, sw.firstSampleTime.Add(sw.flushedDuration()))
 		}
+	}
+	return nil
+}
+
+func (sw *SegmentWriter) writePart(tracks []*fmp4.PartTrack) error {
+	part := fmp4.Part{SequenceNumber: sw.seqNum, Tracks: tracks}
+	if err := part.Marshal(sw.f); err != nil {
+		return fmt.Errorf("marshal fmp4 GOP: %w", err)
+	}
+	sw.seqNum++
+	return nil
+}
+
+func (sw *SegmentWriter) flushDeferredAudio() error {
+	for len(sw.deferredAudio) > 0 {
+		track := sw.deferredAudio[0]
+		if err := sw.writePart([]*fmp4.PartTrack{track}); err != nil {
+			return err
+		}
+		sw.consumeSamples(track.Samples, len(track.Samples), &track.BaseTime)
+		sw.deferredAudio[0] = nil
+		sw.deferredAudio = sw.deferredAudio[1:]
 	}
 	return nil
 }

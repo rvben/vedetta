@@ -804,9 +804,9 @@ func (s *Source) clearLatestVideoGOP() {
 	s.gopMu.Unlock()
 }
 
-// h264RandomAccessFlags identifies parameter-set and IDR starts in the RTP
+// H264RandomAccessFlags identifies parameter-set and IDR starts in the RTP
 // packetization modes cameras commonly use (single NAL, STAP-A, and FU-A).
-func h264RandomAccessFlags(pkt *rtp.Packet) (hasSPS, hasIDR bool) {
+func H264RandomAccessFlags(pkt *rtp.Packet) (hasSPS, hasIDR bool) {
 	if pkt == nil || len(pkt.Payload) == 0 {
 		return false, false
 	}
@@ -840,7 +840,7 @@ func h264RandomAccessFlags(pkt *rtp.Packet) (hasSPS, hasIDR bool) {
 }
 
 func (s *Source) cacheVideoPacket(pkt *rtp.Packet) {
-	hasSPS, hasIDR := h264RandomAccessFlags(pkt)
+	hasSPS, hasIDR := H264RandomAccessFlags(pkt)
 	s.gopMu.Lock()
 	defer s.gopMu.Unlock()
 

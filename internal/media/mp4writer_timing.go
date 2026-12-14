@@ -185,6 +185,20 @@ func scheduleDecode(samples []*fmp4.Sample) {
 // A cap can fall between a reference picture and the pictures presented
 // before it. Keep their slots mutable and cut audio at the same instant.
 func (sw *SegmentWriter) flushVideoPrefix(audioReset bool) error {
+	// A gap can end an audio run while the first IDR slice is still
+	// arriving. Keep the run behind the preceding picture, which only
+	// leaves the decoder when that slice completes. Its payload still
+	// counts toward the part byte limit.
+	if audioReset && sw.pendingPicture.idr && sw.audioCommittedThrough == sw.pendingPicture.order &&
+		len(sw.pendingAudioSamples) > 0 && sw.pendingBytes < maxPendingPartBytes {
+		if ts, ok := sw.h264Decoder.BufferedTimestamp(); ok && ts != sw.pendingVideoTimestamp {
+			sw.deferredAudio = append(sw.deferredAudio, &fmp4.PartTrack{
+				ID: sw.audioTrackID, BaseTime: sw.pendingAudioDTS, Samples: sw.pendingAudioSamples,
+			})
+			sw.pendingAudioSamples = nil
+			return nil
+		}
+	}
 	if !sw.canReorder {
 		return sw.flushGOP()
 	}

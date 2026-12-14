@@ -25,6 +25,56 @@ test('real authentication rejects invalid credentials and signs in', async ({ pa
   await expect(page.locator('.activity-card')).toHaveCount(2);
 });
 
+test('recording seeks follow the camera clock across gaps and continue at the hour', async ({ page, browserName }) => {
+  await signIn(page);
+  // Exercise the native player in WebKit. Both players use real playlists,
+  // recordings and media clocks from the same authenticated server.
+  if (browserName === 'webkit') await page.route('**/hls.min.js', route => route.abort());
+  const starts = new Set();
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/cameras/seek/playback.m3u8') starts.add(url.searchParams.get('start'));
+  });
+  const start = '2026-06-10T12:00:00.000Z';
+  await page.goto('/camera.html?name=seek&t=' + start);
+  const video = page.locator('#live-video');
+  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0);
+  await page.keyboard.press('Space');
+  await expect(video).toHaveJSProperty('paused', true);
+
+  async function seek(seconds, instant) {
+    const { label, clock, accessible } = await page.evaluate(async ({ seconds, instant }) => {
+      const video = document.getElementById('live-video');
+      const slider = document.getElementById('vc-progress');
+      const sought = new Promise(resolve => video.addEventListener('seeked', resolve, { once: true }));
+      slider.value = String(seconds);
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      await sought;
+      return {
+        label: new Date(instant).toTimeString().slice(0, 8),
+        clock: document.getElementById('vc-time').textContent,
+        accessible: slider.getAttribute('aria-valuetext'),
+      };
+    }, { seconds, instant });
+    expect(clock).toBe(label);
+    expect(accessible).toBe('Recording at ' + label);
+  }
+
+  await seek(198.05, '2026-06-10T12:56:42.450Z');
+  await seek(0.65, '2026-06-10T12:00:00.650Z');
+  // The timeline can jump almost an hour while moving only 40ms in media.
+  await video.evaluate(async v => {
+    const sought = new Promise(resolve => v.addEventListener('seeked', resolve, { once: true }));
+    v.currentTime = 197.76;
+    await sought;
+    window.seekWithinLoadedPlayback(new Date('2026-06-10T12:56:42.200Z'));
+  });
+  await expect.poll(() => video.evaluate(v => v.seeking ? null : v.currentTime)).toBeCloseTo(197.8, 3);
+  await seek(394.8, '2026-06-10T12:59:59.200Z');
+  await page.keyboard.press('Space');
+  await expect.poll(() => Array.from(starts)).toEqual([start, '2026-06-10T13:00:00.000Z']);
+});
+
 test('real event evidence decodes H.264 and downloads the exact clip', async ({ page }) => {
   await signIn(page);
   await page.goto('/event.html?id=browser-event');

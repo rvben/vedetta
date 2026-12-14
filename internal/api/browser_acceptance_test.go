@@ -55,6 +55,7 @@ func TestBrowserAcceptanceServer(t *testing.T) {
 	recordingConfig := config.Defaults().Recording
 	recordingConfig.Path = dir
 	srv.SetRecordingConfig(recordingConfig)
+	seedBrowserRecordings(t, srv, db)
 	snapshotPath := filepath.Join(dir, "snapshot.jpg")
 	img := image.NewRGBA(image.Rect(0, 0, 320, 180))
 	for y := 0; y < 180; y++ {
@@ -170,5 +171,26 @@ func TestBrowserAcceptanceServer(t *testing.T) {
 	defer cancel()
 	if err := server.Shutdown(shutdown); err != nil {
 		t.Error(err)
+	}
+}
+
+// Two files separated by a gap fill the first playback window. The third
+// starts exactly where that window ends. Each fixture lasts 197.8 seconds.
+func seedBrowserRecordings(t *testing.T, srv *Server, db *storage.DB) {
+	t.Helper()
+	srv.cameras.RegisterForTest(camera.NewTestCamera("seek"))
+	data, err := os.ReadFile(playbackSample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const duration = 197800 * time.Millisecond
+	base := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	for _, offset := range []time.Duration{0, time.Hour - duration, time.Hour} {
+		start := base.Add(offset)
+		path := filepath.Join(srv.recorder.Path(), start.Format("150405")+".mp4")
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		seedSegment(t, db, "seek", path, start, start.Add(duration), int64(len(data)))
 	}
 }

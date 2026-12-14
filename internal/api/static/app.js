@@ -22,7 +22,8 @@ let playbackStartTime = null; // Date when playback segment starts
 let playbackOffset = 0; // offset into segment where playback begins
 let playbackHls = null; // Hls instance for recording playback
 let playbackRequestedTime = null; // exact wall-clock instant requested by the user
-let playbackSeekMap = []; // hls.js fragment wall-clock -> media-time map
+let playbackSeekMap = []; // recording wall-clock and media-time ranges
+let nativePlaybackRequest = null;
 let videoScrubbing = false; // suppress progress writers while the user owns the range input
 let resumeAfterScrub = false; // restore the pre-scrub playing state on release
 let timelineDragging = false; // true while a pointer gesture (pan/pinch) is active; suppresses the live and playback playhead writers
@@ -2105,8 +2106,9 @@ function togglePause() {
     // Resume from where we paused (not live)
     userPaused = false;
     resumedFromPause = Date.now();
-    // Seek back to where we actually paused — MSE may have drifted
-    if (pausedAtTime > 0 && video.buffered.length > 0) {
+    // Live MSE can drift while paused. A recording keeps the point
+    // the viewer selected with the scrubber or timeline.
+    if (!playbackMode && pausedAtTime > 0 && video.buffered.length > 0) {
       var bufStart = video.buffered.start(0);
       if (pausedAtTime >= bufStart) {
         video.currentTime = pausedAtTime;
@@ -3560,6 +3562,10 @@ function refreshBirdseye() {
 
 // ─── Playback ───
 function cleanupPlaybackHls() {
+  if (nativePlaybackRequest) {
+    nativePlaybackRequest.abort();
+    nativePlaybackRequest = null;
+  }
   if (playbackHls) {
     playbackHls.destroy();
     playbackHls = null;
@@ -3567,11 +3573,31 @@ function cleanupPlaybackHls() {
   playbackSeekMap = [];
 }
 
+// Native players load the video themselves. Read the small playlist in
+// parallel because getStartDate alone cannot locate gaps between files.
+async function loadNativePlaybackClock(url, video) {
+  var request = new AbortController();
+  nativePlaybackRequest = request;
+  try {
+    var response = await fetch(url, { signal: request.signal });
+    if (!response.ok) return;
+    var playlist = await response.text();
+    if (request.signal.aborted) return;
+    playbackSeekMap = PBS.nativeFragmentMap(playlist);
+    updateVideoProgress();
+    updatePlayheadForPlayback(video.currentTime);
+  } catch (err) {
+    if (!request.signal.aborted) console.warn('Recording clock unavailable', err);
+  } finally {
+    if (nativePlaybackRequest === request) nativePlaybackRequest = null;
+  }
+}
+
 function setPlaybackMediaTime(video, mediaTime) {
   if (!video || !isFinite(mediaTime)) return false;
   var end = isFinite(video.duration) && video.duration > 0 ? video.duration : mediaTime;
   var target = Math.max(0, Math.min(mediaTime, end));
-  if (Math.abs(video.currentTime - target) > 0.05) video.currentTime = target;
+  if (video.currentTime !== target) video.currentTime = target;
   updateVideoProgress();
   updatePlayheadForPlayback(target);
   return true;
@@ -3599,13 +3625,20 @@ function alignPlaybackToRequestedTime(video) {
   if (mediaTime === null && playbackStartTime) {
     mediaTime = (playbackRequestedTime.getTime() - playbackStartTime.getTime()) / 1000;
   }
-  if (mediaTime !== null && mediaTime >= 0) setPlaybackMediaTime(video, mediaTime);
+  // Avoid repeated startup seeks as metadata arrives. Explicit timeline
+  // seeks must stay exact even if a small step crosses a recording gap.
+  if (mediaTime !== null && mediaTime >= 0 && Math.abs(video.currentTime - mediaTime) > 0.05) {
+    setPlaybackMediaTime(video, mediaTime);
+  }
 }
 
-// Wall-clock time of the current playback position. Prefers the player's
-// program-date-time mapping (exact across trims, file boundaries, and coverage
-// gaps inside the playlist); falls back to start-time + currentTime.
+// The player's active fragment can lag a paused seek. Map the actual media
+// position through the playlist before falling back to the player's clock.
 function playbackWallTime(video) {
+  if (video && PBS && playbackSeekMap.length) {
+    var wall = PBS.mediaTimeToWallTime(playbackSeekMap, video.currentTime);
+    if (wall !== null) return new Date(wall);
+  }
   if (playbackHls && playbackHls.playingDate) return playbackHls.playingDate;
   if (video && typeof video.getStartDate === 'function') {
     var sd = video.getStartDate();
@@ -3671,17 +3704,16 @@ function startPlayback(timestamp, opts) {
   };
 
   video.onended = function() {
-    // Continue into the next playback window instead of yanking the user
-    // back to live mid-review. Stop chaining once we are near the live edge
-    // (or the wall position is unknown).
-    var wall = playbackWallTime(video);
-    if (!wall || Date.now() - wall.getTime() < 15000) {
+    // The media element can end slightly before or after the last picture.
+    // Continue from the playlist boundary and stop if a window repeats.
+    var wall = (PBS && PBS.coverageEnd(playbackSeekMap)) || playbackWallTime(video);
+    if (!wall || wall <= timestamp || Date.now() - wall.getTime() < 15000) {
       returnToLive();
       return;
     }
     // The next window continues the same footage, so an event the rail
     // marks as playing stays marked.
-    startPlayback(new Date(wall.getTime() + 1000), { quiet: true, railEvent: railState.selected });
+    startPlayback(wall, { quiet: true, railEvent: railState.selected });
   };
 
   if (typeof Hls !== 'undefined' && Hls.isSupported()) {
@@ -3729,6 +3761,7 @@ function startPlayback(timestamp, opts) {
     });
   } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
     // Safari/iOS: native HLS (hls.js not needed)
+    if (PBS) loadNativePlaybackClock(url, video);
     video.src = url;
     video.autoplay = true;
     video.onerror = function() {

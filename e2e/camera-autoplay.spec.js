@@ -19,11 +19,12 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/camera.html?name=test');
 });
 
-test('muted live autoplay only asks for a tap after a real policy rejection', async ({ page }) => {
+test('muted live autoplay only asks for a tap after a real policy rejection', async ({ page, hasTouch }) => {
   const overlay = page.locator('#video-tap-to-start');
 
   await page.evaluate(async () => {
     const video = document.querySelector('#live-video');
+    window.hideLiveOffline();
     window.attachAutoplayBlockedDetector(video);
     video.dispatchEvent(new Event('pause'));
     await Promise.resolve();
@@ -50,6 +51,18 @@ test('muted live autoplay only asks for a tap after a real policy rejection', as
     await new Promise(resolve => setTimeout(resolve, 250));
   });
   await expect(overlay).toBeVisible();
+
+  // Exercise the real button and delegated click handler. A rendered prompt
+  // is useless if the page ignores its action.
+  await page.evaluate(() => {
+    const video = document.querySelector('#live-video');
+    video.play = async () => { video.dataset.playRequested = 'yes'; };
+  });
+  const button = page.getByRole('button', { name: 'Start live video' });
+  if (hasTouch) await button.tap();
+  else await button.click();
+  await expect(page.locator('#live-video')).toHaveAttribute('data-play-requested', 'yes', { timeout: 1500 });
+  await expect(overlay).toBeHidden();
 });
 
 test('a transient WebKit policy rejection is retried without showing a tap prompt', async ({ page }) => {

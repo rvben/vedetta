@@ -427,6 +427,7 @@ var allowedDataActionFunctions = new Set([
   'setView',
   'showAddManual',
   'showFaceSnapshot',
+  'startBlockedVideo',
   'startDiscovery',
   'startMJPEG',
   'startMSE',

@@ -207,6 +207,9 @@ function closeManagedDialog(dialogValue, backdropValue) {
   var backdrop = resolveUIElement(backdropValue);
   if (!dialog) return;
 
+  // A hidden search field can retain focus until the next paint when the
+  // opener is the page body. Release it before routing any more keystrokes.
+  if (dialog.contains(document.activeElement)) document.activeElement.blur();
   dialog.classList.remove('open');
   dialog.hidden = true;
   dialog.setAttribute('aria-hidden', 'true');

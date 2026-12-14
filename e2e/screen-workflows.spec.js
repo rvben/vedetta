@@ -388,3 +388,25 @@ test('arrow navigation in the command dialog never moves the camera', async ({ p
   await page.keyboard.press('ArrowDown');
   expect(await page.evaluate(() => window.commands)).toEqual(['move', 'stop']);
 });
+
+test('Escape immediately releases search focus for the next camera shortcut', async ({ page }) => {
+  await page.route('**/api/cameras', route => route.fulfill({ json: { items: [
+    { name: 'front_door', online: true }, { name: 'east', online: true },
+  ] } }));
+  await page.goto('/camera.html?name=front_door');
+  await expect(page.locator('#camera-links a')).toHaveCount(1);
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('#command-search')).toBeFocused();
+  // Send both keys within one frame. A delayed blur loses the second key.
+  const stuck = await page.evaluate(() => {
+    const key = value => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+      key: value, bubbles: true, cancelable: true,
+    }));
+    key('Escape');
+    const hiddenFocus = document.querySelector('#shortcut-modal').contains(document.activeElement);
+    key(']');
+    return hiddenFocus;
+  });
+  expect(stuck).toBe(false);
+  await expect(page).toHaveURL(/name=east$/);
+});

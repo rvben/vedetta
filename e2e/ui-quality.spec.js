@@ -397,3 +397,29 @@ test('every page accommodates enlarged text without horizontal overflow', async 
   }
   expect(failures).toEqual([]);
 });
+
+test('small phones keep offline video and enlarged activity dates inside their panels', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openPage(page, '/camera.html?name=front_door');
+  const row = page.locator('.live-viewport-row');
+  await expect(row.locator('.has-camera-state')).toBeVisible();
+  expect.soft(await row.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+
+  await openPage(page, '/events.html');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  const heading = page.locator('.event-date-heading').first();
+  await expect(heading).toBeVisible();
+  await heading.evaluate(el => { el.textContent = 'Wednesday, September 30'; });
+  const clipped = await page.locator('#event-range').evaluate(select => {
+    const css = getComputedStyle(select);
+    const available = select.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+    const context = document.createElement('canvas').getContext('2d');
+    context.font = css.fontWeight + ' ' + css.fontSize + ' ' + css.fontFamily;
+    return [...select.options].filter(o => context.measureText(o.text).width > available).map(o => o.text);
+  });
+  expect.soft(clipped).toEqual([]);
+  for (const selector of ['#events-gallery', '.events-toolbar-primary', 'html']) {
+    const overflow = await page.locator(selector).evaluate(el => el.scrollWidth - el.clientWidth);
+    expect.soft(overflow, selector).toBeLessThanOrEqual(1);
+  }
+});

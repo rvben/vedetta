@@ -19,3 +19,21 @@ var CocoLabels = []string{
 	"toaster", "sink", "refrigerator", "book", "clock",
 	"vase", "scissors", "teddy bear", "hair drier", "toothbrush",
 }
+
+// A van can alternate between car, truck and bus. Keep those labels
+// together, but never let a person or bicycle inherit that vehicle's track.
+func vehicleGroup(label string) string {
+	switch label {
+	case "car", "truck", "bus":
+		return "motor vehicle"
+	case "motorcycle", "bicycle":
+		return label
+	default:
+		return ""
+	}
+}
+
+// IsParkableVehicle identifies objects that can stay in view between trips.
+func IsParkableVehicle(label string) bool {
+	return vehicleGroup(label) != ""
+}

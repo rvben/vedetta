@@ -408,25 +408,8 @@ func TestProcessFrame_PreservesDetectorDegradedState(t *testing.T) {
 	}
 }
 
-// TestRunTrackingPipeline_TrackDecaysAcrossQuietPeriods is the regression test
-// for the "no events" production bug.
-//
-// Symptom: after hours of normal operation, the camera stopped emitting events
-// (and presence transitions stalled, so MQTT/HA went silent) until restart.
-//
-// Root cause: tracker.Update was gated behind motion. During quiet periods
-// nothing aged the tracks, so they froze with their last position. When motion
-// resumed, the IoU greedy matcher absorbed each fresh detection into one of
-// the stale tracks (any nonzero overlap is accepted, regardless of label).
-// The camera's confirmedTracks map still held the old eventID for that
-// TrackID, so the "is this a new track?" check skipped emission. The pipeline
-// went silent without any error log.
-//
-// The fix is to call runTrackingPipeline every frame (with detections=nil
-// during quiet periods) so unmatched tracks accumulate disappeared counters
-// and eventually decay. This test asserts the post-fix behavior across a full
-// motion → quiet → motion cycle and would have caught the bug before it
-// shipped.
+// A vehicle in transit must expire across quiet frames. Otherwise the next
+// pass through the same spot inherits the old track and loses its event.
 func TestRunTrackingPipeline_TrackDecaysAcrossQuietPeriods(t *testing.T) {
 	events := make(chan Event, 16)
 	eventEnds := make(chan EventEnd, 16)
@@ -453,11 +436,12 @@ func TestRunTrackingPipeline_TrackDecaysAcrossQuietPeriods(t *testing.T) {
 		nil,
 	)
 
-	car := []detect.Detection{{Label: "car", Score: 0.9, Box: [4]int{10, 10, 50, 50}}}
+	car := []detect.Detection{{Label: "car", Score: 0.9}}
 
 	// Default tracker is NewTracker(30, 3): confirm after 3 hits, decay after
 	// 30 misses. Drive 3 detection frames to confirm and emit the first event.
 	for i := 0; i < 3; i++ {
+		car[0].Box = [4]int{10 + 5*i, 10, 50 + 5*i, 50}
 		cam.runTrackingPipeline(car, rgbFrame(nil, 100, 100))
 	}
 
@@ -467,8 +451,8 @@ func TestRunTrackingPipeline_TrackDecaysAcrossQuietPeriods(t *testing.T) {
 	default:
 		t.Fatal("expected an event after 3 confirmation frames")
 	}
-	if firstEv.Label != "car" {
-		t.Errorf("first event label = %q, want %q", firstEv.Label, "car")
+	if firstEv.Label != "car" || firstEv.Category != CategoryAlert {
+		t.Errorf("expected a moving car, got %s %s", firstEv.Label, firstEv.Category)
 	}
 
 	// Quiet period: more than maxDisappeared empty frames so the track decays
@@ -498,6 +482,7 @@ func TestRunTrackingPipeline_TrackDecaysAcrossQuietPeriods(t *testing.T) {
 	// the new detection onto the old (stale) track and the confirmedTracks
 	// lookup would suppress emission entirely — i.e., events <- nothing.
 	for i := 0; i < 3; i++ {
+		car[0].Box = [4]int{10 + 5*i, 10, 50 + 5*i, 50}
 		cam.runTrackingPipeline(car, rgbFrame(nil, 100, 100))
 	}
 
@@ -585,8 +570,10 @@ func TestProcessFrame_DrivesPipelineDuringQuietFrames(t *testing.T) {
 		nil, "", 85, config.RecordingConfig{}, nil, nil, nil, nil,
 	)
 
-	car := []detect.Detection{{Label: "car", Score: 0.9, Box: [4]int{1, 1, 10, 10}}}
+	// A moving car expires on the ordinary budget without periodic reconfirmation.
+	car := []detect.Detection{{Label: "car", Score: 0.9}}
 	for i := 0; i < 3; i++ {
+		car[0].Box = [4]int{1 + i, 1, 10 + i, 10}
 		cam.runTrackingPipeline(car, rgbFrame(nil, 32, 32))
 	}
 	select {
@@ -752,8 +739,8 @@ func TestSetTrackName_ClearedOnTrackDelete(t *testing.T) {
 	}
 	cam.SetTrackName(ev.TrackID, "Renault Trafic")
 
-	// Decay the track.
-	for i := 0; i < 32; i++ {
+	// Exhaust the parked vehicle's extended disappearance budget.
+	for range 1501 {
 		cam.runTrackingPipeline(nil, rgbFrame(nil, 100, 100))
 	}
 

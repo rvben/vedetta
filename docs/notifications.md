@@ -8,7 +8,11 @@ its delivery. Use its camera and event filters to choose what it sends.
 
 ## Vehicle alerts
 
-Parked cars, trucks, buses and motorcycles start as low-priority detections.
+Parked bicycles, motorcycles, cars, trucks and buses start as low-priority
+detections. Repeated sightings in the same spot share one detection while
+the tracker remembers the vehicle. At 5 fps the tracker can bridge up to
+five minutes without a fresh match. A restart or a longer absence can
+produce a new low-priority detection.
 If a vehicle starts moving during the event, Vedetta marks that event as an
 alert when it ends. Movement first seen after the recording limit starts a
 new event. The parked vehicle's own cooldown does not suppress its departure.

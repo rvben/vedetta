@@ -40,7 +40,8 @@ func TestVehicleMovementAfterConfirmation(t *testing.T) {
 			if event.Category != CategoryDetection || event.VehicleMotion == nil {
 				t.Fatal("expected an initially stationary car")
 			}
-			for range 32 {
+			// A parked track has the extended disappearance budget.
+			for range 1501 {
 				c.runTrackingPipeline(nil, rgbFrame(nil, 640, 480))
 			}
 			if len(ends) != 1 || (<-ends).EventID != event.ID || len(events) != 0 {
@@ -102,12 +103,78 @@ func TestEventCategory(t *testing.T) {
 		{"bus", true, CategoryAlert},             // moving bus -> alert
 		{"person", false, CategoryAlert},         // stationary person is still an alert
 		{"person", true, CategoryAlert},
-		{"dog", false, CategoryAlert},     // animals are always alerts
-		{"bicycle", false, CategoryAlert}, // not in the stationary tier
+		{"dog", false, CategoryAlert}, // animals are always alerts
+		{"bicycle", false, CategoryDetection},
+		{"bicycle", true, CategoryAlert},
 	}
 	for _, c := range cases {
 		if got := eventCategory(c.label, c.moved); got != c.want {
 			t.Errorf("eventCategory(%q, moved=%v) = %q, want %q", c.label, c.moved, got, c.want)
 		}
+	}
+}
+
+// Short bursts of detections separated by quiet frames at 5 fps. The boxes
+// differ by a few pixels even though the same bicycle stays on the wall.
+func TestParkedVehicleAcrossSparseSightings(t *testing.T) {
+	for _, label := range []string{"bicycle", "car"} {
+		t.Run(label, func(t *testing.T) {
+			starts := make(chan Event, 8)
+			ends := make(chan EventEnd, 8)
+			c := NewCamera(config.CameraConfig{Name: "garage"}, nil, config.MotionConfig{}, starts, ends, nil,
+				nil, "", 85, config.RecordingConfig{Path: t.TempDir(), MaxEventDuration: 2 * time.Minute}, nil, nil, nil, nil)
+			frame := rgbFrame(nil, 640, 360)
+			observe := func(box [4]int) {
+				for range 3 {
+					c.runTrackingPipeline([]detect.Detection{{Label: label, Score: .54, Box: box}}, frame)
+				}
+			}
+			observe([4]int{86, 225, 220, 358})
+			for range 61*5 - 3 {
+				c.runTrackingPipeline(nil, frame)
+			}
+			observe([4]int{82, 226, 217, 358})
+			for range 40*5 - 3 {
+				c.runTrackingPipeline(nil, frame)
+			}
+			observe([4]int{82, 226, 219, 358})
+			if len(starts) != 1 || len(ends) != 0 || !c.tracker.HasStationaryConfirmed() {
+				t.Fatalf("stationary vehicle: %d starts, %d ends, want one track eligible for reconfirmation", len(starts), len(ends))
+			}
+			first := <-starts
+			if first.Category != CategoryDetection || first.VehicleMotion == nil || first.VehicleMotion.state.Load() != vehicleParked {
+				t.Fatal("stationary vehicle should stay a low-priority detection")
+			}
+			// A well-established track must also end promptly on departure.
+			for range 3 {
+				observe([4]int{82, 226, 219, 358})
+			}
+			observe([4]int{115, 226, 252, 358})
+			for range 32 {
+				c.runTrackingPipeline(nil, frame)
+			}
+			if len(starts) != 0 || len(ends) != 1 || (<-ends).EventID != first.ID || !first.VehicleMotion.Finish() {
+				t.Fatal("departure must promote the original detection once and end at the ordinary timeout")
+			}
+		})
+	}
+}
+
+func TestPersonPassingParkedBicycleGetsOwnAlert(t *testing.T) {
+	starts := make(chan Event, 4)
+	c := NewCamera(config.CameraConfig{Name: "garage"}, nil, config.MotionConfig{}, starts, nil, nil,
+		nil, "", 85, config.RecordingConfig{Path: t.TempDir(), MaxEventDuration: time.Minute}, nil, nil, nil, nil)
+	frame := rgbFrame(nil, 640, 360)
+	for _, label := range []string{"bicycle", "person", "bicycle"} {
+		for range 3 {
+			c.runTrackingPipeline([]detect.Detection{{Label: label, Score: .8, Box: [4]int{82, 226, 219, 358}}}, frame)
+		}
+	}
+	if len(starts) != 2 {
+		t.Fatalf("got %d starts, want one bicycle and one person", len(starts))
+	}
+	bike, person := <-starts, <-starts
+	if bike.Category != CategoryDetection || person.Label != "person" || person.Category != CategoryAlert || person.TrackID == bike.TrackID {
+		t.Fatal("a person crossing a parked bicycle needs an independent alert")
 	}
 }

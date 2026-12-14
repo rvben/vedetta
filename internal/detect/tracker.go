@@ -41,7 +41,7 @@ type track struct {
 	id          int
 	label       string
 	box         [4]int
-	prevBox     [4]int // last matched box (for stationarity IoU comparison)
+	prevBox     [4]int // last reference box for matching and motion
 	score       float32
 	age         int
 	hits        int
@@ -55,11 +55,8 @@ type track struct {
 	birthBox [4]int
 	moved    bool
 
-	// Stationarity bookkeeping. A track is stationary while
-	// stationaryHits >= Tracker.stationaryThreshold AND its centroid hasn't
-	// drifted past Tracker.stationaryDriftRatio × max(box dims) from the
-	// streak anchor. lastWasStationary captures that decision at the most
-	// recent matched update so it can be consulted during miss-streak aging.
+	// Count stable matches since the last large change in position or size.
+	// Keep the last decision across frames skipped by the motion detector.
 	stationaryHits      int
 	stationaryAnchor    [4]int // box at the start of the current high-IoU streak
 	hasStationaryAnchor bool
@@ -100,10 +97,9 @@ type Tracker struct {
 // anchor. That catches a person walking 3 px/frame within 11 frames while
 // tolerating box-size wobble on a stationary vehicle.
 //
-// 10 matched hits promotes; stationaryMaxDisappeared = 50 x maxDisappeared
-// keeps the parked-car identity alive for ~5 minutes at 5 fps (maxDisappeared
-// =30), covering plausible motion-quiet windows (wind, brief obstructions,
-// short YOLO stalls).
+// Ten stable matches establish stationarity in general. Vehicles first
+// seen parked use the shorter confirmation streak below. At 5 fps the
+// extended budget covers about five minutes without a fresh match.
 const (
 	defaultStationaryThresholdHits = 10
 	defaultStationaryIoU           = 0.5
@@ -199,7 +195,17 @@ func (t *Tracker) Update(detections []Detection) []TrackedObject {
 	var pairs []assignment
 	for ti, tr := range t.tracks {
 		for di, d := range detections {
-			v := iou(tr.box, d.Box)
+			// A person walking in front of a parked vehicle needs a separate
+			// track and event, even when the boxes overlap completely.
+			if vehicleGroup(tr.label) != vehicleGroup(d.Label) {
+				continue
+			}
+			v := iou(tr.prevBox, d.Box)
+			// A slight overlap after the normal timeout is too little
+			// evidence to give a new vehicle a parked one's identity.
+			if tr.disappeared > t.maxDisappeared && tr.parked() && v <= t.stationaryIoU && !tr.sameOutline(d.Box) {
+				continue
+			}
 			if v > 0 {
 				pairs = append(pairs, assignment{ti, di, v})
 			}
@@ -246,24 +252,52 @@ func (t *Tracker) Update(detections []Detection) []TrackedObject {
 	return t.confirmedObjects()
 }
 
-// applyMatch updates a track with a freshly-matched detection and refreshes
-// its stationarity state. The stationary streak grows when the match has
-// high IoU with the *previous* matched box AND the cumulative drift from
-// the streak anchor stays below the configured ratio. Either guard failing
-// resets the streak — slow drift over time is treated as motion even if
-// per-frame IoU is high.
-func (t *Tracker) applyMatch(tr *track, d Detection) {
-	prevIoU := iou(tr.prevBox, d.Box)
-	streakActive := prevIoU > t.stationaryIoU
+func (tr *track) parked() bool {
+	return tr.lastWasStationary && !tr.moved && IsParkableVehicle(tr.label)
+}
 
-	if streakActive {
+// Covering or uncovering one side of a parked vehicle shifts its centre.
+// Allow the other three edges to jitter by half the movement threshold.
+// Translation and changes in scale move more than one edge.
+func (tr *track) sameOutline(box [4]int) bool {
+	b := tr.birthBox
+	tolerance := defaultMovedRatio * float64(max(b[2]-b[0], b[3]-b[1])) / 2
+	stable := 0
+	for i, edge := range b {
+		if math.Abs(float64(edge-box[i])) <= tolerance {
+			stable++
+		}
+	}
+	return stable >= 3
+}
+
+func (t *Tracker) applyMatch(tr *track, d Detection) {
+	tr.box = d.Box
+	tr.score = d.Score
+	tr.label = d.Label
+	tr.hits++
+	tr.disappeared = 0
+	if tr.state == TrackTentative && tr.hits >= t.minHits {
+		tr.state = TrackConfirmed
+	}
+	// Draw the current detection but keep the motion reference across
+	// partial views so repeated occlusions cannot move the anchor.
+	if !tr.parked() || !tr.sameOutline(d.Box) {
+		t.updateMotion(tr, d.Box)
+	}
+}
+
+// updateMotion compares consecutive boxes and bounds cumulative drift from
+// the streak anchor so a slow walk cannot build a stationary streak.
+func (t *Tracker) updateMotion(tr *track, box [4]int) {
+	boxDim := math.Max(float64(box[2]-box[0]), float64(box[3]-box[1]))
+	if iou(tr.prevBox, box) > t.stationaryIoU {
 		if !tr.hasStationaryAnchor {
 			tr.stationaryAnchor = tr.prevBox
 			tr.hasStationaryAnchor = true
 			tr.stationaryHits = 0
 		}
-		drift := centroidDistance(tr.stationaryAnchor, d.Box)
-		boxDim := math.Max(float64(d.Box[2]-d.Box[0]), float64(d.Box[3]-d.Box[1]))
+		drift := centroidDistance(tr.stationaryAnchor, box)
 		if boxDim <= 0 || drift > t.stationaryDriftRatio*boxDim {
 			tr.stationaryHits = 0
 			tr.hasStationaryAnchor = false
@@ -275,23 +309,20 @@ func (t *Tracker) applyMatch(tr *track, d Detection) {
 		tr.hasStationaryAnchor = false
 	}
 
-	tr.lastWasStationary = tr.stationaryHits >= t.stationaryThreshold
-
-	tr.box = d.Box
-	if !tr.moved {
-		boxDim := math.Max(float64(d.Box[2]-d.Box[0]), float64(d.Box[3]-d.Box[1]))
-		if boxDim > 0 && centroidDistance(tr.birthBox, d.Box) > defaultMovedRatio*boxDim {
-			tr.moved = true
+	if !tr.moved && boxDim > 0 && centroidDistance(tr.birthBox, box) > defaultMovedRatio*boxDim {
+		tr.moved = true
+		// First movement can precede the larger stationary drift limit.
+		if IsParkableVehicle(tr.label) {
+			tr.stationaryHits = 0
+			tr.hasStationaryAnchor = false
 		}
 	}
-	tr.prevBox = d.Box
-	tr.score = d.Score
-	tr.label = d.Label
-	tr.hits++
-	tr.disappeared = 0
-	if tr.state == TrackTentative && tr.hits >= t.minHits {
-		tr.state = TrackConfirmed
-	}
+	tr.prevBox = box
+	// Motion often stops as soon as a parked vehicle confirms. Two stable
+	// matches across three sightings let it survive until periodic detection
+	// runs. Once it moves it must earn the full streak to park again.
+	parked := tr.state == TrackConfirmed && !tr.moved && IsParkableVehicle(tr.label) && tr.stationaryHits >= 2
+	tr.lastWasStationary = parked || tr.stationaryHits >= t.stationaryThreshold
 }
 
 // effectiveMaxDisappeared returns the disappearance budget that should

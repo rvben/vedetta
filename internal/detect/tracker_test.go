@@ -974,3 +974,76 @@ func TestTracker_DetectedReportsWhetherMatchedThisFrame(t *testing.T) {
 		t.Errorf("object re-matched by a detection: Detected = false, want true")
 	}
 }
+
+func TestParkedBicyclePartialOcclusion(t *testing.T) {
+	tr := NewTracker(30, 3)
+	observe := func(x int) []TrackedObject {
+		return tr.Update([]Detection{{Label: "bicycle", Score: .54, Box: [4]int{x, 226, 219, 358}}})
+	}
+	observe(82)
+	observe(82)
+	id := observe(82)[0].TrackID
+	// Covering one side moves the centre without moving the bicycle.
+	if got := observe(155); len(got) != 1 || got[0].Moved || !tr.HasStationaryConfirmed() {
+		t.Fatalf("partial view counted as a departure: %+v", got)
+	}
+	for range 200 {
+		tr.Update(nil)
+	}
+	if got := observe(82); len(got) != 1 || got[0].TrackID != id || got[0].Moved {
+		t.Fatalf("the full view should recover the same parked bike: %+v", got)
+	}
+}
+
+func TestParkedBicycleDoesNotClaimAnotherVehicle(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		x     int
+	}{{"car", 82}, {"bicycle", 210}} {
+		t.Run(tc.label, func(t *testing.T) {
+			tr := NewTracker(30, 3)
+			for range 3 {
+				tr.Update([]Detection{{Label: "bicycle", Score: .54, Box: [4]int{82, 226, 219, 358}}})
+			}
+			for range 200 {
+				tr.Update(nil)
+			}
+			var got []TrackedObject
+			for range 3 {
+				got = tr.Update([]Detection{{Label: tc.label, Score: .9, Box: [4]int{tc.x, 226, tc.x + 137, 358}}})
+			}
+			if len(got) != 2 || got[0].Moved || got[0].Detected || !got[1].Detected || got[1].Label != tc.label {
+				t.Fatalf("a different vehicle took over the parked track: %+v", got)
+			}
+		})
+	}
+}
+
+func TestParkedVehicleChangesInView(t *testing.T) {
+	full := [4]int{86, 225, 220, 358}
+	partial := [4]int{155, 226, 221, 358}
+	for _, tc := range []struct {
+		name, first, next string
+		before, after     [4]int
+		moved             bool
+	}{
+		{"occluded with jitter", "bicycle", "bicycle", full, partial, false},
+		{"uncovered", "bicycle", "bicycle", partial, full, false},
+		{"receding", "bicycle", "bicycle", full, [4]int{97, 225, 209, 309}, true},
+		{"van label changes", "car", "truck", full, full, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := NewTracker(30, 3)
+			for range 3 {
+				tr.Update([]Detection{{Label: tc.first, Score: .7, Box: tc.before}})
+			}
+			for range 32 {
+				tr.Update(nil)
+			}
+			got := tr.Update([]Detection{{Label: tc.next, Score: .7, Box: tc.after}})
+			if len(got) != 1 || !got[0].Detected || got[0].Box != tc.after || got[0].Moved != tc.moved {
+				t.Fatalf("want same track with movement %v, got %+v", tc.moved, got)
+			}
+		})
+	}
+}

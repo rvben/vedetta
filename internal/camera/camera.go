@@ -79,21 +79,10 @@ const (
 	EventKindCry      = "cry"
 )
 
-// stationaryTierLabels are the labels whose events drop to the detection tier
-// while the object has not moved. Motor vehicles dominate the parked-object
-// case; people and animals are always alerts because a stationary person is
-// security-relevant.
-var stationaryTierLabels = map[string]bool{
-	"car":        true,
-	"truck":      true,
-	"bus":        true,
-	"motorcycle": true,
-}
-
 // eventCategory classifies an event by review/notification priority. A vehicle
 // that has not moved (parked) is a detection; everything else is an alert.
 func eventCategory(label string, moved bool) string {
-	if stationaryTierLabels[label] && !moved {
+	if detect.IsParkableVehicle(label) && !moved {
 		return CategoryDetection
 	}
 	return CategoryAlert
@@ -1028,7 +1017,7 @@ func (c *Camera) runTrackingPipeline(detections []detect.Detection, frame *detec
 		}
 		track, active := c.confirmedTracks[obj.TrackID]
 		if active {
-			if track.motion == nil || !obj.Moved || !stationaryTierLabels[obj.Label] {
+			if track.motion == nil || !obj.Moved || !detect.IsParkableVehicle(obj.Label) {
 				continue
 			}
 			if track.motion.MarkMoved() {

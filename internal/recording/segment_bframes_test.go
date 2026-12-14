@@ -20,13 +20,14 @@ import (
 // The clip contains 20 pictures at 10 fps. Deliver in decode order with
 // the original presentation timestamps, including the backward steps.
 func TestSegmentRecorderKeepsBFrames(t *testing.T) {
-	t.Run("original", func(t *testing.T) { recordBFrames(t, 1) })
+	t.Run("original", func(t *testing.T) { recordBFrames(t, 1, false) })
+	t.Run("join mid-frame", func(t *testing.T) { recordBFrames(t, 1, true) })
 	// Stretch the same stream so the four-second buffer limit lands
 	// between a reference picture and the B-picture displayed before it.
-	t.Run("long GOP", func(t *testing.T) { recordBFrames(t, 3) })
+	t.Run("long GOP", func(t *testing.T) { recordBFrames(t, 3, false) })
 }
 
-func recordBFrames(t *testing.T, scale int64) {
+func recordBFrames(t *testing.T, scale int64, joinMidFrame bool) {
 	t.Helper()
 	f, err := os.Open("../../e2e/fixtures/clip.mp4")
 	if err != nil {
@@ -67,6 +68,16 @@ func recordBFrames(t *testing.T, scale int64) {
 			t.Fatal(err)
 		}
 		pts := (dts + int64(sample.PTSOffset) - int64(track.Samples[0].PTSOffset)) * 90000 * scale / int64(track.TimeScale)
+		if joinMidFrame && len(timestamps) == 0 {
+			// A new subscriber can receive just the tail of the preceding picture.
+			tail := packets[len(packets)-1].Clone()
+			if h264.NALUType(tail.Payload[0]&0x1f) != h264.NALUTypeFUA || tail.Payload[1]&0xc0 != 0x40 {
+				t.Fatal("expected a fragmented keyframe")
+			}
+			tail.SequenceNumber = packets[0].SequenceNumber - 1
+			tail.Timestamp = uint32(pts - 22500 - 9000)
+			rig.src.SimulateVideoRTPForTest(tail)
+		}
 		timestamps = append(timestamps, pts)
 		for _, p := range packets {
 			// Cross the 32-bit RTP wrap during a reordering group.

@@ -1,6 +1,7 @@
 package rtsp
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -69,4 +70,73 @@ func TestH264AccessUnitDecoderFlushesFinalFrame(t *testing.T) {
 	if len(au) != 1 || au[0][0] != 0x65 {
 		t.Fatalf("flushed access unit = %v, want IDR", au)
 	}
+	if au, _, err := dec.Flush(); err != nil || len(au) != 0 {
+		t.Fatalf("second flush = (%v, %v), want no frame", au, err)
+	}
+}
+
+func TestH264AccessUnitDecoderFlushIncompleteFragment(t *testing.T) {
+	dec := newAccessUnitTestDecoder(t)
+	start := &rtp.Packet{Payload: []byte{0x7c, 0x85, 0x88}}
+	if _, _, err := dec.Decode(start); !errors.Is(err, rtph264.ErrMorePacketsNeeded) {
+		t.Fatal(err)
+	}
+	if au, _, err := dec.Flush(); err != nil || len(au) != 0 {
+		t.Fatalf("flush = (%v, %v), want no frame", au, err)
+	}
+}
+
+// Join on either side of a lost fragment, receive two whole pictures, then
+// disconnect during the next one. Only the two intact pictures should survive.
+func FuzzH264AccessUnitJoin(f *testing.F) {
+	f.Add(uint32(0), uint16(1), byte(8), byte(2), true, false)
+	f.Add(^uint32(1000), ^uint16(2), byte(32), byte(64), false, true)
+	f.Fuzz(func(t *testing.T, ts uint32, seq uint16, size, length byte, tailOnly, marker bool) {
+		enc := rtph264.Encoder{
+			PacketizationMode: 1, PayloadMaxSize: 8 + int(size%32),
+			InitialSequenceNumber: &seq, SSRC: new(uint32),
+		}
+		if err := enc.Init(); err != nil {
+			t.Fatal(err)
+		}
+		dec := newAccessUnitTestDecoder(t)
+		nalus := [][]byte{
+			bytes.Repeat([]byte{0x41}, 80),
+			bytes.Repeat([]byte{0x65}, 1+int(length)),
+			bytes.Repeat([]byte{0x41}, 1+int(size)),
+			bytes.Repeat([]byte{0x41}, 80),
+		}
+		want := 1
+		check := func(au [][]byte, timestamp uint32, err error) {
+			t.Helper()
+			if err != nil || want > 2 || len(au) != 1 || !bytes.Equal(au[0], nalus[want]) || timestamp != ts+uint32(want)*3000 {
+				t.Fatalf("picture %d: got %x at %d, error %v (base %d)", want, au, timestamp, err, ts)
+			}
+			want++
+		}
+		for i, nalu := range nalus {
+			packets, err := enc.Encode([][]byte{nalu})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 && tailOnly {
+				packets = packets[1:]
+			} else if i == 0 || i == 3 {
+				packets = packets[:len(packets)-1]
+			}
+			for _, p := range packets {
+				p.Timestamp = ts + uint32(i)*3000
+				p.Marker = marker
+				au, timestamp, err := dec.Decode(p)
+				if errors.Is(err, rtph264.ErrMorePacketsNeeded) || (i == 0 && tailOnly && errors.Is(err, rtph264.ErrNonStartingPacketAndNoPrevious)) {
+					continue
+				}
+				check(au, timestamp, err)
+			}
+		}
+		check(dec.Flush())
+		if want != 3 {
+			t.Fatalf("got %d pictures, want 2", want-1)
+		}
+	})
 }

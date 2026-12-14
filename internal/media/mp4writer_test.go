@@ -278,6 +278,47 @@ func TestSegmentWriter_StartTimeIsFirstSample(t *testing.T) {
 	}
 }
 
+func TestSegmentWriter_IncompletePicturesPreserveKeyframeArrival(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		next    *rtp.Packet
+		wantErr error
+	}{
+		{"disconnect", nil, nil},
+		{"resume", h264TestPacket(6, 9000, deltaSlice), nil},
+		{"gap", h264TestPacket(6, 3*90000, idrSlice), ErrTimestampGap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := newTestVideoWriter(t, "partial.mp4")
+			before := time.Now()
+			if err := sw.WriteVideo(h264TestPacket(1, 0, idrSlice)); err != nil {
+				t.Fatal(err)
+			}
+			after := time.Now()
+			time.Sleep(time.Millisecond)
+			for _, p := range []*rtp.Packet{
+				fragmentedFrame(2, 3000, deltaSlice, 0xa2)[0],
+				fragmentedFrame(4, 6000, deltaSlice, 0xa3)[0],
+			} {
+				if err := sw.WriteVideo(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.next != nil {
+				if err := sw.WriteVideo(tc.next); !errors.Is(err, tc.wantErr) {
+					t.Fatalf("next picture: got %v, want %v", err, tc.wantErr)
+				}
+			}
+			if _, err := sw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if got := sw.StartTime(); !sw.HasMedia() || got.Before(before) || got.After(after) {
+				t.Fatalf("segment starts at %v, want keyframe arrival in [%v, %v]", got, before, after)
+			}
+		})
+	}
+}
+
 func TestSegmentWriter_Duration(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "dur.mp4")

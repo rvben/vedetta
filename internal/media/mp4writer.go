@@ -117,8 +117,8 @@ type SegmentWriter struct {
 	videoTimeScale    uint32
 	audioTimeScale    uint32
 
-	// Arrival of the first packet of the newest frame, and of the frame before
-	// it: a frame leaves the depacketizer only after the next one has started.
+	// First packet arrivals for the incoming timestamp and the preceding
+	// buffered picture. Incomplete fragments can separate them by several frames.
 	pendingVideoTimestamp uint32
 	pendingSlice          sliceKind
 	heldVideoUnit         [][]byte
@@ -126,7 +126,6 @@ type SegmentWriter struct {
 	hasPendingVideoTime   bool
 	prevVideoTimestamp    uint32
 	prevVideoTime         time.Time
-	hasPrevVideoTime      bool
 	skipDecoderFlush      bool
 	splitRequested        bool
 	splitAnyFrame         bool
@@ -254,7 +253,9 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 		if err := sw.finishHeldVideo(); err != nil {
 			return err
 		}
-		sw.prevVideoTimestamp, sw.prevVideoTime, sw.hasPrevVideoTime = sw.pendingVideoTimestamp, sw.pendingVideoTime, sw.hasPendingVideoTime
+		if ts, ok := sw.h264Decoder.BufferedTimestamp(); ok && ts == sw.pendingVideoTimestamp {
+			sw.prevVideoTimestamp, sw.prevVideoTime = ts, sw.pendingVideoTime
+		}
 		sw.pendingVideoTimestamp, sw.pendingVideoTime, sw.hasPendingVideoTime = pkt.Timestamp, now, true
 		sw.pendingSlice = sliceUnknown
 	}
@@ -293,23 +294,12 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 			decoder:  sw.h264Decoder, pendingTimestamp: sw.pendingVideoTimestamp, pendingTime: sw.pendingVideoTime,
 		}
 		sw.skipDecoderFlush = true
-		lastFrameTime := sw.pendingVideoTime
-		if sw.hasPrevVideoTime {
-			lastFrameTime = sw.prevVideoTime
-		}
-		if err := sw.writeVideoAccessUnit(au, sw.lastVideoDuration, lastFrameTime); err != nil {
+		if err := sw.writeVideoAccessUnit(au, sw.lastVideoDuration, sw.prevVideoTime); err != nil {
 			return errors.Join(ErrTimestampGap, err)
 		}
 		return ErrTimestampGap
 	}
 
-	// The frame that just left the depacketizer is usually the one before the
-	// newest: its last packet is followed by the packets that complete the
-	// first NAL unit of the next frame.
-	accessUnitTime := sw.pendingVideoTime
-	if sw.hasPrevVideoTime && rtpTimestamp != sw.pendingVideoTimestamp {
-		accessUnitTime = sw.prevVideoTime
-	}
 	if sw.splitRequested && sw.initWritten && (keyframe || sw.splitAnyFrame) {
 		// The decoder already holds the start of the next frame, so it moves
 		// to the next segment and Close must not flush it into this file.
@@ -318,16 +308,16 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 			decoder:  sw.h264Decoder, pendingTimestamp: sw.pendingVideoTimestamp, pendingTime: sw.pendingVideoTime,
 		}
 		if keyframe {
-			carry.au, carry.duration, carry.received = au, sampleDuration, accessUnitTime
+			carry.au, carry.duration, carry.received = au, sampleDuration, sw.prevVideoTime
 			carry.sps, carry.pps, _ = h264au.TrackParameterSets(au, sw.videoSPS, sw.videoPPS)
-		} else if err := sw.writeVideoAccessUnit(au, sampleDuration, accessUnitTime); err != nil {
+		} else if err := sw.writeVideoAccessUnit(au, sampleDuration, sw.prevVideoTime); err != nil {
 			return err
 		}
 		sw.carry = carry
 		sw.skipDecoderFlush = true
 		return ErrSegmentSplit
 	}
-	err := sw.writeVideoAccessUnit(au, sampleDuration, accessUnitTime)
+	err := sw.writeVideoAccessUnit(au, sampleDuration, sw.prevVideoTime)
 	sw.videoPTSOffset = nextOffset
 	return err
 }
@@ -613,11 +603,15 @@ func (sw *SegmentWriter) Close() (time.Duration, error) {
 		lastVideoDuration = sw.videoTimeScale / 30
 	}
 	if flushErr == nil && sw.h264Decoder != nil && !sw.skipDecoderFlush {
-		if au, _, err := sw.h264Decoder.Flush(); err != nil {
+		if au, ts, err := sw.h264Decoder.Flush(); err != nil {
 			flushErr = err
 		} else if len(au) > 0 {
 			sw.mu.Lock()
-			flushErr = sw.writeVideoAccessUnit(au, lastVideoDuration, sw.pendingVideoTime)
+			arrival := sw.pendingVideoTime
+			if ts != sw.pendingVideoTimestamp {
+				arrival = sw.prevVideoTime
+			}
+			flushErr = sw.writeVideoAccessUnit(au, lastVideoDuration, arrival)
 			sw.mu.Unlock()
 		}
 	}

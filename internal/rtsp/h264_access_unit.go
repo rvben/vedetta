@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtp"
 )
 
@@ -37,29 +38,41 @@ func (d *H264AccessUnitDecoder) Decode(pkt *rtp.Packet) ([][]byte, uint32, error
 		return nil, 0, errors.New("nil H264 RTP packet")
 	}
 
-	if !d.haveTimestamp {
-		d.currentTimestamp = pkt.Timestamp
-		d.haveTimestamp = true
-	}
-
 	accessUnitTimestamp := d.currentTimestamp
-	timestampChanged := pkt.Timestamp != d.currentTimestamp
 
 	// The payload is immutable and can remain shared; only Marker is
 	// normalized for the depacketizer.
 	normalized := *pkt
 	normalized.Marker = false
 	au, err := d.decoder.Decode(&normalized)
-	if len(au) > 0 && timestampChanged {
+	// ErrMorePacketsNeeded can mean a buffered NAL or a fragment still
+	// waiting for its end bit. Only a complete NAL enters the frame buffer.
+	if err == nil || (errors.Is(err, rtph264.ErrMorePacketsNeeded) && !unfinishedFUA(pkt.Payload)) {
 		d.currentTimestamp = pkt.Timestamp
+		d.haveTimestamp = true
 	}
 	return au, accessUnitTimestamp, err
 }
 
-// Flush returns the final buffered access unit. It is intended for finite
+func unfinishedFUA(payload []byte) bool {
+	return len(payload) >= 2 && h264.NALUType(payload[0]&0x1f) == h264.NALUTypeFUA && payload[1]&0x40 == 0
+}
+
+// BufferedTimestamp reports the timestamp of the access unit waiting for
+// the next complete NAL, even when fragments of a later unit have arrived.
+func (d *H264AccessUnitDecoder) BufferedTimestamp() (uint32, bool) {
+	return d.currentTimestamp, d.haveTimestamp && d.decoder != nil
+}
+
+// Flush ends decoding and returns the final buffered access unit for finite
 // writers that must not lose the last frame when a segment closes.
 func (d *H264AccessUnitDecoder) Flush() ([][]byte, uint32, error) {
-	if d == nil || d.decoder == nil || !d.haveTimestamp {
+	if d == nil || d.decoder == nil {
+		return nil, 0, nil
+	}
+	decoder := d.decoder
+	d.decoder = nil
+	if !d.haveTimestamp {
 		return nil, 0, nil
 	}
 
@@ -70,5 +83,6 @@ func (d *H264AccessUnitDecoder) Flush() ([][]byte, uint32, error) {
 		Header:  rtp.Header{Timestamp: d.currentTimestamp + 1},
 		Payload: []byte{0x09, 0xf0},
 	}
-	return d.Decode(pkt)
+	au, err := decoder.Decode(pkt)
+	return au, d.currentTimestamp, err
 }

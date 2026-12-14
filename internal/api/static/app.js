@@ -1496,6 +1496,23 @@ function startMSE() {
     mseAutoReconnect();
   }
 
+  // The browser clears updating before dispatching updateend. A message
+  // arriving in between must still follow every fragment already queued.
+  function appendNext() {
+    if (!sourceBuffer || sourceBuffer.updating || !queue.length) return;
+    try {
+      sourceBuffer.appendBuffer(queue[0]);
+      queue.shift();
+    } catch (err) {
+      // Keep the fragment at the head for the retry after removal.
+      var buffered = sourceBuffer.buffered;
+      if (err.name === 'QuotaExceededError' && buffered.length) {
+        var cutoff = buffered.end(buffered.length - 1) - 5;
+        if (cutoff > buffered.start(0)) sourceBuffer.remove(0, cutoff);
+      }
+    }
+  }
+
   ws.onmessage = function(event) {
     if (ws !== mseWebSocket) return;
     // First message is text: codec MIME type string
@@ -1531,9 +1548,8 @@ function startMSE() {
 
           sourceBuffer.addEventListener('updateend', function() {
             if (ws !== mseWebSocket) return;
-            // Drain one queued segment at a time (appendBuffer is async)
-            if (queue.length > 0 && !sourceBuffer.updating) {
-              sourceBuffer.appendBuffer(queue.shift());
+            if (queue.length) {
+              appendNext();
               return;
             }
             // Trim buffer to keep ~10s to avoid unbounded growth
@@ -1546,10 +1562,7 @@ function startMSE() {
             }
           });
 
-          // Flush first queued segment (only one — updateend handles the rest)
-          if (queue.length > 0 && !sourceBuffer.updating) {
-            sourceBuffer.appendBuffer(queue.shift());
-          }
+          appendNext();
         } catch (err) {
           console.error('MSE sourceopen error:', err);
           cleanupMSE();
@@ -1579,25 +1592,9 @@ function startMSE() {
 
     // Binary messages: fMP4 segments
     if (event.data instanceof ArrayBuffer) {
-      var data = new Uint8Array(event.data);
-      if (sourceBuffer && !sourceBuffer.updating) {
-        try {
-          sourceBuffer.appendBuffer(data);
-        } catch (err) {
-          // QuotaExceededError: trim buffer aggressively
-          if (err.name === 'QuotaExceededError' && sourceBuffer.buffered.length > 0) {
-            var bEnd = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
-            sourceBuffer.remove(0, bEnd - 5);
-          }
-          queue.push(data);
-        }
-      } else {
-        queue.push(data);
-        // Prevent unbounded queue growth
-        while (queue.length > 120) {
-          queue.shift();
-        }
-      }
+      queue.push(new Uint8Array(event.data));
+      appendNext();
+      if (queue.length > 120) queue.shift();
 
       // Drift correction: nudge playbackRate up slightly when we fall behind
       // live, return to 1.0 when caught up. This is invisible to the eye and

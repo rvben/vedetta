@@ -182,3 +182,44 @@ for (const stage of ['handshake', 'status check']) {
     expect(connections).toBe(1);
   });
 }
+
+test('a fragment arriving before updateend cannot overtake the queued keyframe', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Requires the MSE live path');
+  await mockCameraPage(page, { online: true, sleeping: false });
+  await page.addInitScript(() => {
+    // The browser clears updating before dispatching updateend. Let the test
+    // deliver a WebSocket message in that interval.
+    MediaSource.prototype.addSourceBuffer = () => {
+      const buffer = new EventTarget();
+      buffer.buffered = { length: 0 };
+      buffer.appendBuffer = bytes => {
+        buffer.updating = true;
+        window.appended.push(bytes[0]);
+      };
+      window.appended = [];
+      window.testBuffer = buffer;
+      return buffer;
+    };
+  });
+  await page.routeWebSocket('**/api/cameras/test/mse/ws', ws => {
+    ws.send('video/mp4; codecs="avc1.64000c"');
+  });
+  await page.goto('/camera.html?name=test');
+  await page.waitForFunction(() => window.testBuffer);
+  const order = await page.evaluate(() => {
+    function receive(id) {
+      mseWebSocket.dispatchEvent(new MessageEvent('message', { data: Uint8Array.of(id).buffer }));
+    }
+    receive(1);
+    // Fill the queue while the first append is still in progress.
+    for (let id = 2; id <= 121; id++) receive(id);
+    window.testBuffer.updating = false;
+    receive(122);
+    for (let i = 0; i < 121; i++) {
+      window.testBuffer.updating = false;
+      window.testBuffer.dispatchEvent(new Event('updateend'));
+    }
+    return window.appended;
+  });
+  expect(order).toEqual(Array.from({ length: 122 }, (_, i) => i + 1));
+});

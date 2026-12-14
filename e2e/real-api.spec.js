@@ -27,9 +27,11 @@ test('real authentication rejects invalid credentials and signs in', async ({ pa
 
 test('recording seeks follow the camera clock across gaps and continue at the hour', async ({ page, browserName }) => {
   await signIn(page);
-  // Exercise the native player in WebKit. Both players use real playlists,
-  // recordings and media clocks from the same authenticated server.
-  if (browserName === 'webkit') await page.route('**/hls.min.js', route => route.abort());
+  // Apple WebKit supports native HLS. Linux WebKit needs the bundled player.
+  // Both paths use the same authenticated playlist, segments and media clock.
+  const native = browserName === 'webkit' && await page.evaluate(() =>
+    !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'));
+  if (native) await page.route('**/lib/hls.min.js', route => route.abort());
   const starts = new Set();
   page.on('request', request => {
     const url = new URL(request.url());

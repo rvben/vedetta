@@ -72,7 +72,7 @@ type Server struct {
 	talkback             *stream.TalkbackManager
 	mse                  *stream.MSEManager
 	hls                  *stream.HLSManager
-	faceRecognizer       *detect.FaceRecognizer
+	faceRecognizer       faceRecognizer
 	objectEmbedder       objectEmbedder
 	ObjectMatchThreshold float64
 	mqtt                 MQTTOwner
@@ -624,7 +624,11 @@ func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Reco
 	s.talkback = stream.NewTalkbackManager(webrtcCfg.ICEServers)
 	s.mse = stream.NewMSEManager(hub, s.config.AllowedOrigins, s.config.TrustedProxies)
 	s.hls = stream.NewHLSManager(hub)
-	s.faceRecognizer = faceRecognizer
+	if faceRecognizer != nil {
+		s.faceRecognizer = faceRecognizer
+	} else {
+		s.faceRecognizer = nil
+	}
 	if objectEmbedder != nil {
 		// Avoid the typed-nil-in-interface trap when callers pass a
 		// nil *detect.ObjectEmbedder (the concrete type).

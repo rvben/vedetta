@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"time"
 )
@@ -218,6 +219,42 @@ func (d *DB) GetFaceCropPath(id int64) (string, error) {
 		return "", err
 	}
 	return path.String, nil
+}
+
+type FaceBackfillSnapshot struct {
+	EventID string
+	Camera  string
+	Path    string
+}
+
+// FaceBackfillSnapshots reads snapshot identities and prior face work in
+// one statement. Close the cursor before inference starts writing faces.
+func (d *DB) FaceBackfillSnapshots(ctx context.Context) ([]FaceBackfillSnapshot, int, error) {
+	rows, err := d.db.QueryContext(ctx, `
+		SELECT id, camera, snapshot_path,
+		       id IN (SELECT event_id FROM faces WHERE event_id IS NOT NULL)
+		FROM events
+		WHERE snapshot_path != ''
+		ORDER BY camera, snapshot_path`)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var snapshots []FaceBackfillSnapshot
+	var skipped int
+	for rows.Next() {
+		var snap FaceBackfillSnapshot
+		var processed bool
+		if err := rows.Scan(&snap.EventID, &snap.Camera, &snap.Path, &processed); err != nil {
+			return nil, 0, err
+		}
+		if processed {
+			skipped++
+			continue
+		}
+		snapshots = append(snapshots, snap)
+	}
+	return snapshots, skipped, rows.Err()
 }
 
 // FaceEventIDs returns the distinct event IDs that already have face records.

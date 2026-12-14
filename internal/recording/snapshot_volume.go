@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -154,13 +155,11 @@ func (r *Recorder) pairSnapshots(v *snapshotVolume, create bool) error {
 	// asynchronous save was interrupted. A legacy index always needs proof,
 	// including after retention has expired its last sample.
 	var samples []string
-	if !found || strings.HasPrefix(state, "pending:") {
+	if !found {
 		samples, err = r.snapshotSamples(v)
 		if err != nil {
 			return err
 		}
-	}
-	if !found {
 		state = "pending:"
 		if len(samples) == 0 {
 			state = "fresh:"
@@ -193,6 +192,14 @@ func (r *Recorder) pairSnapshots(v *snapshotVolume, create bool) error {
 	}
 	defer root.Close()
 	if info, err := root.Lstat(marker); errors.Is(err, os.ErrNotExist) {
+		// During an upgrade every event page can retry pairing. Only read
+		// the index again if this directory might contain a matching JPEG.
+		if pending && found && !emptySnapshotRoot(root) {
+			samples, err = r.snapshotSamples(v)
+			if err != nil {
+				return err
+			}
+		}
 		matched := fresh
 		for _, sample := range samples {
 			if readableJPEG(root, sample) {
@@ -216,6 +223,18 @@ func (r *Recorder) pairSnapshots(v *snapshotVolume, create bool) error {
 	}
 	v.marker = marker
 	return nil
+}
+
+// A directory may allow access by name without allowing a listing.
+// Only a definite EOF rules out a match.
+func emptySnapshotRoot(root *os.Root) bool {
+	dir, err := root.Open(".")
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	_, err = dir.Readdirnames(1)
+	return err == io.EOF
 }
 
 // An independent reserve or recording directory cannot prove the identity

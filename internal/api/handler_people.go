@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"image"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -15,6 +18,11 @@ import (
 	"github.com/rvben/vedetta/internal/reid"
 	"github.com/rvben/vedetta/internal/storage"
 )
+
+type faceRecognizer interface {
+	DetectAndEmbed(*image.RGBA, [4]int) []detect.FaceResult
+	MatchThreshold() float64
+}
 
 func (s *Server) ListPeople(w http.ResponseWriter, r *http.Request) {
 	people, err := s.db.ListPeople()
@@ -379,6 +387,66 @@ func (s *Server) GetFaceCrop(w http.ResponseWriter, r *http.Request, id int64) {
 	s.serveEventMedia(w, r, cropPath)
 }
 
+// The snapshot tree also contains recognition crops and orphaned JPEGs.
+// Only the event index can identify the camera and event for each file.
+func (s *Server) backfillSnapshots(ctx context.Context) ([]storage.FaceBackfillSnapshot, int, error) {
+	root, err := s.recorder.OpenSnapshotDirectory()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer root.Close()
+	base, err := filepath.Abs(s.snapshotPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	candidates, skipped, err := s.db.FaceBackfillSnapshots(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	dirs := make(map[string]bool)
+	snapshots := candidates[:0]
+	for _, snap := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		if !fs.ValidPath(snap.Camera) || snap.Camera == "." || filepath.Base(snap.Camera) != snap.Camera || !strings.HasSuffix(snap.Path, ".jpg") {
+			continue
+		}
+		path, err := filepath.Abs(snap.Path)
+		if err != nil {
+			return nil, 0, err
+		}
+		name := filepath.Join(snap.Camera, filepath.Base(path))
+		if path != filepath.Join(base, name) {
+			continue
+		}
+		// Check only directories with pending work. Let the filesystem
+		// resolve camera name case and exclude symlinked directories.
+		if _, checked := dirs[snap.Camera]; !checked {
+			info, err := root.Lstat(snap.Camera)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, 0, err
+			}
+			dirs[snap.Camera] = err == nil && info.IsDir()
+		}
+		if !dirs[snap.Camera] {
+			continue
+		}
+		info, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		if info.Mode().IsRegular() {
+			snapshots = append(snapshots, snap)
+		}
+	}
+	return snapshots, skipped, nil
+}
+
 func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 	if s.faceRecognizer == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "face recognition not available"})
@@ -394,59 +462,10 @@ func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.endFaceBackfill()
 
-	// Get already-processed snapshot files to skip
-	processedEvents, err := s.db.FaceEventIDs()
-	if err != nil {
-		slog.Warn("could not load processed face events", "error", err)
-	}
-	processed := make(map[string]bool, len(processedEvents))
-	for _, eid := range processedEvents {
-		processed[eid] = true
-	}
-
-	// Scan all snapshot JPEGs on disk (not just person events)
-	type snapshotEntry struct {
-		camera  string
-		eventID string
-		path    string
-	}
-	var snapshots []snapshotEntry
-	root, err := s.recorder.OpenSnapshotDirectory()
+	snapshots, skipped, err := s.backfillSnapshots(r.Context())
 	if err != nil {
 		s.serverError(w, r, err)
 		return
-	}
-	defer root.Close()
-	camDirs, err := fs.ReadDir(root.FS(), ".")
-	if err != nil {
-		s.serverError(w, r, err)
-		return
-	}
-	for _, camDir := range camDirs {
-		if !camDir.IsDir() {
-			continue
-		}
-		camName := camDir.Name()
-		camPath := filepath.Join(s.snapshotPath, camName)
-		files, err := fs.ReadDir(root.FS(), camName)
-		if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-		for _, f := range files {
-			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jpg") {
-				continue
-			}
-			eventID := strings.TrimSuffix(f.Name(), ".jpg")
-			if processed[eventID] {
-				continue
-			}
-			snapshots = append(snapshots, snapshotEntry{
-				camera:  camName,
-				eventID: eventID,
-				path:    filepath.Join(camPath, f.Name()),
-			})
-		}
 	}
 
 	// Stream progress as JSON lines
@@ -454,8 +473,7 @@ func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	flusher, canFlush := w.(http.Flusher)
 
-	var totalScanned, totalFaces, totalNewPeople, totalMatched, skipped int
-	skipped = len(processedEvents)
+	var totalScanned, totalFaces, totalNewPeople, totalMatched int
 
 	for _, snap := range snapshots {
 		select {
@@ -465,7 +483,7 @@ func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 		default:
 		}
 
-		rgba, err := s.loadSnapshotImage(snap.path)
+		rgba, err := s.loadSnapshotImage(snap.Path)
 		if err != nil {
 			continue
 		}
@@ -476,15 +494,15 @@ func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 		totalScanned++
 
 		if len(results) > 0 {
-			slog.Info("backfill: faces detected", "snapshot", snap.eventID, "count", len(results))
+			slog.Info("backfill: faces detected", "snapshot", snap.EventID, "count", len(results))
 		}
 
 		for _, result := range results {
 			personID, similarity := s.matchFaceToPerson(result.Embedding)
 
 			face := storage.Face{
-				EventID:    snap.eventID,
-				Camera:     snap.camera,
+				EventID:    snap.EventID,
+				Camera:     snap.Camera,
 				Embedding:  detect.Float32ToBytes(result.Embedding),
 				CropPath:   result.CropPath,
 				Confidence: float64(result.Confidence),

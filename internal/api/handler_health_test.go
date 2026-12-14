@@ -121,6 +121,36 @@ func TestGetMetricsExposition(t *testing.T) {
 	}
 }
 
+func TestGetMetricsDatabaseUnavailable(t *testing.T) {
+	s, db := newTestServer(t)
+	now := time.Now().UTC()
+	if err := db.SaveEvent(camera.Event{ID: "ring", CameraName: "front", Label: "doorbell", Kind: camera.EventKindDoorbell, Timestamp: now}); err != nil {
+		t.Fatal(err)
+	}
+	s.RecordDoorbellPress("front")
+	seedSegment(t, db, "front", "clip.mp4", now, now.Add(time.Minute), 100)
+	body := scrapeMetrics(t, s)
+	for _, line := range []string{"vedetta_events 1", "vedetta_segments 1", `vedetta_doorbell_unanswered{camera="front"} 1`, "vedetta_database_metrics_available 1"} {
+		if !strings.Contains(body, "\n"+line+"\n") {
+			t.Errorf("missing sample %s", line)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	body = scrapeMetrics(t, s)
+	for _, prefix := range []string{"vedetta_events ", "vedetta_segments ", "vedetta_doorbell_unanswered{"} {
+		if strings.Contains(body, "\n"+prefix) {
+			t.Errorf("reported %s with the database closed", prefix)
+		}
+	}
+	for _, line := range []string{"vedetta_up 1", "vedetta_database_metrics_available 0", `vedetta_doorbell_presses_total{camera="front"} 1`} {
+		if !strings.Contains(body, "\n"+line+"\n") {
+			t.Errorf("missing sample %s", line)
+		}
+	}
+}
+
 func TestGetMetricsStreamClients(t *testing.T) {
 	srv, _ := newTestServer(t)
 	cam := camera.NewTestCamera("front")

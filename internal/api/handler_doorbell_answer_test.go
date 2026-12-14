@@ -147,7 +147,7 @@ func TestAnswerDoorbell_ConcurrentViewers(t *testing.T) {
 	if got := len(notifications); got != 1 {
 		t.Errorf("got %d notifications for one ring, want 1", got)
 	}
-	if got := s.doorbellMetrics.unansweredCount("front_door"); got != 1 {
-		t.Errorf("got %d unanswered rings, want r2 still counted", got)
-	}
+	checkDoorbellMetrics(t, s,
+		`vedetta_doorbell_presses_total{camera="front_door"} 2`,
+		`vedetta_doorbell_unanswered{camera="front_door"} 1`)
 }

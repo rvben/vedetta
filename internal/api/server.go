@@ -123,7 +123,7 @@ type Server struct {
 	// disconnect events.
 	hlsViewers *hlsViewers
 
-	// Per-camera doorbell press counter and unanswered-ring gauge for /metrics.
+	// Doorbell presses since startup. Unanswered rings come from storage.
 	doorbellMetrics *doorbellMetrics
 
 	objectRematchMu      sync.Mutex

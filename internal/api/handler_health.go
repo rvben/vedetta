@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -264,7 +267,7 @@ func writePromScalar(b *strings.Builder, typ, name, help string, value int64) {
 	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s %s\n%s %d\n", name, help, name, typ, name, value)
 }
 
-func (s *Server) GetMetrics(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 
 	cameraStatuses := s.cameraStatuses()
@@ -287,8 +290,10 @@ func (s *Server) GetMetrics(w http.ResponseWriter, _ *http.Request) {
 	if s.recorder != nil {
 		storageStats = s.recorder.StorageStats()
 	}
-	eventCount, _ := s.db.CountEvents("")
-	segmentCount, _ := s.db.CountSegments()
+	counts, countsErr := s.db.ReadMetricCounts(r.Context())
+	if countsErr != nil && r.Context().Err() == nil {
+		slog.Error("read database metrics", "error", countsErr)
+	}
 
 	var b strings.Builder
 
@@ -304,9 +309,11 @@ func (s *Server) GetMetrics(w http.ResponseWriter, _ *http.Request) {
 	writePromScalar(&b, "gauge", "vedetta_cameras_online", "Number of cameras whose RTSP source is currently connected.", int64(online))
 	writePromScalar(&b, "gauge", "vedetta_cameras_sleeping", "Number of on-demand cameras resting between events. Subtract from total-online to count genuine outages.", int64(sleeping))
 	writePromScalar(&b, "gauge", "vedetta_cameras_degraded", "Number of cameras in a degraded state.", int64(degraded))
-	// vedetta_events and vedetta_segments are gauges: they decrease as retention prunes rows.
-	writePromScalar(&b, "gauge", "vedetta_events", "Current number of event rows (decreases as retention prunes).", int64(eventCount))
-	writePromScalar(&b, "gauge", "vedetta_segments", "Current number of segment rows (decreases as retention prunes).", int64(segmentCount))
+	writePromScalar(&b, "gauge", "vedetta_database_metrics_available", "Whether this scrape read event, segment and unanswered ring counts.", int64(boolMetric(countsErr == nil)))
+	if countsErr == nil {
+		writePromScalar(&b, "gauge", "vedetta_events", "Current number of event rows (decreases as retention prunes).", counts.Events)
+		writePromScalar(&b, "gauge", "vedetta_segments", "Current number of segment rows (decreases as retention prunes).", counts.Segments)
+	}
 	writePromScalar(&b, "gauge", "vedetta_storage_bytes", "Total bytes used by recorded segments.", storageStats.TotalBytes)
 	writePromScalar(&b, "gauge", "vedetta_disk_available_bytes", "Bytes available on the recording disk.", int64(storageStats.DiskAvailable))
 	writePromScalar(&b, "gauge", "vedetta_recording_paused", "Whether any recording is paused (1) or not (0).", int64(boolMetric(storageStats.RecordingPaused)))
@@ -409,27 +416,17 @@ func (s *Server) GetMetrics(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(&b, "vedetta_stream_clients{camera=%q,transport=%q} %d\n", promLabel(r.camera), r.transport, r.n)
 	}
 
-	// Doorbell press counter and unanswered-ring gauge — omit empty series.
 	if s.doorbellMetrics != nil {
 		presses := s.doorbellMetrics.pressCounts()
-		unanswered := s.doorbellMetrics.unansweredCounts()
-		pcams := make([]string, 0, len(presses))
-		for c := range presses {
-			pcams = append(pcams, c)
-		}
-		sort.Strings(pcams)
-		fmt.Fprintf(&b, "# HELP vedetta_doorbell_presses_total Total doorbell presses by camera.\n# TYPE vedetta_doorbell_presses_total counter\n")
-		for _, c := range pcams {
+		fmt.Fprintf(&b, "# HELP vedetta_doorbell_presses_total Total doorbell presses by camera since startup.\n# TYPE vedetta_doorbell_presses_total counter\n")
+		for _, c := range slices.Sorted(maps.Keys(presses)) {
 			fmt.Fprintf(&b, "vedetta_doorbell_presses_total{camera=%q} %d\n", promLabel(c), presses[c])
 		}
-		ucams := make([]string, 0, len(unanswered))
-		for c := range unanswered {
-			ucams = append(ucams, c)
-		}
-		sort.Strings(ucams)
-		fmt.Fprintf(&b, "# HELP vedetta_doorbell_unanswered Currently unanswered doorbell rings by camera.\n# TYPE vedetta_doorbell_unanswered gauge\n")
-		for _, c := range ucams {
-			fmt.Fprintf(&b, "vedetta_doorbell_unanswered{camera=%q} %d\n", promLabel(c), unanswered[c])
+	}
+	if countsErr == nil {
+		fmt.Fprintf(&b, "# HELP vedetta_doorbell_unanswered Retained unanswered doorbell rings by camera.\n# TYPE vedetta_doorbell_unanswered gauge\n")
+		for _, c := range slices.Sorted(maps.Keys(counts.Unanswered)) {
+			fmt.Fprintf(&b, "vedetta_doorbell_unanswered{camera=%q} %d\n", promLabel(c), counts.Unanswered[c])
 		}
 	}
 

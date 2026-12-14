@@ -27,9 +27,6 @@ func (s *Server) AnswerDoorbell(w http.ResponseWriter, r *http.Request, name str
 			"camera":      name,
 			"answered_by": answeredBy,
 		})
-		if s.doorbellMetrics != nil {
-			s.doorbellMetrics.recordAnswer(name)
-		}
 		slog.Info("doorbell answered", "camera", name, "event", eventID, "by", answeredBy)
 	} else {
 		ev, err := s.db.GetEventByID(eventID)

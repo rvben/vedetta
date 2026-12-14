@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+
+	"github.com/rvben/vedetta/internal/camera"
 )
 
 // queryPlan returns the concatenated EXPLAIN QUERY PLAN detail rows for a
@@ -33,7 +35,7 @@ func queryPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
 	return b.String()
 }
 
-// TestHotQueriesUseIndexes asserts that the timestamp-range queries on the
+// TestHotQueriesUseIndexes asserts that frequent queries on the
 // large, frequently-scanned tables resolve through an index rather than a full
 // table scan. Wrapping the indexed column in replace(col,'T',' ') defeats the
 // index, so these assertions fail until the workaround is removed.
@@ -52,6 +54,7 @@ func TestHotQueriesUseIndexes(t *testing.T) {
 		{"segments overlapping by camera", sqlSegmentsOverlappingByCamera, []any{"cam", "a", "b"}, "SCAN segments"},
 		{"segments overlapping all cameras", sqlSegmentsOverlappingAll, []any{"a", "b"}, "SCAN segments"},
 		{"events in range by camera", sqlEventsInRangeByCamera, []any{"cam", "a", "b"}, "SCAN events"},
+		{"unanswered rings by camera", sqlUnansweredDoorbells, []any{camera.EventKindDoorbell}, "SCAN events"},
 		{"segments ending before", sqlSegmentsEndingBefore, []any{"a"}, "SCAN segments"},
 	}
 	for _, tc := range cases {

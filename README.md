@@ -258,6 +258,12 @@ scrape `/metrics` without access to recordings, snapshots, or identities.
   as their `HEALTHCHECK`, so no HTTP client is needed in the runtime image.
 - `vedetta --version` prints the build identity to quote in a bug report.
 - `/metrics` exposes authenticated Prometheus metrics.
+  `vedetta_doorbell_presses_total` counts presses since startup.
+  `vedetta_doorbell_unanswered` counts saved rings that still await an
+  answer, including rings from before a restart. Cameras with no unanswered
+  rings have no sample. If `vedetta_database_metrics_available` is 0, the
+  scrape could not read the counts and omits `vedetta_events`,
+  `vedetta_segments` and `vedetta_doorbell_unanswered`.
 - `/api/debug/pprof/{heap,allocs,goroutine,threadcreate,profile,trace}` serves
   runtime profiles for `go tool pprof`, except `trace`, which is an execution
   trace for `go tool trace`. `profile` and `trace` record for `?seconds=`

@@ -8,6 +8,23 @@ import (
 	"time"
 )
 
+func TestReadMetricCountsRejectsPartialResults(t *testing.T) {
+	db := newTestDB(t)
+	mustSaveEvent(t, db, makeEvent("object", "front", "person", 0.9, time.Now()))
+	counts, err := db.ReadMetricCounts(t.Context())
+	if err != nil || counts.Events != 1 || counts.Segments != 0 || len(counts.Unanswered) != 0 {
+		t.Fatalf("expected one event and no rings, got %+v, %v", counts, err)
+	}
+
+	// Both row totals remain readable, but the answer state is unavailable.
+	if _, err := db.db.Exec("ALTER TABLE events RENAME COLUMN answered_at TO legacy_answer"); err != nil {
+		t.Fatal(err)
+	}
+	if counts, err := db.ReadMetricCounts(t.Context()); err == nil || counts.Events != 0 || counts.Unanswered != nil {
+		t.Fatalf("expected an error without partial counts, got %+v, %v", counts, err)
+	}
+}
+
 // TestSavePushSubscription_ConcurrentSameEndpoint reproduces the SELECT-then-
 // INSERT TOCTOU: several goroutines registering the same new endpoint at once
 // all read "no existing row" before any INSERT commits, so a loser's INSERT

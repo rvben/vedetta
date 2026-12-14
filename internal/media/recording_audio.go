@@ -3,6 +3,7 @@ package media
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
@@ -23,15 +24,40 @@ const recordingAudioMaxLeadMs = 500
 
 var newRecordingAACEncoder = aac.New
 
-// Each contiguous RTP run has its own encoder. A loss never joins unrelated
-// waveform edges or compresses missing audio out of the recording timeline.
-// Packets that arrive in order belong to one run until their timestamps show
-// that audio is missing.
+// timedAudio pairs a queued packet with its arrival relative to the video picture.
 type timedAudio struct {
 	packet   *rtp.Packet
 	received time.Time
 }
 
+func (sw *SegmentWriter) discardAudioBefore(cut time.Time) {
+	n := 0
+	for n < len(sw.queuedAudio) && sw.queuedAudio[n].received.Before(cut) {
+		n++
+	}
+	sw.queuedAudio = slices.Delete(sw.queuedAudio, 0, n)
+}
+
+// A zero cutoff releases the entire queue. Reuse its backing array
+// across pictures without retaining the processed packet buffers.
+func (sw *SegmentWriter) flushAudioBefore(cut time.Time) error {
+	var err error
+	n := 0
+	for n < len(sw.queuedAudio) && (cut.IsZero() || sw.queuedAudio[n].received.Before(cut)) {
+		pkt := sw.queuedAudio[n].packet
+		n++
+		if err = sw.writeAudio(pkt); err != nil {
+			break
+		}
+	}
+	sw.queuedAudio = slices.Delete(sw.queuedAudio, 0, n)
+	return err
+}
+
+// Each contiguous RTP run has its own encoder. A loss never joins unrelated
+// waveform edges or compresses missing audio out of the recording timeline.
+// Packets that arrive in order belong to one run until their timestamps show
+// that audio is missing.
 type recordingAudio struct {
 	track          rtsp.TrackInfo
 	encoder        aac.RecordingEncoder
@@ -89,7 +115,6 @@ func (sw *SegmentWriter) failAudio(err error) {
 		sw.recordingAudio.encoder.Close()
 		sw.recordingAudio.encoder = nil
 	}
-	sw.preAudio = nil
 	slog.Error("recording audio unavailable; video recording continues", "path", sw.path, "error", err)
 }
 
@@ -146,13 +171,7 @@ func (sw *SegmentWriter) finishRecordingAudio() {
 // writeG711Audio is called with sw.mu held. Only mux/filesystem errors escape.
 func (sw *SegmentWriter) writeG711Audio(pkt *rtp.Packet) error {
 	r := sw.recordingAudio
-	if r == nil || r.encoder == nil || pkt == nil || len(pkt.Payload) == 0 || len(pkt.Payload) > 8192 || pkt.PayloadType != r.track.PayloadType {
-		return nil
-	}
-	if !sw.initWritten {
-		if sw.hasPendingVideoTime && len(sw.preAudio) < 16 {
-			sw.preAudio = append(sw.preAudio, timedAudio{packet: pkt.Clone(), received: time.Now()})
-		}
+	if r.encoder == nil {
 		return nil
 	}
 	if r.previous == nil {

@@ -42,12 +42,13 @@ var ErrSegmentSplit = errors.New("segment split on a frame boundary")
 // after it has delivered a whole NAL unit, which can be several packets in,
 // so the depacketizer goes along with everything it holds of that next frame.
 // A split forced on a frame that is no keyframe carries no frame, and neither
-// does a timestamp gap.
+// does a timestamp gap. Audio received alongside those packets follows them.
 type VideoCarry struct {
 	au       [][]byte
 	duration uint32
 	received time.Time
 	sps, pps []byte
+	audio    []timedAudio
 
 	decoder          *rtsp.H264AccessUnitDecoder
 	pendingTimestamp uint32
@@ -102,7 +103,7 @@ type SegmentWriter struct {
 	aacConfig      *mpeg4audio.AudioSpecificConfig
 	recordingAudio *recordingAudio
 	audioErr       error
-	preAudio       []timedAudio
+	queuedAudio    []timedAudio
 
 	initWritten       bool
 	seqNum            uint32
@@ -251,6 +252,7 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 	now := time.Now()
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
+
 	// Positive offsets bridge lost pictures and are consumed before timing
 	// the next intact picture. Only a reorder offset affects slice detection.
 	reorderOffset := uint32(min(sw.videoPTSOffset, 0))
@@ -284,6 +286,7 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 		sw.heldVideoUnit, sw.holdingVideo = nil, false
 	} else if errors.Is(decodeErr, rtsp.ErrIncompleteH264AccessUnit) {
 		if !sw.initWritten {
+			sw.discardAudioBefore(sw.pendingVideoTime)
 			return nil
 		}
 	} else if decodeErr != nil || len(au) == 0 {
@@ -310,7 +313,7 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 			return sw.timestampGap()
 		}
 		sw.videoPTSOffset = int32(sampleDuration) + nextOffset
-		return nil
+		return sw.flushAudioBefore(sw.pendingVideoTime)
 	}
 	if sampleDuration == 0 {
 		// The frame that just left the depacketizer is the last one before the
@@ -340,8 +343,7 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 		} else if err := sw.writeVideoAccessUnit(au, sampleDuration, sw.prevVideoTime); err != nil {
 			return err
 		}
-		sw.carry = carry
-		sw.skipDecoderFlush = true
+		sw.setCarry(carry)
 		return ErrSegmentSplit
 	}
 	err := sw.writeVideoAccessUnit(au, sampleDuration, sw.prevVideoTime)
@@ -349,12 +351,24 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 	return err
 }
 
+func (sw *SegmentWriter) setCarry(c *VideoCarry) {
+	// Audio can arrive between fragments of the first picture of the
+	// next file. Partition by the first packet of that picture.
+	i := len(sw.queuedAudio)
+	for i > 0 && !sw.queuedAudio[i-1].received.Before(c.received) {
+		i--
+	}
+	c.audio = sw.queuedAudio[i:]
+	sw.queuedAudio = sw.queuedAudio[:i:i]
+	sw.carry = c
+	sw.skipDecoderFlush = true
+}
+
 func (sw *SegmentWriter) timestampGap() error {
-	sw.carry = &VideoCarry{
+	sw.setCarry(&VideoCarry{
 		received: sw.pendingVideoTime,
 		decoder:  sw.h264Decoder, pendingTimestamp: sw.pendingVideoTimestamp, pendingTime: sw.pendingVideoTime,
-	}
-	sw.skipDecoderFlush = true
+	})
 	return ErrTimestampGap
 }
 
@@ -409,6 +423,9 @@ func (sw *SegmentWriter) WriteCarry(c *VideoCarry) error {
 		sw.videoSPS, sw.videoPPS = c.sps, c.pps
 	}
 	sw.h264Decoder = c.decoder
+	if sw.hasAudio {
+		sw.queuedAudio = c.audio
+	}
 	sw.pendingVideoTimestamp, sw.pendingVideoTime, sw.hasPendingVideoTime = c.pendingTimestamp, c.pendingTime, true
 	if len(c.au) == 0 {
 		return nil
@@ -435,7 +452,7 @@ func (sw *SegmentWriter) writeVideoAccessUnit(au [][]byte, sampleDuration uint32
 	// Write the init segment on first keyframe
 	if !sw.initWritten {
 		if !h264.IsRandomAccess(au) {
-			sw.preAudio = nil
+			sw.discardAudioBefore(sw.pendingVideoTime)
 			return nil
 		}
 		if sw.videoSPS == nil || sw.videoPPS == nil {
@@ -451,15 +468,7 @@ func (sw *SegmentWriter) writeVideoAccessUnit(au [][]byte, sampleDuration uint32
 				sps.VUI.BitstreamRestriction.MaxNumReorderFrames > 0
 		}
 		sw.firstSampleTime = sampleTime
-		queued := sw.preAudio
-		sw.preAudio = nil
-		for _, p := range queued {
-			if !p.received.Before(sampleTime) {
-				if err := sw.writeG711Audio(p.packet); err != nil {
-					return err
-				}
-			}
-		}
+		sw.discardAudioBefore(sampleTime)
 	}
 
 	if sampleDuration == 0 {
@@ -482,6 +491,19 @@ func (sw *SegmentWriter) writeVideoAccessUnit(au [][]byte, sampleDuration uint32
 	// On keyframe: flush the previous GOP before starting a new one
 	if h264.IsRandomAccess(au) && len(sw.pendingVideoSamples) > 0 {
 		if err := sw.flushGOP(); err != nil {
+			return err
+		}
+	}
+
+	// The completed picture owns the audio up to the first packet of
+	// the next one. Release it before advancing the video clock so that
+	// late G.711 starts at its arrival position. Close has no next picture.
+	if len(sw.queuedAudio) > 0 {
+		cut := sw.pendingVideoTime
+		if sampleTime.Equal(cut) {
+			cut = time.Time{}
+		}
+		if err := sw.flushAudioBefore(cut); err != nil {
 			return err
 		}
 	}
@@ -549,26 +571,43 @@ func (sw *SegmentWriter) capPendingPart() error {
 	return sw.flushVideoPrefix(false)
 }
 
-// WriteAudio processes an audio RTP packet into the fMP4 segment.
+// WriteAudio queues an immutable RTP packet from the source fan-out.
+// The caller must not reuse it while the writer holds it.
 func (sw *SegmentWriter) WriteAudio(pkt *rtp.Packet) error {
-	if sw.recordingAudio != nil {
-		sw.mu.Lock()
-		defer sw.mu.Unlock()
-		return sw.writeG711Audio(pkt)
-	}
-	if sw.aacDecoder == nil {
-		return nil
-	}
-
-	aus, err := sw.aacDecoder.Decode(pkt)
-	if err != nil {
-		return nil
-	}
-
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-
+	if !sw.hasAudio || sw.audioErr != nil || pkt == nil || len(pkt.Payload) == 0 || !sw.hasPendingVideoTime {
+		return nil
+	}
+	if r := sw.recordingAudio; r != nil && (r.encoder == nil || len(pkt.Payload) > 8192 || pkt.PayloadType != r.track.PayloadType) {
+		return nil
+	}
+	// A split can be requested while the matching picture is buffered.
+	// Keep audio with it until its destination is known. Two seconds
+	// at 96 kHz span 188 AAC frames.
+	const maxPackets, maxPacketSize = 256, 16 << 10
+	if len(sw.queuedAudio) < maxPackets && pkt.MarshalSize() <= maxPacketSize {
+		sw.queuedAudio = append(sw.queuedAudio, timedAudio{packet: pkt, received: time.Now()})
+		return nil
+	}
+	// A stalled camera can still send audio. Preserve it in the
+	// open file when the next boundary cannot be settled in time.
 	if !sw.initWritten {
+		return nil
+	}
+	if err := sw.flushAudioBefore(time.Time{}); err != nil {
+		return err
+	}
+	return sw.writeAudio(pkt)
+}
+
+// writeAudio muxes a packet once the opening picture is known, with sw.mu held.
+func (sw *SegmentWriter) writeAudio(pkt *rtp.Packet) error {
+	if sw.recordingAudio != nil {
+		return sw.writeG711Audio(pkt)
+	}
+	aus, err := sw.aacDecoder.Decode(pkt)
+	if err != nil {
 		return nil
 	}
 
@@ -658,8 +697,11 @@ func (sw *SegmentWriter) Close() (time.Duration, error) {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 
+	if sw.initWritten && len(sw.queuedAudio) > 0 {
+		flushErr = errors.Join(flushErr, sw.flushAudioBefore(time.Time{}))
+	}
 	sw.finishRecordingAudio()
-	sw.preAudio = nil
+	sw.queuedAudio = nil
 
 	// Flush any remaining buffered samples. This is the only write for the
 	// last GOP of the segment, so its failure must reach the caller: silently

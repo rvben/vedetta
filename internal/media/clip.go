@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"reflect"
 	"time"
@@ -39,6 +40,12 @@ type clipWriter struct {
 	tracks   []*fmp4.InitTrack
 	nextTime uint64
 	buffer   []byte
+}
+
+// TrimMP4ToWriter streams a recording from the preceding keyframe
+// through the last complete fragment.
+func TrimMP4ToWriter(inputPath string, w io.Writer, start time.Duration) error {
+	return WriteClip(context.Background(), w, []ClipInput{{Path: inputPath, Start: start, End: math.MaxInt64}})
 }
 
 // WriteClip copies complete fragments from chronological inputs, retaining

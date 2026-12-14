@@ -77,25 +77,21 @@ func writeGOPFMP4(t *testing.T, path string, numFragments int, frameDuration uin
 func firstFragmentIsSync(t *testing.T, path string) bool {
 	t.Helper()
 
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
+	init, parts := recordingParts(t, path)
+	for _, track := range init.Tracks {
+		if !track.Codec.IsVideo() {
+			continue
+		}
+		for _, part := range parts {
+			for _, tr := range part.Tracks {
+				if tr.ID == track.ID && len(tr.Samples) > 0 {
+					return !tr.Samples[0].IsNonSyncSample
+				}
+			}
+		}
 	}
-	defer f.Close()
-
-	_, fragments, timeScales, err := indexFile(f)
-	if err != nil {
-		t.Fatalf("index %s: %v", path, err)
-	}
-	if len(fragments) == 0 {
-		t.Fatalf("%s has no fragments, so the assertion would pass vacuously", path)
-	}
-	videoTrackID := findVideoTrack(fragments, timeScales)
-	traf := fragments[0].traf(videoTrackID)
-	if traf == nil {
-		t.Fatalf("%s: first fragment has no video traf", path)
-	}
-	return traf.isSync
+	t.Fatalf("%s: no video samples", path)
+	return false
 }
 
 // A clip must open on a frame a decoder can start from. Selecting fragments by

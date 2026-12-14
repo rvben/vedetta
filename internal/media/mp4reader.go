@@ -190,103 +190,42 @@ func tickAt(offset time.Duration, scale uint32) uint64 {
 		uint64(offset%time.Second)*uint64(scale)/uint64(time.Second)
 }
 
-// firstFragmentForStart returns the index of the fragment a trim starting at
-// start must begin copying from.
-//
-// Selecting by window overlap alone begins wherever the window lands, and a
-// fragment does not necessarily open on a keyframe: SegmentWriter flushes a
-// partial GOP when no keyframe arrives within the expected interval, so a
-// recording legitimately contains fragments that open on a P frame. A clip that
-// begins on one references a keyframe that is not in the file, and its opening
-// frames, the part of an event clip anyone looks at, cannot be decoded.
-//
-// The index is therefore backed up to the newest preceding fragment that does
-// open on a sync sample. The cost is at most one GOP of extra lead-in, and the
-// requested window is still covered because the end bound is untouched.
-//
-// When no preceding fragment opens on a sync sample the overlapping fragment is
-// returned unchanged. Such a file has no decodable start point anywhere before
-// the window, so backing up further buys no decodability and costs the whole
-// file ahead of it. SegmentWriter will not open a file on a non-keyframe, so
-// reaching this case means the input was written by something else or was
-// truncated ahead of its first GOP.
+// Seek on the video clock. Audio can precede its picture in file order
+// and must not send a seek back to the previous group of pictures.
+// A partial GOP can start on a P frame, so keep its preceding keyframe
+// when available. With no such keyframe, keep the overlapping fragment.
 func firstFragmentForStart(fragments []fragment, videoTrackID uint32, timeScales map[uint32]uint32, start time.Duration) int {
-	overlap := -1
+	scale := timeScales[videoTrackID]
+	if scale == 0 {
+		scale = 90000
+	}
+	tick := tickAt(start, scale)
+	keyframe := -1
 	for i := range fragments {
-		refTraf := refTrafForWindow(&fragments[i], videoTrackID)
-		if refTraf == nil {
+		v := fragments[i].traf(videoTrackID)
+		if v == nil {
 			continue
 		}
-		ts := timeScales[refTraf.trackID]
-		if ts == 0 {
-			ts = 90000
+		if v.isSync {
+			keyframe = i
 		}
-		if refTraf.decodeTime+uint64(refTraf.duration) <= tickAt(start, ts) {
-			continue
-		}
-		overlap = i
-		break
-	}
-	if overlap < 0 {
-		return len(fragments)
-	}
-	for i := overlap; i >= 0; i-- {
-		if t := fragments[i].traf(videoTrackID); t != nil {
-			if t.isSync {
-				return i
+		if v.decodeTime+uint64(v.duration) > tick {
+			if keyframe >= 0 {
+				return withLeadingAudio(fragments, keyframe, videoTrackID)
 			}
-			continue
+			return withLeadingAudio(fragments, i, videoTrackID)
 		}
 	}
-	return overlap
+	return len(fragments)
 }
 
-// TrimMP4ToWriter writes a trimmed fMP4 starting at the given offset to w.
-// This is used for HTTP playback so the browser receives video starting at
-// the requested position without needing client-side seeking.
-func TrimMP4ToWriter(inputPath string, w io.Writer, start time.Duration) error {
-	in, err := os.Open(inputPath)
-	if err != nil {
-		return err
+// A gap in audio can flush one or more runs while the corresponding
+// video is still buffered. The previous GOP ends at its last picture.
+func withLeadingAudio(fragments []fragment, first int, videoID uint32) int {
+	for first > 0 && fragments[first-1].traf(videoID) == nil {
+		first--
 	}
-	defer in.Close()
-
-	initBoxes, fragments, trackTimeScales, err := indexFile(in)
-	if err != nil {
-		return fmt.Errorf("index file: %w", err)
-	}
-
-	// Copy init segment boxes (ftyp, moov)
-	for _, loc := range initBoxes {
-		if _, err := in.Seek(loc.offset, io.SeekStart); err != nil {
-			return err
-		}
-		if _, err := io.CopyN(w, in, loc.size); err != nil {
-			return err
-		}
-	}
-
-	videoTrackID := findVideoTrack(fragments, trackTimeScales)
-
-	// Copy fragments from the start offset onward
-	var newSeqNum uint32 = 1
-	firstIdx := firstFragmentForStart(fragments, videoTrackID, trackTimeScales, start)
-	origin, originTS := trimTimelineOrigin(fragments, firstIdx, videoTrackID, trackTimeScales)
-	for i, frag := range fragments {
-		if i < firstIdx {
-			continue
-		}
-		if refTrafForWindow(&frag, videoTrackID) == nil {
-			continue
-		}
-
-		if err := copyFragmentAdjusted(in, w, frag, newSeqNum, adjustedFragmentTimes(frag, trackTimeScales, origin, originTS, 0)); err != nil {
-			return fmt.Errorf("copy fragment: %w", err)
-		}
-		newSeqNum++
-	}
-
-	return nil
+	return first
 }
 
 // fmp4Index accumulates the structure indexFile reports while the box walk is
@@ -713,40 +652,6 @@ func (ws *writeSeeker) Seek(offset int64, whence int) (int64, error) {
 	return int64(newPos), nil
 }
 
-// findVideoTrack identifies the video track ID from fragments and timescales.
-// It picks the track with the highest timescale (video is typically 90000),
-// falling back to the track present in the most fragments.
-func findVideoTrack(fragments []fragment, trackTimeScales map[uint32]uint32) uint32 {
-	// Try highest timescale first
-	var bestID uint32
-	var bestTS uint32
-	for id, ts := range trackTimeScales {
-		if ts > bestTS {
-			bestTS = ts
-			bestID = id
-		}
-	}
-	if bestID != 0 {
-		return bestID
-	}
-
-	// Fallback: track present in the most fragments
-	counts := make(map[uint32]int)
-	for _, f := range fragments {
-		for _, tr := range f.trafs {
-			counts[tr.trackID]++
-		}
-	}
-	var maxCount int
-	for id, c := range counts {
-		if c > maxCount {
-			maxCount = c
-			bestID = id
-		}
-	}
-	return bestID
-}
-
 // patchMoof modifies mfhd.SequenceNumber and each traf's tfdt.BaseMediaDecodeTime
 // in raw moof bytes. Each traf is patched with the baseTime for its own trackID,
 // so video and audio timelines stay independent after rebasing.
@@ -856,12 +761,25 @@ func readRecordingInit(f io.ReaderAt) (*fmp4.Init, int64, error) {
 	return &init, end, nil
 }
 
-// Use one origin for every track. Summing sample durations independently would
-// erase RTP loss gaps and move late-starting audio to the beginning of a clip.
+// Start at the earliest sample through the first picture. Clamping an
+// earlier AAC run to the picture would shorten the gap to the next run.
+// Keep the origin in video ticks so it shares the clock of the join offset.
 func trimTimelineOrigin(fragments []fragment, first int, videoID uint32, scales map[uint32]uint32) (uint64, uint32) {
+	videoTS := scales[videoID]
+	origin := uint64(math.MaxUint64)
 	for i := first; i < len(fragments); i++ {
-		if tr := fragments[i].traf(videoID); tr != nil {
-			return tr.decodeTime, scales[videoID]
+		for _, tr := range fragments[i].trafs {
+			ts := uint64(scales[tr.trackID])
+			if ts == 0 {
+				continue
+			}
+			// Round up here because adjustedFragmentTimes rounds down
+			// when converting back to the audio clock.
+			tick := (tr.decodeTime*uint64(videoTS) + ts - 1) / ts
+			origin = min(origin, tick)
+		}
+		if fragments[i].traf(videoID) != nil {
+			return origin, videoTS
 		}
 	}
 	return 0, 90000

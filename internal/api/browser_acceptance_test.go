@@ -15,10 +15,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/bluenviron/mediacommon/v2/pkg/formats/mp4/codecs"
+	"github.com/bluenviron/mediacommon/v2/pkg/formats/pmp4"
+	"github.com/pion/rtp"
+
 	"github.com/rvben/vedetta/internal/auth"
 	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/recording"
+	"github.com/rvben/vedetta/internal/rtsp"
 	"github.com/rvben/vedetta/internal/storage"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -39,7 +46,12 @@ func TestBrowserAcceptanceServer(t *testing.T) {
 	srv := New(config.APIConfig{Exposure: "lan", Host: "127.0.0.1"}, nil, db)
 	mgr := camera.NewManager(nil, nil, config.MotionConfig{}, nil, nil, nil, nil, "", 85, config.RecordingConfig{}, nil, nil, nil, nil)
 	rec := recording.New(config.RecordingConfig{Path: dir}, config.EventConfig{RetainDays: 90}, nil, db, nil, "", "", nil)
-	srv.SetSubsystems(mgr, rec, nil, nil, nil, dir, nil, nil, config.WebRTCConfig{})
+	hub := rtsp.NewHub(t.Context())
+	t.Cleanup(hub.Close)
+	sendPictures := seedLiveCamera(t, mgr, hub)
+	srv.SetSubsystems(mgr, rec, hub, nil, nil, dir, nil, nil, config.WebRTCConfig{})
+	t.Cleanup(srv.hls.Close)
+	t.Cleanup(srv.mse.Close)
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +164,9 @@ func TestBrowserAcceptanceServer(t *testing.T) {
 			return
 		}
 		handler.ServeHTTP(w, r)
+		if r.URL.Path == "/api/cameras/live_test/mse/ws" {
+			sendPictures()
+		}
 	})
 	listener, err := net.Listen("tcp", "127.0.0.1:4175")
 	if err != nil {
@@ -192,5 +207,59 @@ func seedBrowserRecordings(t *testing.T, srv *Server, db *storage.DB) {
 			t.Fatal(err)
 		}
 		seedSegment(t, db, "seek", path, start, start.Add(duration), int64(len(data)))
+	}
+}
+
+// Each connection gets a short burst of pictures, then the source goes
+// silent while the production WebSocket stays open.
+func seedLiveCamera(t *testing.T, mgr *camera.Manager, hub *rtsp.Hub) func() {
+	t.Helper()
+	file, err := os.Open("../../e2e/fixtures/clip.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var movie pmp4.Presentation
+	if err := movie.Unmarshal(file); err != nil {
+		t.Fatal(err)
+	}
+	track := movie.Tracks[0]
+	codec := track.Codec.(*codecs.H264)
+	cam := camera.NewTestCamera("live_test")
+	cam.SetTestOnline(true)
+	mgr.RegisterForTest(cam)
+	src := rtsp.NewSource(cam.RecordURL())
+	src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", ClockRate: 90000, IsVideo: true, SPS: codec.SPS, PPS: codec.PPS})
+	hub.SetSourceForTest(cam.RecordURL(), src)
+
+	enc := rtph264.Encoder{PayloadType: 96, PacketizationMode: 1}
+	if err := enc.Init(); err != nil {
+		t.Fatal(err)
+	}
+	var packets []*rtp.Packet
+	var dts int64
+	for _, sample := range track.Samples {
+		payload, err := sample.GetPayload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var unit h264.AVCC
+		if err := unit.Unmarshal(payload); err != nil {
+			t.Fatal(err)
+		}
+		frame, err := enc.Encode(unit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range frame {
+			p.Timestamp = uint32((dts + int64(sample.PTSOffset)) * 90000 / int64(track.TimeScale))
+		}
+		packets = append(packets, frame...)
+		dts += int64(sample.Duration)
+	}
+	return func() {
+		for _, pkt := range packets {
+			src.SimulateVideoRTPForTest(pkt)
+		}
 	}
 }

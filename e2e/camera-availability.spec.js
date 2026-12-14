@@ -130,3 +130,55 @@ test('status API failure is not blamed on the camera', async ({ page }) => {
   await expect(page.getByText('Vedetta couldn’t check this camera.')).toBeVisible();
   await expect(page.getByText('Camera offline')).toHaveCount(0);
 });
+
+test('MSE waits for a picture before claiming live video', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Requires the MSE live path');
+  await page.clock.install();
+  const mocked = await mockCameraPage(page, { online: true, sleeping: false });
+  await page.routeWebSocket('**/api/cameras/test/mse/ws', socket => {
+    socket.send('video/mp4; codecs="avc1.64000c"');
+  });
+  await page.goto('/camera.html?name=test');
+  await expect(page.locator('#live-video')).toHaveAttribute('src', /^blob:/);
+  await expect(page.locator('#vc-time')).toHaveText('Loading…', { timeout: 1000 });
+  await expect(page.locator('#btn-go-live')).not.toHaveClass(/is-live/);
+  await expect(page.locator('#stream-connecting')).toBeVisible();
+  await page.clock.fastForward(7000);
+  await expect.poll(() => mocked.liveRequests.some(url => url.endsWith('/webrtc/offer'))).toBe(true);
+});
+
+for (const stage of ['handshake', 'status check']) {
+  test('opening a recording cancels a pending MSE ' + stage, async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Requires the MSE live path');
+    await page.clock.install();
+    await mockCameraPage(page, { online: true, sleeping: false });
+    // Keep playback loading so a failed playlist cannot return us to live.
+    await page.route('**/playback.m3u8?*', () => {});
+    let connections = 0;
+    let closed = false;
+    await page.routeWebSocket('**/api/cameras/test/mse/ws', ws => {
+      connections++;
+      ws.onClose(() => { closed = true; });
+    });
+    await page.goto('/camera.html?name=test');
+    await expect.poll(() => connections).toBe(1);
+
+    let status;
+    if (stage === 'status check') {
+      await page.route('**/api/cameras/test', route => { status = route; });
+      await page.clock.fastForward(11000);
+      await expect.poll(() => !!status).toBe(true);
+    }
+    await page.evaluate(() => window.startPlayback(new Date()));
+    await expect.poll(() => closed, { timeout: 1500 }).toBe(true);
+    if (status) {
+      const received = page.waitForResponse('**/api/cameras/test');
+      await status.fulfill({ json: { online: true, sleeping: false } });
+      await (await received).finished();
+      await page.clock.runFor(1500);
+    }
+    await expect(page.locator('#playback-badge')).toBeVisible();
+    await expect(page.locator('#live-reconnecting')).toBeHidden();
+    expect(connections).toBe(1);
+  });
+}

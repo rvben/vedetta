@@ -173,3 +173,35 @@ test('a real saved doorbell ring is acknowledged and its evidence survives endin
   const ring = await (await page.request.get('/api/events/browser-ring')).json();
   expect(ring.answered_by).toBe('admin');
 });
+
+test('a silent MSE connection recovers after the last buffered picture', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium-desktop', 'One viewer drives the shared live fixture');
+  await signIn(page);
+  await page.clock.install();
+  const clients = [];
+  page.on('websocket', socket => {
+    if (socket.url().endsWith('/live_test/mse/ws')) clients.push(socket);
+  });
+  await page.goto('/camera.html?name=live_test');
+  const video = page.locator('#live-video');
+  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0.25);
+  await expect(video).toHaveJSProperty('videoWidth', 320);
+  const source = await video.getAttribute('src');
+  await expect(page.locator('#stream-connecting')).toBeHidden();
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+
+  await page.keyboard.press('Space');
+  await expect(video).toHaveJSProperty('paused', true);
+  await page.clock.fastForward(10000);
+  await expect(video).toHaveAttribute('src', source);
+  expect(clients).toHaveLength(1);
+  await page.keyboard.press('Space');
+
+  await expect.poll(() => clients.length, { timeout: 14000 }).toBe(2);
+  expect(clients[0].isClosed()).toBe(true);
+  await expect.poll(() => video.evaluate((v, old) =>
+    v.currentSrc.startsWith('blob:') && v.currentSrc !== old && v.currentTime > 0.25 &&
+    v.getVideoPlaybackQuality().totalVideoFrames > 1, source)).toBe(true);
+  await expect(page.locator('#stream-connecting')).toBeHidden();
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+});

@@ -8,7 +8,8 @@ let peerConnection = null;
 let mseWebSocket = null;
 let mseMediaSource = null;
 let mseBlobURL = null;
-let mseWatchdogTimer = null; // detects a silently-black MSE stream (iPhone Safari)
+let stopMSEWatch = null;
+let mseHasDecodedFrame = false;
 let webrtcWatchdogTimer = null; // detects WebRTC that signals OK but never delivers frames
 let webRTCIceServersPromise = null; // one page-scoped ICE config request, prewarmed during camera status lookup
 let mjpegWatchdogTimer = null; // polls for the first decoded MJPEG frame (load event is unreliable)
@@ -722,13 +723,6 @@ function clearMSEOfflineTimer() {
   }
 }
 
-function clearMSEWatchdog() {
-  if (mseWatchdogTimer) {
-    clearTimeout(mseWatchdogTimer);
-    mseWatchdogTimer = null;
-  }
-}
-
 function clearWebRTCWatchdog() {
   if (webrtcWatchdogTimer) {
     clearTimeout(webrtcWatchdogTimer);
@@ -1003,6 +997,7 @@ function hideLiveReconnecting() {
 // a transport genuinely confirms live video, or when the user manually
 // retries. An online camera is worth retrying indefinitely; that is the whole
 // point of "degrade without dead-ending".
+var degradedStatusSeq = 0;
 var degradedRetryTimer = null;
 var degradedRetryAttempt = 0;
 var DEGRADED_RETRY_MAX_MS = 15000;
@@ -1022,10 +1017,11 @@ function clearDegradedRetry() {
   resetDegradedBackoff();
 }
 
-// Cancel only the pending retry timer without resetting the backoff counter.
+// Invalidate pending status replies and retries without resetting the backoff.
 // Use in stopStream() so a self-heal restart discards any stale timer but
 // keeps the accumulated backoff progression intact.
 function cancelDegradedRetry() {
+  degradedStatusSeq++;
   if (degradedRetryTimer) {
     clearTimeout(degradedRetryTimer);
     degradedRetryTimer = null;
@@ -1037,9 +1033,11 @@ function cancelDegradedRetry() {
 // plus a scheduled retry; down (or status unknown) -> honest "Camera
 // offline".
 function enterDegradedState(name) {
+  var seq = ++degradedStatusSeq;
   fetch('/api/cameras/' + encodeURIComponent(name))
     .then(function(r) { return r.ok ? r.json() : null; })
     .then(function(data) {
+      if (seq !== degradedStatusSeq) return;
       var apiOnline = data && typeof data.online === 'boolean' ? data.online : null;
       var apiSleeping = data && typeof data.sleeping === 'boolean' ? data.sleeping : null;
       var overlay = liveOverlayState({ apiOnline: apiOnline, apiSleeping: apiSleeping });
@@ -1053,6 +1051,7 @@ function enterDegradedState(name) {
       }
     })
     .catch(function() {
+      if (seq !== degradedStatusSeq) return;
       clearDegradedRetry();
       showCameraIdleState(name, 'unavailable', null);
       startCameraAvailabilityWatch(name);
@@ -1387,6 +1386,63 @@ function retryStream() {
   startLiveStream();
 }
 
+// Audio and the media clock can advance while the picture is frozen. Keep
+// one deadline per connection and move it only on a frame or viewer resume.
+function watchMSEVideo(video, ws, onFirstFrame, onStall) {
+  var lastFrameAt = performance.now();
+  var frameID = null;
+  var timer = setTimeout(check, MSE_WATCHDOG_TIMEOUT_MS);
+
+  function resetDeadline() {
+    lastFrameAt = performance.now();
+  }
+
+  function check() {
+    if (ws !== mseWebSocket) return;
+    if (document.hidden || userPaused || videoScrubbing ||
+        (video.paused && !video.error && !video.ended && video.readyState >= 2)) {
+      resetDeadline();
+    }
+    var remaining = MSE_WATCHDOG_TIMEOUT_MS - (performance.now() - lastFrameAt);
+    if (remaining > 0) timer = setTimeout(check, remaining);
+    else onStall();
+  }
+
+  function frame() {
+    if (ws !== mseWebSocket) return;
+    resetDeadline();
+    if (!mseHasDecodedFrame) {
+      mseHasDecodedFrame = true;
+      onFirstFrame();
+    }
+    if (video.requestVideoFrameCallback) frameID = video.requestVideoFrameCallback(frame);
+  }
+
+  var lastFrameCount = 0;
+  function legacyFrame() {
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    if (video.getVideoPlaybackQuality) {
+      var quality = video.getVideoPlaybackQuality();
+      var count = quality.totalVideoFrames - quality.droppedVideoFrames;
+      if (count <= lastFrameCount) return;
+      lastFrameCount = count;
+    }
+    frame();
+  }
+
+  if (video.requestVideoFrameCallback) frameID = video.requestVideoFrameCallback(frame);
+  else video.addEventListener('timeupdate', legacyFrame);
+  document.addEventListener('visibilitychange', resetDeadline);
+  video.addEventListener('play', resetDeadline);
+  return function() {
+    clearTimeout(timer);
+    if (frameID !== null) video.cancelVideoFrameCallback(frameID);
+    video.removeEventListener('timeupdate', legacyFrame);
+    document.removeEventListener('visibilitychange', resetDeadline);
+    video.removeEventListener('play', resetDeadline);
+  };
+}
+
 function startMSE() {
   var name = getCameraName();
   if (!name) return;
@@ -1417,8 +1473,7 @@ function startMSE() {
   // the camera is likely offline or the stream endpoint is unavailable.
   clearMSEOfflineTimer();
   mseOfflineTimer = setTimeout(function() {
-    if (currentStream === null) {
-      // No stream established yet — show offline state.
+    if (ws === mseWebSocket && !initReceived) {
       cleanupMSE();
       enterDegradedState(name);
     }
@@ -1435,7 +1490,14 @@ function startMSE() {
   var queue = [];
   var initReceived = false;
 
+  function reconnect() {
+    stopStream();
+    showStreamConnecting('MSE');
+    mseAutoReconnect();
+  }
+
   ws.onmessage = function(event) {
+    if (ws !== mseWebSocket) return;
     // First message is text: codec MIME type string
     if (!initReceived && typeof event.data === 'string') {
       initReceived = true;
@@ -1462,11 +1524,13 @@ function startMSE() {
       hide('live-mjpeg');
 
       mediaSource.addEventListener('sourceopen', function() {
+        if (ws !== mseWebSocket) return;
         try {
           sourceBuffer = mediaSource.addSourceBuffer(codecStr);
           sourceBuffer.mode = 'segments';
 
           sourceBuffer.addEventListener('updateend', function() {
+            if (ws !== mseWebSocket) return;
             // Drain one queued segment at a time (appendBuffer is async)
             if (queue.length > 0 && !sourceBuffer.updating) {
               sourceBuffer.appendBuffer(queue.shift());
@@ -1495,43 +1559,21 @@ function startMSE() {
       });
 
       currentStream = 'mse';
-      mseReconnectAttempts = 0;
-      resetDegradedBackoff();
-      // Keep the snapshot backdrop visible until the first decoded video frame
-      // arrives so the user sees the last-known image rather than a black void
-      // during the codec-to-first-frame window. loadeddata fires once the
-      // browser has decoded enough data to present the first frame.
-      var mseSnapshotCleared = false;
-      function clearMseSnapshotBackdrop() {
-        if (mseSnapshotCleared) return;
-        mseSnapshotCleared = true;
+      stopMSEWatch = watchMSEVideo(video, ws, function() {
+        mseReconnectAttempts = 0;
+        resetDegradedBackoff();
+        hideStreamConnecting();
         if (viewport) { viewport.style.backgroundImage = ''; viewport.classList.remove('live-snapshot-fallback'); }
-      }
-      video.addEventListener('loadeddata', function onMseFirstFrame() {
-        video.removeEventListener('loadeddata', onMseFirstFrame);
-        clearMseSnapshotBackdrop();
-      }, { once: true });
-      hideStreamConnecting();
+        updatePauseUI();
+      }, function() {
+        if (mseHasDecodedFrame) reconnect();
+        else startWebRTC();
+      });
       updateStreamButtons();
       updateMuteButton(codecStr.indexOf('mp4a') !== -1);
       startMSEStats();
       attachAutoplayBlockedDetector(video);
       requestMutedAutoplay(video);
-
-      // Some browsers (notably iPhone Safari in desktop-website mode) accept
-      // the MSE pipeline but never decode a frame, leaving a silently-black
-      // video. If no real frame dimensions appear within the timeout, treat
-      // MSE as failed and fall through to WebRTC.
-      clearMSEWatchdog();
-      mseWatchdogTimer = setTimeout(function() {
-        var v = el('live-video');
-        if (currentStream === 'mse' && v && v.videoWidth === 0 && v.videoHeight === 0) {
-          console.warn('MSE produced no video frames, falling back to WebRTC');
-          cleanupMSE();
-          clearMseSnapshotBackdrop();
-          startWebRTC();
-        }
-      }, MSE_WATCHDOG_TIMEOUT_MS);
       return;
     }
 
@@ -1583,11 +1625,9 @@ function startMSE() {
   };
 
   ws.onclose = function() {
+    if (ws !== mseWebSocket) return;
     if (currentStream === 'mse') {
-      // Stream had connected then dropped — reconnect, eventually cascading
-      // to WebRTC if reconnects are exhausted.
-      cleanupMSE();
-      mseAutoReconnect();
+      reconnect();
     } else {
       // Socket closed before the codec handshake: the MSE endpoint never
       // became usable (e.g. a proxy that refuses the WebSocket upgrade).
@@ -1603,8 +1643,11 @@ function startMSE() {
 
 function cleanupMSE() {
   clearMSEOfflineTimer();
-  clearMSEWatchdog();
+  if (stopMSEWatch) stopMSEWatch();
+  stopMSEWatch = null;
+  mseHasDecodedFrame = false;
   if (mseWebSocket) {
+    mseWebSocket.onmessage = null;
     mseWebSocket.onclose = null;
     mseWebSocket.close();
     mseWebSocket = null;
@@ -2181,7 +2224,7 @@ function updatePauseUI() {
   // Update LIVE button state (never "live" during playback)
   var liveBtn = el('btn-go-live');
   if (liveBtn) {
-    var atLive = !playbackMode && !userPaused && !isBehindLive();
+    var atLive = !playbackMode && !userPaused && !waitingForLiveVideo() && !isBehindLive();
     liveBtn.classList.toggle('is-live', atLive);
   }
 
@@ -2227,11 +2270,13 @@ function updateVideoProgress() {
 
   var active = video && !video.classList.contains('hidden');
   var win = active ? videoSeekWindow(video) : null;
-  if (!win) {
+  var waiting = !playbackMode && waitingForLiveVideo();
+  if (!win || waiting) {
     input.disabled = true;
     played.style.width = active ? '100%' : '0%';
     buffered.style.width = active ? '100%' : '0%';
-    time.textContent = playbackMode ? 'Loading…' : 'Live';
+    time.textContent = playbackMode || waiting ? 'Loading…' : 'Live';
+    input.setAttribute('aria-valuetext', time.textContent);
     return;
   }
 
@@ -2254,11 +2299,6 @@ function updateVideoProgress() {
     input.setAttribute('aria-valuetext', wallLabel ? 'Recording at ' + wallLabel : 'Recording position');
   } else {
     var behind = Math.max(0, win.end - current);
-    if (currentStream === 'hls' && !nativeHLSHasDecodedFrame) {
-      time.textContent = 'Loading…';
-      input.setAttribute('aria-valuetext', 'Waiting for live video');
-      return;
-    }
     var atLive = currentStream === 'hls'
       ? liveHlsPositionIsLive(behind, nativeHLSTargetDuration, nativeHLSHasDecodedFrame)
       : behind <= liveEdgeToleranceSeconds();
@@ -2309,10 +2349,14 @@ function initVideoScrubber() {
   video.addEventListener('loadedmetadata', updateVideoProgress);
 }
 
+function waitingForLiveVideo() {
+  return !currentStream || (currentStream === 'mse' && !mseHasDecodedFrame) ||
+    (currentStream === 'hls' && !nativeHLSHasDecodedFrame);
+}
+
 function isBehindLive() {
   var video = el('live-video');
   if (!video || video.classList.contains('hidden')) return false;
-  if (currentStream === 'hls' && !nativeHLSHasDecodedFrame) return true;
   var win = videoSeekWindow(video);
   if (!win) return false;
   return (win.end - video.currentTime) > liveEdgeToleranceSeconds();
@@ -3666,9 +3710,8 @@ function startPlayback(timestamp, opts) {
   // the chain in onended fetches the next window.
   var url = '/api/cameras/' + encodeURIComponent(name) + '/playback.m3u8?start=' + encodeURIComponent(isoStr) + '&duration=3600';
 
-  if (currentStream) {
-    stopStream();
-  }
+  // A pending handshake or scheduled reconnect also owns the video element.
+  stopStream();
   cleanupPlaybackHls();
 
   var video = el('live-video');
@@ -3848,9 +3891,7 @@ function updatePlaybackUI() {
   var btnBoxes = el('btn-boxes');
   if (btnBoxes) btnBoxes.classList.toggle('hidden', playbackMode || !boxOverlayState.canvas);
 
-  // Grey out the LIVE button in video controls during playback
-  var goLiveBtn = el('btn-go-live');
-  if (goLiveBtn) goLiveBtn.classList.toggle('is-live', !playbackMode);
+  updatePauseUI();
 }
 
 function updatePlayheadForPlayback(currentTime) {

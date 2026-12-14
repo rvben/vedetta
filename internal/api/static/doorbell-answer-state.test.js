@@ -24,14 +24,6 @@ test('listening is preferred by default with an honest autoplay fallback', () =>
   });
 });
 
-test('video is only declared stalled when visible frames exceed the watchdog budget', () => {
-  assert.equal(model.isVideoStalled(1000, 8999, 8000), false);
-  assert.equal(model.isVideoStalled(1000, 9000, 8000), true);
-  assert.equal(model.isVideoStalled(1000, 20000, 8000, true), false);
-  assert.equal(model.isVideoStalled(Number.NaN, 20000, 8000), false);
-  assert.equal(model.isVideoStalled(20000, 1000, 8000), false);
-});
-
 test('a stalled live view has one bounded automatic recovery path', () => {
   assert.equal(model.nextVideoStallAction('webrtc'), 'hls');
   assert.equal(model.nextVideoStallAction('hls'), 'error');

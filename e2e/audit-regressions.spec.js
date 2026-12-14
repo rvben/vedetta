@@ -87,6 +87,8 @@ test('doorbell answer explains unavailable media, retries, and ends safely', asy
   await expect(page.locator('#doorstep-error')).toBeVisible();
   await page.getByRole('button', { name: 'End', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Conversation ended' })).toBeVisible();
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.locator('#doorstep-retry')).not.toBeFocused();
   await expect(page.getByRole('link', { name: 'Back to cameras' })).toBeVisible();
 });
 

@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { answerWebRTC } = require('./support/webrtc.cjs');
 
 async function mockCameraPage(page, initialStatus) {
   let status = { name: 'test', ...initialStatus };
@@ -287,51 +288,7 @@ async function serveWebRTC(page, { audio = false, preferWebRTC = true } = {}) {
   const status = { online: true, sleeping: false };
   if (preferWebRTC) status.cry = { enabled: true };
   const camera = await mockCameraPage(page, status);
-  await page.route('**/api/cameras/test/webrtc/offer', async route => {
-    const answer = await page.evaluate(async ({ offer, audio }) => {
-      const peer = new RTCPeerConnection({ iceServers: [] });
-      await peer.setRemoteDescription(offer);
-      const canvas = document.createElement('canvas');
-      const context = canvas.getContext('2d');
-      let count = 0;
-      setInterval(() => {
-        context.fillStyle = count++ % 2 ? 'red' : 'blue';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-      }, 100);
-      const stream = canvas.captureStream(10);
-      const sender = peer.addTrack(stream.getVideoTracks()[0], stream);
-      // Replacing a track with null can still send one black frame per
-      // second. Stop encoding video while leaving the peer connected.
-      window.freezePicture = async () => {
-        const params = sender.getParameters();
-        for (const encoding of params.encodings) encoding.active = false;
-        await sender.setParameters(params);
-      };
-      if (audio) {
-        const sound = new AudioContext();
-        const dest = sound.createMediaStreamDestination();
-        const tone = sound.createOscillator();
-        tone.connect(dest);
-        tone.start();
-        const audioSender = peer.addTrack(dest.stream.getAudioTracks()[0], stream);
-        window.audioPackets = async () => {
-          const stats = await audioSender.getStats();
-          return [...stats.values()].find(s => s.type === 'outbound-rtp')?.packetsSent;
-        };
-        window.startAudio = () => sound.resume();
-      }
-      await peer.setLocalDescription(await peer.createAnswer());
-      if (peer.iceGatheringState !== 'complete') {
-        await new Promise(resolve => {
-          peer.onicegatheringstatechange = () => {
-            if (peer.iceGatheringState === 'complete') resolve();
-          };
-        });
-      }
-      return peer.localDescription.toJSON();
-    }, { offer: route.request().postDataJSON(), audio });
-    await route.fulfill({ json: answer });
-  });
+  await answerWebRTC(page, '**/api/cameras/test/webrtc/offer', { audio });
   return camera;
 }
 

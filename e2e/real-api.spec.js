@@ -286,3 +286,22 @@ test('compact camera actions stay clear of status and captions at 320px', async 
   await page.reload();
   await expect(tile.locator('.cam-pin')).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('doorbell falls back to playable HLS when WebRTC fails', async ({ page, browserName }) => {
+  test.skip(browserName === 'webkit', 'Native WebKit playlist requests can bypass browser routing');
+  await signIn(page);
+  await page.route('**/api/cameras/doorbell/webrtc/offer?quality=low', route => route.fulfill({ status: 503 }));
+  // Supply an authenticated fMP4 playlist and real segments without a live camera.
+  await page.route('**/api/cameras/doorbell/live.m3u8?quality=low', async route => {
+    const response = await page.request.get('/api/cameras/seek/playback.m3u8?start=2026-06-10T12:00:00Z&duration=3600');
+    expect(response.ok()).toBe(true);
+    await route.fulfill({ response });
+  });
+  await page.goto('/doorbell-answer.html?camera=doorbell');
+  const video = page.locator('#doorstep-video');
+  await expect(page.locator('#doorstep-live-label')).toHaveText('LIVE', { timeout: 10000 });
+  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0.25);
+  await page.getByRole('button', { name: 'End', exact: true }).click();
+  await expect(video).toHaveJSProperty('paused', true);
+  await expect(video).not.toHaveAttribute('src');
+});

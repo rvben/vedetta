@@ -45,12 +45,6 @@
     return true;
   }
 
-  function isVideoStalled(lastFrameAt, now, timeout, hidden = false) {
-    if (hidden || !Number.isFinite(lastFrameAt) || !Number.isFinite(now) || !Number.isFinite(timeout)) return false;
-    if (timeout <= 0 || now < lastFrameAt) return false;
-    return now - lastFrameAt >= timeout;
-  }
-
   function nextVideoStallAction(transport) {
     return transport === 'webrtc' ? 'hls' : 'error';
   }
@@ -79,7 +73,6 @@
     controls,
     defaultListening,
     endedCopy,
-    isVideoStalled,
     listenPresentation,
     manualEndedCopy,
     nextVideoStallAction,

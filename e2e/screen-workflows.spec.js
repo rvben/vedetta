@@ -288,3 +288,103 @@ test('health explains unavailable cry recognition and recording audio without bl
   await expect(page.locator('#conn-label')).toHaveText('Connected');
   await expect(page.locator('#system-issues')).toBeHidden();
 });
+
+test('quick navigation searches destinations and cameras without taking over text input', async ({ page }) => {
+  await page.goto('/settings.html');
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('searchbox', { name: 'Find a command' });
+  await expect(search).toBeFocused();
+  await search.fill('doorbell');
+  await search.press('Enter');
+  await expect(page).toHaveURL(/doorbell\.html$/);
+  await expect(page.locator('#shortcut-trigger')).toBeAttached();
+  await page.keyboard.press('Meta+k');
+  await search.fill('front door');
+  await expect(page.locator('.shortcut-row:visible')).toHaveCount(1);
+  await search.press('Enter');
+  await expect(page).toHaveURL(/camera\.html\?name=front_door$/);
+  await expect(page.locator('#shortcut-trigger')).toBeAttached();
+  await page.keyboard.press('?');
+  await search.press(']');
+  await expect(search).toHaveValue(']');
+  await search.press('Escape');
+  await expect(page.locator('#shortcut-modal')).toBeHidden();
+});
+
+test('camera shortcuts skip unavailable streams and respect browser shortcuts', async ({ page }) => {
+  await page.route('**/api/cameras', route => route.fulfill({ json: { items: [
+    { name: 'west', online: true }, { name: 'front_door', online: true },
+    { name: 'garage', sleeping: true }, { name: 'east', online: true },
+  ] } }));
+  await page.goto('/camera.html?name=front_door');
+  await expect(page.locator('#camera-links a')).toHaveCount(3);
+  await page.keyboard.press('Control+f');
+  expect(await page.evaluate(() => !!document.fullscreenElement)).toBe(false);
+  await page.keyboard.press(']');
+  await expect(page).toHaveURL(/name=east$/);
+  await expect(page.locator('#camera-links a')).toHaveCount(3);
+  // Some keyboard layouts produce brackets only with Option or AltGr.
+  await page.locator('body').dispatchEvent('keydown', { key: '[', altKey: true });
+  await expect(page).toHaveURL(/name=front_door$/);
+});
+
+test('camera swipe ignores vertical scrolling, controls and cancelled gestures', async ({ page }) => {
+  await page.route('**/api/cameras', route => route.fulfill({ json: { items: [
+    { name: 'front_door', online: true }, { name: 'east', online: true },
+  ] } }));
+  await page.goto('/camera.html?name=front_door');
+  await expect(page.locator('#camera-links a')).toHaveCount(1);
+  async function swipe(selector, y, cancel = false) {
+    await page.locator(selector).evaluate((target, { y, cancel }) => {
+      for (const [type, x, top] of [['touchstart', 210, 80], [cancel ? 'touchcancel' : 'touchend', 90, y]]) {
+        const point = { clientX: x, clientY: top };
+        const event = new Event(type, { bubbles: true });
+        target.dispatchEvent(Object.assign(event, { touches: type === 'touchstart' ? [point] : [], changedTouches: [point] }));
+      }
+    }, { y, cancel });
+  }
+  await swipe('#live-viewport', 230);
+  await swipe('#video-controls', 80);
+  await swipe('#live-viewport', 80, true);
+  await expect(page).toHaveURL(/name=front_door$/);
+  await swipe('#live-viewport', 86);
+  await expect(page).toHaveURL(/name=east$/);
+});
+
+test('arrow navigation in the command dialog never moves the camera', async ({ page }) => {
+  let lists = 0;
+  await page.route('**/api/cameras/front_door', route => route.fulfill({ json: {
+    name: 'front_door', ptz: true, online: false, sleeping: true,
+  } }));
+  await page.route('**/api/cameras', route => {
+    lists++;
+    return route.fulfill({ json: { items: [{ name: 'front_door', ptz: true }, { name: 'garden' }] } });
+  });
+  await page.goto('/camera.html?name=front_door');
+  await expect(page.locator('#ptz-controls')).not.toHaveClass(/hidden/);
+  await expect(page.locator('#camera-links a')).toHaveCount(1);
+  expect(lists).toBe(1);
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.commands = [];
+    window.fetch = (url, opts) => {
+      if (String(url).endsWith('/ptz')) window.commands.push(JSON.parse(opts.body).action);
+      return original(url, opts);
+    };
+  });
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('#command-search')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('#shortcut-modal a[href="/events.html"]')).toBeFocused();
+  expect(await page.evaluate(() => window.commands)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#shortcut-modal')).toBeHidden();
+  await page.locator('#shortcut-trigger').focus();
+  await page.keyboard.press('ArrowDown');
+  expect(await page.evaluate(() => window.commands)).toEqual([]);
+  await page.locator('#camera-tools-toggle').click();
+  await expect(page.locator('#ptz-controls')).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  expect(await page.evaluate(() => window.commands)).toEqual(['move', 'stop']);
+});

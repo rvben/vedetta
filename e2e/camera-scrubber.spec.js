@@ -173,3 +173,89 @@ test('returning to the same timeline position refreshes a replaced preview', asy
   expect(await timestamp()).toBe(first);
   await expect(preview).toHaveJSProperty('naturalWidth', 240);
 });
+
+test('timeline previews stay inside the viewport and discard late images on leave', async ({ page }) => {
+  await page.route('**/api/cameras/test/timeline?*', route => route.fulfill({
+    json: { segments: [{ start_time: '2026-08-10T00:00:00Z', end_time: '2026-08-15T00:00:00Z' }], activity: [], events: [] },
+  }));
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let count = 0;
+  await page.route('**/api/cameras/test/thumbnail?*', async route => {
+    if (++count === 2) await gate;
+    await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"/>' });
+  });
+  await page.goto('/camera.html?name=test&t=' + requestedTime.toISOString());
+  const track = page.locator('#timeline-track');
+  const preview = page.locator('.timeline-preview');
+  await track.hover({ position: { x: 2, y: 8 } });
+  await expect(preview).toBeVisible();
+  expect((await preview.boundingBox()).x).toBeGreaterThanOrEqual(0);
+  const pending = page.waitForRequest('**/api/cameras/test/thumbnail?*');
+  await track.hover();
+  await pending;
+  await page.mouse.move(0, 0);
+  const finished = page.waitForEvent('requestfinished', r => r.url().includes('/thumbnail?'));
+  release();
+  await finished;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(preview).toBeHidden();
+});
+
+test('holding the timeline previews without seeking and a fast slide clears the previous frame', async ({ page }) => {
+  await page.route('**/api/cameras/test/timeline?*', route => route.fulfill({
+    json: { segments: [{ start_time: '2026-08-10T00:00:00Z', end_time: '2026-08-15T00:00:00Z' }], activity: [], events: [] },
+  }));
+  await page.route('**/api/cameras/test/thumbnail?*', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"/>',
+  }));
+  await page.goto('/camera.html?name=test&t=' + requestedTime.toISOString());
+  const track = page.locator('#timeline-track');
+  await expect(page.locator('#vc-progress')).toHaveValue('10.25');
+  await track.scrollIntoViewIfNeeded();
+  await track.evaluate(el => {
+    // Keep the slide inside the request throttle even on slow test machines.
+    const now = Date.now();
+    Date.now = () => now;
+    // Synthetic touch pointers have no OS capture target.
+    el.setPointerCapture = () => {};
+    const rect = el.getBoundingClientRect();
+    window.touchAt = (type, fraction) => el.dispatchEvent(new PointerEvent(type, {
+      pointerType: 'touch', pointerId: 7, clientX: rect.left + rect.width * fraction,
+    }));
+    window.touchAt('pointerdown', 0.3);
+  });
+  const preview = page.locator('.timeline-preview');
+  await expect(preview).toBeVisible();
+  const stamp = page.locator('.timeline-cursor-time');
+  const before = await stamp.innerText();
+  expect(await preview.evaluate(el => {
+    window.touchAt('pointermove', 0.6);
+    return el.offsetWidth;
+  })).toBe(0);
+  await expect(stamp).toBeInViewport();
+  await expect(stamp).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
+  expect(await stamp.innerText()).not.toBe(before);
+  await page.evaluate(() => window.touchAt('pointercancel', 0.6));
+  await expect(preview).toBeHidden();
+  await expect(page.locator('#vc-progress')).toHaveValue('10.25');
+});
+
+test('switching cameras during playback preserves the recording instant', async ({ page }) => {
+  await page.route('**/api/cameras', route => route.fulfill({ json: { items: [
+    { name: 'test', online: true }, { name: 'other', online: false },
+  ] } }));
+  await page.goto('/camera.html?name=test&t=' + requestedTime.toISOString());
+  await expect(page.locator('#vc-progress')).toHaveValue('10.25');
+  await expect(page.locator('#camera-links a')).toHaveCount(1);
+  await page.keyboard.press(']');
+  await page.waitForURL(/name=other/);
+  expect(new URL(page.url()).searchParams.get('t')).toBe(requestedTime.toISOString());
+});
+
+test('recording links start as soon as the camera resolves, with no timer gate', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-08-13T10:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-08-13T10:00:01Z'));
+  await page.goto('/camera.html?name=test&t=' + requestedTime.toISOString());
+  await expect(page.locator('#playback-badge')).toBeVisible({ timeout: 2000 });
+});

@@ -780,7 +780,10 @@
           snap.addEventListener('load', function() {
             snap.classList.remove('snapshot-missing');
           });
-          snap.src = '/api/cameras/' + encodeURIComponent(camName) + '/snapshot';
+          // Live startup supplies its own fresh still while the decoder connects.
+          if (!playbackDate && initialState !== 'live') {
+            snap.src = '/api/cameras/' + encodeURIComponent(camName) + '/snapshot';
+          }
           setInterval(function() {
             if (!snap.classList.contains('hidden')) {
               snap.src = '/api/cameras/' + encodeURIComponent(camName) + '/snapshot?t=' + Date.now();
@@ -827,13 +830,12 @@
         // Zones
         initZones();
 
-        initPTZ(camName);
         initViewportPause();
         initDetectionOverlay(camName);
-        initCameraStage(camName, cameraStatus);
+        initCameraStage(camName);
 
         if (playbackDate) {
-          setTimeout(function() { startPlayback(playbackDate); }, 500);
+          startPlayback(playbackDate);
         }
       }
     })();

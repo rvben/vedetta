@@ -3903,19 +3903,14 @@ kbd {
 
 .timeline-cursor-time {
   position: absolute;
-  top: -1.5rem;
-  left: 50%;
+  z-index: 11;
   transform: translateX(-50%);
-  padding: 0.125rem 0.375rem;
-  background: var(--surface-raised);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-xs);
-  font-size: 0.5625rem;
-  font-family: var(--font-mono);
-  font-weight: 600;
-  color: var(--text-primary);
-  white-space: nowrap;
   pointer-events: none;
+  padding: .18rem .45rem;
+  font: 600 .8rem var(--font-mono);
+  background: #080b10f2;
+  color: white;
+  border-radius: 4px;
 }
 
 .timeline-track:hover .timeline-cursor {
@@ -3937,7 +3932,7 @@ kbd {
 
 .timeline-preview-img {
   display: block;
-  width: 240px;
+  width: min(240px, 72vw);
   height: auto;
   border-radius: var(--radius-xs);
 }
@@ -7216,6 +7211,17 @@ kbd {
 #command-search { margin: 1rem 1.25rem 0; width: calc(100% - 2.5rem); flex: none; }
 #command-empty { margin: 1rem 1.25rem; }
 #shortcut-modal { width: min(720px, 94vw); }
+a.shortcut-row { gap: .5rem; border-radius: 5px; padding-inline: .5rem; margin-inline: -.5rem; overflow-wrap: anywhere; min-height: 36px; }
+a.shortcut-row:hover, a.shortcut-row:focus-visible { color: var(--text); background: var(--surface-3); }
+#live-viewport { touch-action: pan-y pinch-zoom; }
+/* A video element can paint black until its first frame. Keep the still
+   above it and below the connecting label until that frame is presented. */
+.live-snapshot-fallback:has(#stream-connecting:not(.hidden)) #live-snapshot {
+  position: absolute;
+  inset: 0;
+  display: block !important;
+  z-index: 1;
+}
 #account-modal { width: min(410px, 94vw); }
 #account-username { font-size: 1.125rem; overflow-wrap: anywhere; }
 #account-logout-btn { color: var(--red) !important; background: var(--surface-2); }

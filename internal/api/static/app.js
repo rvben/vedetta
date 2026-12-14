@@ -193,6 +193,7 @@ function openManagedDialog(dialogValue, backdropValue, initialFocusValue) {
   document.body.classList.add('dialog-open');
 
   requestAnimationFrame(function() {
+    if (!dialog.classList.contains('open') || dialog.contains(document.activeElement)) return;
     var initialFocus = resolveUIElement(initialFocusValue);
     if (!initialFocus || !dialog.contains(initialFocus)) {
       initialFocus = dialog.querySelector('[autofocus], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), a[href]');
@@ -1957,16 +1958,8 @@ function startMjpegMultipart() {
   stopStream();
   showStreamConnecting('MJPEG');
 
-  // Paint the last decoded frame instantly as a viewport background while the
-  // MJPEG multipart stream warms up. The snapshot endpoint serves an
-  // already-decoded in-memory frame, so a real image appears in well under a
-  // second instead of a black void. It is cleared the moment the first live
-  // frame arrives, giving a seamless cutover to the live stream.
+  showSnapshotBackdrop(name);
   var viewport = el('live-viewport');
-  if (viewport) {
-    viewport.style.backgroundImage = 'url(/api/cameras/' + encodeURIComponent(name) + '/snapshot?t=' + Date.now() + ')';
-    viewport.classList.add('live-snapshot-fallback');
-  }
   function clearSnapshotBackground() {
     if (viewport) { viewport.style.backgroundImage = ''; viewport.classList.remove('live-snapshot-fallback'); }
   }
@@ -2472,7 +2465,10 @@ function initViewportPause() {
 function showSnapshotBackdrop(name) {
   var viewport = el('live-viewport');
   if (!viewport) return;
-  viewport.style.backgroundImage = 'url(/api/cameras/' + encodeURIComponent(name) + '/snapshot?t=' + Date.now() + ')';
+  var url = '/api/cameras/' + encodeURIComponent(name) + '/snapshot?t=' + Date.now();
+  var snap = el('live-snapshot');
+  if (snap) snap.src = url;
+  else viewport.style.backgroundImage = 'url(' + url + ')';
   viewport.classList.add('live-snapshot-fallback');
 }
 
@@ -2803,7 +2799,7 @@ function initTimeline() {
   cursor.className = 'timeline-cursor';
   var cursorTime = document.createElement('span');
   cursorTime.className = 'timeline-cursor-time';
-  cursor.appendChild(cursorTime);
+  cursorTime.hidden = true;
   track.appendChild(cursor);
 
   // Add thumbnail preview element (outside track to avoid overflow:hidden clipping)
@@ -2816,19 +2812,14 @@ function initTimeline() {
   preview.appendChild(previewImg);
   var timelineContainer = track.parentElement;
   timelineContainer.style.position = 'relative';
-  timelineContainer.appendChild(preview);
+  timelineContainer.append(preview, cursorTime);
 
   var thumbTimer = null;
   var lastThumbUrl = '';
   var lastThumbTime = 0;
+  var thumbSecond = null;
 
   function requestThumbnail(pct) {
-    if (!isOverSegment(pct)) {
-      preview.style.display = 'none';
-      lastThumbUrl = '';
-      return;
-    }
-
     var totalSec = pctToSec(pct);
     var h = Math.floor(totalSec / 3600);
     var m = Math.floor((totalSec % 3600) / 60);
@@ -2844,14 +2835,14 @@ function initTimeline() {
     var d = new Date(timelineDate);
     d.setHours(h, m, s, 0);
     var url = '/api/cameras/' + encodeURIComponent(name) + '/thumbnail?t=' + encodeURIComponent(d.toISOString());
-    if (url === lastThumbUrl) return;
     lastThumbUrl = url;
-
     previewImg.onload = function() {
+      if (url !== lastThumbUrl) return;
       noteImageLoadSuccess('thumbnail:' + name);
       preview.style.display = '';
     };
     previewImg.onerror = function() {
+      if (url !== lastThumbUrl) return;
       preview.style.display = 'none';
       noteImageLoadFailure('thumbnail:' + name, url);
     };
@@ -2861,41 +2852,53 @@ function initTimeline() {
   }
 
   function handleTrackHover(e) {
-    cursor.style.display = '';
+    cursor.style.display = 'block';
     var rect = track.getBoundingClientRect();
     var pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     cursor.style.left = (pct * 100) + '%';
     var previewX = track.offsetLeft + pct * rect.width;
-    preview.style.left = previewX + 'px';
+    preview.style.left = 'clamp(124px, ' + previewX + 'px, 100% - 124px)';
     var containerH = timelineContainer.offsetHeight;
-    preview.style.bottom = (containerH - track.offsetTop + 4) + 'px';
-    preview.style.top = '';
+    var aboveTrack = containerH - track.offsetTop;
+    preview.style.bottom = (aboveTrack + 30) + 'px';
+    cursorTime.hidden = false;
+    cursorTime.style.bottom = (aboveTrack + 4) + 'px';
+    cursorTime.style.left = 'clamp(44px, ' + previewX + 'px, 100% - 44px)';
     var totalSec = pctToSec(pct);
-    var hh = Math.floor(totalSec / 3600);
-    var mm = Math.floor((totalSec % 3600) / 60);
-    cursorTime.textContent = String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+    cursorTime.textContent = [Math.floor(totalSec / 3600), Math.floor(totalSec / 60) % 60, Math.floor(totalSec % 60)]
+      .map(function(n) { return String(n).padStart(2, '0'); }).join(':');
 
     var overEvent = false;
     if (timelineModel && timelineModel.eventIntervals.length > 0) {
       var tol = TLW.snapTolerance(timelineWin.end - timelineWin.start, track.offsetWidth);
       overEvent = TLW.snapToEvent(timelineModel.eventIntervals, totalSec, tol) !== null;
     }
-    track.style.cursor = overEvent ? 'pointer' : isOverSegment(pct) ? 'pointer' : 'default';
+    var recorded = isOverSegment(pct);
+    track.style.cursor = overEvent || recorded ? 'pointer' : 'default';
 
+    // Invalidate immediately. Only the network request is throttled.
+    var second = recorded ? Math.floor(totalSec) : null;
+    if (second === thumbSecond) return;
+    thumbSecond = second;
+    lastThumbUrl = '';
+    preview.style.display = 'none';
+    clearTimeout(thumbTimer);
+    if (!recorded) return;
     var now = Date.now();
     if (now - lastThumbTime >= 150) {
       lastThumbTime = now;
       requestThumbnail(pct);
     } else {
-      clearTimeout(thumbTimer);
       thumbTimer = setTimeout(function() { lastThumbTime = Date.now(); requestThumbnail(pct); }, 150 - (now - lastThumbTime));
     }
   }
 
   function hideTrackHover() {
     cursor.style.display = 'none';
+    cursorTime.hidden = true;
     preview.style.display = 'none';
     lastThumbUrl = '';
+    thumbSecond = null;
     clearTimeout(thumbTimer);
     track.style.cursor = '';
   }
@@ -2904,7 +2907,8 @@ function initTimeline() {
   // tap (move < threshold)  -> seek    | drag -> pan | two pointers -> pinch zoom
   var DRAG_THRESHOLD = 6; // px before a press becomes a pan
   var pointers = {};      // active pointers by id: { x, startX }
-  var gesture = 'idle';   // 'idle' | 'press' | 'pan' | 'pinch'
+  var gesture = 'idle';   // 'idle' | 'press' | 'preview' | 'pan' | 'pinch'
+  var holdTimer;
   var panLastX = 0;
   var pinchStartDist = 0;
   var pinchStartSpan = 0;
@@ -2917,6 +2921,8 @@ function initTimeline() {
     track.setPointerCapture(e.pointerId);
     pointers[e.pointerId] = { x: e.clientX, startX: e.clientX };
     if (pointerCount() === 2) {
+      clearTimeout(holdTimer);
+      hideTrackHover();
       // Begin pinch.
       var ids = Object.keys(pointers);
       var a = pointers[ids[0]], b = pointers[ids[1]];
@@ -2927,6 +2933,14 @@ function initTimeline() {
     } else if (pointerCount() === 1) {
       gesture = 'press';
       panLastX = e.clientX;
+      if (e.pointerType === 'touch') {
+        holdTimer = setTimeout(function() {
+          if (gesture !== 'press') return;
+          gesture = 'preview';
+          timelineDragging = true;
+          handleTrackHover(e);
+        }, 330);
+      }
     }
     // 3+ pointers: leave the current gesture untouched
   });
@@ -2952,6 +2966,10 @@ function initTimeline() {
       return;
     }
 
+    if (gesture === 'preview') {
+      handleTrackHover(e);
+      return;
+    }
     if (gesture === 'press') {
       if (Math.abs(e.clientX - pointers[e.pointerId].startX) >= DRAG_THRESHOLD) {
         gesture = 'pan';
@@ -2971,13 +2989,14 @@ function initTimeline() {
   });
 
   function endPointer(e) {
-    var wasPress = gesture === 'press';
+    clearTimeout(holdTimer);
+    var wasPress = gesture === 'press' || gesture === 'preview';
     if (track.hasPointerCapture && track.hasPointerCapture(e.pointerId)) {
       track.releasePointerCapture(e.pointerId);
     }
     delete pointers[e.pointerId];
     if (wasPress && pointerCount() === 0) {
-      // A tap (never crossed the drag threshold): seek + commit playback.
+      // Commit a tap or a deliberate hold and slide once, on release.
       // scrubTimeline reads the track rect itself, so it only needs clientX.
       // Do NOT call markUserAdjusted() here: commitSeekToSecond owns seek/live
       // state (it sets followLive=false when entering playback, or restores
@@ -2999,6 +3018,8 @@ function initTimeline() {
   }
   track.addEventListener('pointerup', endPointer);
   track.addEventListener('pointercancel', function(e) {
+    clearTimeout(holdTimer);
+    hideTrackHover();
     if (track.hasPointerCapture && track.hasPointerCapture(e.pointerId)) {
       track.releasePointerCapture(e.pointerId);
     }
@@ -3125,7 +3146,7 @@ function initTimelineHint() {
   if (localStorage.getItem('timeline:hintseen') === '1') { hint.style.display = 'none'; return; }
 
   var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-  hint.textContent = coarse ? 'Pinch to zoom - drag to pan' : 'Scroll to zoom - drag to pan';
+  hint.textContent = coarse ? 'Hold to preview · Drag to pan · Pinch to zoom' : 'Scroll to zoom - drag to pan';
 
   function dismissHint() {
     localStorage.setItem('timeline:hintseen', '1');
@@ -4310,7 +4331,7 @@ function renderRecordingsSummary(data, date) {
     cursor.className = 'rec-coverage-cursor';
     var cursorTime = document.createElement('span');
     cursorTime.className = 'rec-coverage-cursor-time';
-    cursor.appendChild(cursorTime);
+    cursorTime.hidden = true;
     barWrap.appendChild(cursor);
 
     barWrap.addEventListener('mousemove', function(e) {
@@ -4592,11 +4613,31 @@ function closeInlinePlayer() {
 
 // ─── Keyboard Shortcuts ───
 document.addEventListener('keydown', function(e) {
-  // Don't capture when typing in inputs
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
+  if (e.defaultPrevented || e.isComposing || activeManagedDialog() ||
+      e.target.isContentEditable || e.target.closest('input, select, textarea, [role="textbox"]')) return;
+  // Option and AltGr produce brackets on several keyboard layouts.
+  if ((e.key === '[' || e.key === ']') && !e.metaKey && (!e.ctrlKey || e.altKey)) {
+    if (!e.repeat && switchCamera(e.key === ']' ? 1 : -1)) e.preventDefault();
+    return;
+  }
+  if (e.altKey) return;
+  if (e.ctrlKey || e.metaKey) {
+    if (e.shiftKey || !el('shortcut-modal')) return;
+    if (e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openShortcutModal();
+    } else if (/^[1-8]$/.test(e.key)) {
+      e.preventDefault();
+      location.href = destinations[Number(e.key) - 1].href;
+    }
+    return;
+  }
+  if (e.key === ' ' && e.target.closest('a, button, summary, [role="button"]')) return;
 
   switch (e.key) {
     case '?':
+      if (!el('shortcut-modal')) return;
+      e.preventDefault();
       toggleShortcutModal();
       break;
     case 'w':
@@ -4671,29 +4712,6 @@ document.addEventListener('keydown', function(e) {
         returnToLive();
       } else if (currentStream) {
         stopStream();
-      }
-      break;
-    case '1':
-      if (e.ctrlKey || e.metaKey) { e.preventDefault(); location.href = '/'; }
-      break;
-    case '2':
-      if (e.ctrlKey || e.metaKey) { e.preventDefault(); location.href = '/events.html'; }
-      break;
-    case '3':
-      if (e.ctrlKey || e.metaKey) { e.preventDefault(); location.href = '/recordings.html'; }
-      break;
-    case '4':
-      if (e.ctrlKey || e.metaKey) { e.preventDefault(); location.href = '/people.html'; }
-      break;
-    case '5':
-      if (e.ctrlKey || e.metaKey) { e.preventDefault(); location.href = '/settings.html'; }
-      break;
-    case 'b':
-    case 'B':
-      if (el('live-viewport')) {
-        var boxesEnabled = localStorage.getItem('overlay:boxes') !== 'false';
-        localStorage.setItem('overlay:boxes', boxesEnabled ? 'false' : 'true');
-        toast('Bounding boxes ' + (boxesEnabled ? 'off' : 'on'));
       }
       break;
   }
@@ -5664,16 +5682,23 @@ document.addEventListener('htmx:afterSwap', function(e) {
 });
 
 // ─── Keyboard Shortcut Modal ───
+var destinations = [
+  { title: 'Cameras', href: '/' },
+  { title: 'Activity', href: '/events.html' },
+  { title: 'Recordings', href: '/recordings.html' },
+  { title: 'Recognition', href: '/people.html' },
+  { title: 'System', href: '/settings.html' },
+  { title: 'Doorbell', href: '/doorbell.html' },
+  { title: 'Tracked objects', href: '/objects.html' },
+  { title: 'Storage', href: '/storage.html' },
+];
+var shortcutModifier = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Cmd' : 'Ctrl';
 var SHORTCUT_SECTIONS = {
   nav: {
     title: 'Navigation',
-    rows: [
-      ['Cameras', ['Ctrl', '1']],
-      ['Activity', ['Ctrl', '2']],
-      ['Recordings', ['Ctrl', '3']],
-      ['Recognition', ['Ctrl', '4']],
-      ['System', ['Ctrl', '5']],
-    ],
+    rows: destinations.map(function(item, index) {
+      return [item.title, [shortcutModifier, String(index + 1)], item.href];
+    }),
   },
   camera: {
     title: 'Camera View',
@@ -5694,13 +5719,15 @@ var SHORTCUT_SECTIONS = {
       ['MJPEG stream', ['M']],
       ['Stop stream', ['S']],
       ['Return to live', ['L']],
+      ['Previous camera', ['[']],
+      ['Next camera', [']']],
       ['Toggle audio', ['A']],
       ['Picture-in-Picture', ['P']],
       ['Fullscreen', ['F']],
       ['Bounding-box overlay', ['B']],
       ['Pause / Play', ['Space']],
-      ['Pan (PTZ)', ['↑', '↓', '←', '→']],
-      ['Zoom (PTZ)', ['+', '-']],
+      ['Pan with camera controls open', ['↑', '↓', '←', '→']],
+      ['Zoom with camera controls open', ['+', '-']],
     ],
   },
   events: {
@@ -5714,6 +5741,7 @@ var SHORTCUT_SECTIONS = {
   general: {
     title: 'General',
     rows: [
+      ['Find a page or camera', [shortcutModifier, 'K']],
       ['This help', ['?']],
       ['Dismiss / Back', ['Esc']],
     ],
@@ -5731,7 +5759,9 @@ function buildShortcutModal(sectionKeys) {
       var isCombo = /^(Ctrl|Shift|Alt|Cmd|Meta)$/.test(keyList[0]);
       var keys = keyList.map(function(k) { return '<kbd>' + k + '</kbd>'; })
         .join(isCombo ? '<span class="plus">+</span>' : '');
-      return '<div class="shortcut-row"><span>' + label + '</span><span class="shortcut-keys">' + keys + '</span></div>';
+      var content = '<span>' + label + '</span><span class="shortcut-keys">' + keys + '</span>';
+      return row[2] ? '<a class="shortcut-row" href="' + row[2] + '">' + content + '</a>'
+        : '<div class="shortcut-row">' + content + '</div>';
     }).join('');
     return '<div class="shortcut-group"><h3>' + section.title + '</h3>' + rows + '</div>';
   }).join('');
@@ -5742,7 +5772,7 @@ function buildShortcutModal(sectionKeys) {
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>' +
     '</button></div>' +
     '<input type="search" class="form-input" id="command-search" aria-label="Find a command" placeholder="Find a command">' +
-    '<p id="command-empty" hidden>No matching commands</p>' +
+    '<p id="command-empty" role="status" hidden>No matching commands</p>' +
     '<div class="shortcut-modal-body">' + groups + '</div></div>';
 }
 
@@ -5757,7 +5787,25 @@ function mountShortcutModal() {
   wrapper.innerHTML = html;
   while (wrapper.firstChild) document.body.appendChild(wrapper.firstChild);
   initializeManagedDialogs(document);
-  el('command-search').addEventListener('input', function() {
+  var search = el('command-search');
+  var modal = el('shortcut-modal');
+  search.placeholder = 'Find a page, camera or shortcut';
+  modal.addEventListener('keydown', function(e) {
+    if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    var links = Array.from(modal.querySelectorAll('a.shortcut-row:not([hidden])'));
+    if (!links.length) return;
+    if (e.key === 'Enter' && e.target === search && search.value.trim()) {
+      e.preventDefault();
+      links[0].click();
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    var index = links.indexOf(e.target);
+    if (index < 0 && e.target !== search) return;
+    e.preventDefault();
+    var next = index + (e.key === 'ArrowDown' ? 1 : -1);
+    (next === -2 ? links[links.length - 1] : links[next] || search).focus();
+  });
+  search.addEventListener('input', function() {
     var query = this.value.trim().toLowerCase();
     var found = false;
     document.querySelectorAll('#shortcut-modal .shortcut-group').forEach(function(group) {
@@ -5839,6 +5887,27 @@ function openShortcutModal() {
   search.value = '';
   search.dispatchEvent(new Event('input'));
   openManagedDialog(modal, backdrop, search);
+  search.focus();
+  var body = modal.querySelector('.shortcut-modal-body');
+  body.scrollTop = 0;
+  if (body.querySelector('.camera-commands')) return;
+  fetch('/api/cameras').then(function(response) {
+    if (response.ok) return response.json();
+  }).then(function(data) {
+    if (!data || !Array.isArray(data.items) || body.querySelector('.camera-commands')) return;
+    var group = document.createElement('div');
+    group.className = 'shortcut-group camera-commands';
+    group.innerHTML = '<h3>Switch camera</h3>';
+    data.items.forEach(function(cam) {
+      var link = document.createElement('a');
+      link.textContent = humanizeName(cam.name);
+      link.className = 'shortcut-row';
+      bindCameraLink(link, cam.name);
+      group.append(link);
+    });
+    body.firstElementChild.after(group);
+    search.dispatchEvent(new Event('input'));
+  }).catch(function() { /* Page links and shortcut help remain available offline. */ });
 }
 
 function closeShortcutModal() {
@@ -6016,17 +6085,74 @@ function restoreStageRatio(cameraName) {
   if (stage && ratio !== null) stage.style.setProperty('--stage-ratio', String(ratio));
 }
 
+function bindCameraLink(link, name) {
+  function syncMoment() {
+    var time = playbackMode && playbackWallTime(el('live-video'));
+    link.href = '/camera.html?name=' + encodeURIComponent(name);
+    if (time && Number.isFinite(+time)) link.href += '&t=' + encodeURIComponent(time.toISOString());
+  }
+  syncMoment();
+  link.addEventListener('click', syncMoment);
+  link.addEventListener('contextmenu', syncMoment);
+  link.addEventListener('auxclick', syncMoment);
+}
+
+function switchCamera(direction) {
+  var links = el('camera-links');
+  if (!links || !el('live-viewport').getClientRects().length) return false;
+  var candidates = links.querySelectorAll(playbackMode ? 'a' : 'a[data-live]');
+  if (!candidates.length) return false;
+  // The rail is in camera order, with the current camera omitted.
+  var ordered = Array.from(candidates);
+  if (direction < 0) ordered.reverse();
+  var target = ordered.find(function(link) {
+    return direction * (Number(link.dataset.index) - Number(links.dataset.index)) > 0;
+  });
+  (target || ordered[0]).click();
+  return true;
+}
+
+function bindCameraSwipe(viewport) {
+  var start = null;
+  viewport.addEventListener('touchstart', function(e) {
+    start = null;
+    if (e.touches.length !== 1 || e.target.closest('button, input, a, .video-controls, .stream-stats') ||
+        (window.visualViewport && window.visualViewport.scale > 1)) return;
+    var point = e.touches[0];
+    if (point.clientX > 24 && point.clientX < innerWidth - 24) start = point;
+  }, { passive: true });
+  viewport.addEventListener('touchcancel', function() { start = null; });
+  viewport.addEventListener('touchend', function(e) {
+    var origin = start;
+    start = null;
+    if (!origin || e.touches.length || e.changedTouches.length !== 1) return;
+    var dx = e.changedTouches[0].clientX - origin.clientX;
+    var dy = e.changedTouches[0].clientY - origin.clientY;
+    if (Math.abs(dx) >= 72 && Math.abs(dx) > 2 * Math.abs(dy)) switchCamera(dx < 0 ? 1 : -1);
+  }, { passive: true });
+}
+
 function initCameraStage(cameraName) {
+  bindCameraSwipe(el('live-viewport'));
   railState.camera = cameraName;
   fetch('/api/cameras').then(function(response) {
     if (response.ok) return response.json();
   }).then(function(data) {
     if (!data || !Array.isArray(data.items)) return;
     var links = el('camera-links');
-    data.items.forEach(function(cam) {
-      if (cam.name === cameraName) return;
+    data.items.forEach(function(cam, index) {
+      if (cam.name === cameraName) {
+        links.dataset.index = index;
+        if (cam.ptz && el('ptz-controls')) {
+          el('ptz-controls').classList.remove('hidden');
+          bindPTZControls(cameraName);
+        }
+        return;
+      }
       var link = document.createElement('a');
-      link.href = '/camera.html?name=' + encodeURIComponent(cam.name);
+      bindCameraLink(link, cam.name);
+      link.dataset.index = index;
+      if (cam.online && !cam.stopped && !cam.sleeping) link.dataset.live = 'true';
       var image = document.createElement('img');
       image.alt = '';
       image.loading = 'lazy';
@@ -6037,14 +6163,6 @@ function initCameraStage(cameraName) {
       var status = document.createElement('small');
       status.textContent = cam.stopped ? 'Stopped' : cam.online ? 'Online' : cam.sleeping ? 'Sleeping' : 'Offline';
       title.append(status);
-      function linkToMoment() {
-        var time = playbackMode && playbackWallTime(el('live-video'));
-        link.href = '/camera.html?name=' + encodeURIComponent(cam.name);
-        if (time && Number.isFinite(+time)) link.href += '&t=' + encodeURIComponent(time.toISOString());
-      }
-      link.addEventListener('click', linkToMoment);
-      link.addEventListener('contextmenu', linkToMoment);
-      link.addEventListener('auxclick', linkToMoment);
       link.append(image, title);
       links.append(link);
     });
@@ -8595,29 +8713,15 @@ function loadZonePresence(z) {
 }
 
 // PTZ Controls
-function initPTZ(cameraName) {
-  fetch('/api/cameras')
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-      var cameras = (data && data.items) || [];
-      var cam = cameras.find(function(c) { return c.name === cameraName; });
-      if (cam && cam.ptz) {
-        var ptzEl = el('ptz-controls');
-        if (ptzEl) ptzEl.classList.remove('hidden');
-        bindPTZControls(cameraName);
-      }
-    })
-    .catch(function() {});
-}
-
 function bindPTZControls(cameraName) {
   var ptzLastCmd = 0;
   var ptzActive = false;
 
   function ptzCommand(action, direction) {
     var now = Date.now();
-    if (now - ptzLastCmd < 100) return;
-    ptzLastCmd = now;
+    // Releasing a key or button always has to stop even a very short move.
+    if (action !== 'stop' && now - ptzLastCmd < 100) return;
+    ptzLastCmd = action === 'stop' ? 0 : now;
     var body = direction ? {action: action, direction: direction} : {action: action};
     fetch('/api/cameras/' + encodeURIComponent(cameraName) + '/ptz', {
       method: 'POST',
@@ -8662,8 +8766,9 @@ function bindPTZControls(cameraName) {
 
   var ptzKeyActive = {};
   document.addEventListener('keydown', function(e) {
-    if (e.repeat) return;
-    if (!el('ptz-controls') || el('ptz-controls').classList.contains('hidden')) return;
+    if (e.repeat || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey ||
+        e.target.isContentEditable || activeManagedDialog()) return;
+    if (!el('ptz-controls')?.getClientRects().length) return;
     var tag = (e.target || {}).tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 

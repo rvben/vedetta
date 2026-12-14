@@ -420,3 +420,26 @@ test('a frozen WebRTC picture reconnects after MSE fails without frame callbacks
   expect(camera.liveRequests.filter(url => url.endsWith('/webrtc/offer'))).toHaveLength(2);
   expect(camera.liveRequests.some(url => url.endsWith('/live.m3u8'))).toBe(false);
 });
+
+test('connecting loads one still behind the video while waiting for the first picture', async ({ page }) => {
+  await mockCameraPage(page, { online: true, sleeping: false, cry: { enabled: true } });
+  const snapshots = [];
+  await page.route(/\/test\/snapshot(?:\?|$)/, route => {
+    snapshots.push(route.request().url());
+    return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"/>' });
+  });
+  await page.route('**/webrtc/offer', () => {});
+  await page.goto('/camera.html?name=test');
+  const still = page.locator('#live-snapshot');
+  await expect(still).toHaveJSProperty('naturalWidth', 320);
+  await expect(page.locator('#stream-connecting')).toBeVisible();
+  expect(snapshots).toHaveLength(1);
+  // A media element without a picture can itself paint an opaque black rectangle.
+  await page.locator('#live-video').evaluate(video => video.classList.remove('hidden'));
+  await expect(still).toBeInViewport();
+  expect(await still.evaluate(img => {
+    const rect = img.getBoundingClientRect();
+    const stack = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return stack.indexOf(img) >= 0 && stack.indexOf(img) < stack.indexOf(document.querySelector('#live-video'));
+  })).toBe(true);
+});

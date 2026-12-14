@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -16,6 +17,72 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mp4/codecs"
 )
+
+type indexReadCounter struct {
+	io.ReaderAt
+	calls, bytes int
+	end          int64
+}
+
+func (r *indexReadCounter) ReadAt(p []byte, off int64) (int, error) {
+	r.calls++
+	r.end = max(r.end, off+int64(len(p)))
+	n, err := r.ReaderAt.ReadAt(p, off)
+	r.bytes += n
+	return n, err
+}
+
+func TestRecordingIndexBatchesMetadataReads(t *testing.T) {
+	data, err := os.ReadFile("testdata/sample_segment.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last mdat header ends 708 bytes into the final fragment. Stop
+	// there to exercise a refill straddling a growing file's Stat boundary.
+	const lastHeaderEnd = 2_114_046
+	for _, size := range []int64{int64(len(data)), lastHeaderEnd} {
+		r := &indexReadCounter{ReaderAt: bytes.NewReader(data)}
+		idx, err := indexRecording(r, size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 69
+		if size == lastHeaderEnd {
+			want--
+		}
+		if len(idx.fragments) != want || r.end > size {
+			t.Fatalf("size %d: got %d fragments, want %d, read through %d", size, len(idx.fragments), want, r.end)
+		}
+		// Bound both the file calls and the bytes. Reading the entire movie
+		// in one call would hide the cost of fetching video just to index it.
+		if r.calls > 2*want || r.bytes > 128<<10 {
+			t.Errorf("indexing %d fragments took %d reads and %d bytes", want, r.calls, r.bytes)
+		}
+	}
+}
+
+type failingIndexFile struct{ io.ReaderAt }
+
+func (f failingIndexFile) ReadAt(p []byte, off int64) (int, error) {
+	n, err := f.ReaderAt.ReadAt(p, off)
+	if err == io.EOF {
+		return n, os.ErrPermission
+	}
+	return n, err
+}
+
+func TestRecordingIndexPropagatesShortReadError(t *testing.T) {
+	data, err := os.ReadFile("testdata/sample_segment.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fail halfway through the last moof header. Only EOF may be treated
+	// as an incomplete tail on a recording still being written.
+	file := failingIndexFile{bytes.NewReader(data[:2_113_338+4])}
+	if _, err := indexRecording(file, int64(len(data))); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("short metadata read returned %v, want permission error", err)
+	}
+}
 
 // writeSyntheticFMP4 creates a minimal fMP4 file with synthetic H264 data.
 func writeSyntheticFMP4(t *testing.T, path string, numFragments int, frameDuration uint32) {

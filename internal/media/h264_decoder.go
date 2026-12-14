@@ -198,11 +198,24 @@ func (d *H264Decoder) Decode(nalData []byte) *image.YCbCr {
 // It returns dst, or a new image when dst is nil. When no picture is produced
 // it returns nil and leaves dst as it was.
 func (d *H264Decoder) DecodeInto(nalData []byte, dst *image.YCbCr) *image.YCbCr {
-	if d == nil || d.decoder == nil || len(nalData) == 0 {
+	var output rawDecoderOutput
+	if !d.decodeRaw(nalData, &output) {
 		return nil
 	}
+	return frameFromRawDecoded(&output, dst)
+}
 
+// decodeDiscard advances the reference pictures and reports whether a frame
+// was decoded without copying its planes out of OpenH264.
+func (d *H264Decoder) decodeDiscard(nalData []byte) bool {
 	var output rawDecoderOutput
+	return d.decodeRaw(nalData, &output) && output.valid()
+}
+
+func (d *H264Decoder) decodeRaw(nalData []byte, output *rawDecoderOutput) bool {
+	if d == nil || d.decoder == nil || len(nalData) == 0 {
+		return false
+	}
 	vtbl := *(**openh264.ISVCDecoderVtbl)(unsafe.Pointer(d.decoder))
 	ret, _, _ := purego.SyscallN(
 		uintptr(unsafe.Pointer(vtbl.DecodeFrameNoDelay)),
@@ -214,11 +227,7 @@ func (d *H264Decoder) DecodeInto(nalData []byte, dst *image.YCbCr) *image.YCbCr 
 	)
 	runtime.KeepAlive(nalData)
 	runtime.KeepAlive(d.decoder)
-	if ret != 0 {
-		return nil
-	}
-
-	return frameFromRawDecoded(&output, dst)
+	return ret == 0
 }
 
 // rawDecoderOutput is deliberately pointer-free. OpenH264 writes three
@@ -238,24 +247,24 @@ func (o *rawDecoderOutput) info() *openh264.SBufferInfo {
 	return (*openh264.SBufferInfo)(unsafe.Pointer(&o.bufferInfo[0]))
 }
 
-func frameFromRawDecoded(output *rawDecoderOutput, dst *image.YCbCr) *image.YCbCr {
-	if output == nil {
-		return nil
+func (o *rawDecoderOutput) valid() bool {
+	if o == nil || o.info().IBufferStatus != 1 || o.planes[0] == 0 || o.planes[1] == 0 || o.planes[2] == 0 {
+		return false
 	}
-	bufInfo := output.info()
-	if bufInfo.IBufferStatus != 1 {
+	b := o.info().UsrData_sSystemBuffer()
+	return validDecodedGeometry(int(b.IWidth), int(b.IHeight), int(b.IStride[0]), int(b.IStride[1]))
+}
+
+func frameFromRawDecoded(output *rawDecoderOutput, dst *image.YCbCr) *image.YCbCr {
+	if !output.valid() {
 		return nil
 	}
 
-	sysBuf := bufInfo.UsrData_sSystemBuffer()
+	sysBuf := output.info().UsrData_sSystemBuffer()
 	w := int(sysBuf.IWidth)
 	h := int(sysBuf.IHeight)
 	yStride := int(sysBuf.IStride[0])
 	cStride := int(sysBuf.IStride[1])
-	if !validDecodedGeometry(w, h, yStride, cStride) {
-		return nil
-	}
-
 	yLen := yStride * h
 	cLen := cStride * (h / 2)
 	return copyDecodedFrame(dst, output.planes, [3]int{yLen, cLen, cLen}, w, h, yStride, cStride)

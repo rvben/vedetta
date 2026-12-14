@@ -52,11 +52,10 @@ var (
 		"Time spent in YOLO object-detection inference per frame.",
 		[]float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0},
 	))
-	// FrameDecodeDuration times H.264 decode plus YUV-to-RGB scaling in the
-	// detection consumer.
+	// FrameDecodeDuration times H.264 decode and any picture copy before scaling.
 	FrameDecodeDuration = register(NewHistogram(
 		"vedetta_frame_decode_duration_seconds",
-		"Time spent decoding and scaling a frame for detection.",
+		"Time spent decoding a frame for detection, including any picture copy.",
 		[]float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1},
 	))
 

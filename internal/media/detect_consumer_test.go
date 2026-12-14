@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"image"
 	"strings"
 	"testing"
@@ -8,6 +9,50 @@ import (
 
 	"github.com/rvben/vedetta/internal/metrics"
 )
+
+func TestDetectConsumerThrottledPicturesStayInOpenH264(t *testing.T) {
+	ensureOpenH264ForTest(t)
+	full := newReuseDetectConsumer(NewH264Decoder())
+	defer full.Close()
+	sampled := newReuseDetectConsumer(NewH264Decoder())
+	defer sampled.Close()
+	full.width, full.height = 160, 120
+	sampled.width, sampled.height = full.width, full.height
+	sampled.frameDelay = 200 * time.Millisecond
+	start := time.Now()
+	var last time.Time
+	var delivered, skipped int
+	for i, unit := range openGOPAccessUnits(t, "open_gop.h264") {
+		at := start.Add(time.Duration(i) * 50 * time.Millisecond)
+		full.processAccessUnit(unit, at)
+		sampled.processAccessUnit(unit, at)
+		if sampled.frameCount != full.frameCount {
+			t.Fatalf("unit %d: counted %d decoded frames, want %d", i, sampled.frameCount, full.frameCount)
+		}
+		if len(full.frameCh) == 0 {
+			continue
+		}
+		want := <-full.Frames()
+		if at.Sub(last) < sampled.frameDelay {
+			skipped++
+			if len(sampled.frameCh) != 0 || sampled.picture.Y[0] != 0xff {
+				t.Fatalf("unit %d: throttled picture was copied or delivered", i)
+			}
+			continue
+		}
+		if len(sampled.frameCh) != 1 || !bytes.Equal((<-sampled.Frames()).Data, want.Data) {
+			t.Fatalf("unit %d: dispatched pixels differ from uninterrupted decode", i)
+		}
+		// Mark the Go scratch picture. Subsequent predictive frames still
+		// need the decoder's own references, but must leave this copy alone.
+		sampled.picture.Y[0] = 0xff
+		last = at
+		delivered++
+	}
+	if delivered < 2 || skipped == 0 {
+		t.Fatalf("fixture delivered %d frames and skipped %d", delivered, skipped)
+	}
+}
 
 type countingFrameDecoder struct {
 	decodes int

@@ -32,25 +32,23 @@ type DetectConsumer struct {
 	h264Dec     FrameDecoder
 	sps         []byte
 	pps         []byte
-	// picture is the decoder's most recent output. Every access unit is decoded
-	// but each picture is finished with before the next decode, so the decoder
-	// overwrites it in place. It stays nil for a decoder that returns pictures
-	// of its own, which would never use it. Guarded by decMu.
-	picture *image.YCbCr
+	// The decoder may overwrite this scratch picture once scaling finishes.
+	// Both fields are guarded by decMu.
+	picture      *image.YCbCr
+	lastDispatch time.Time
 
 	mu      sync.Mutex
 	frameCh chan RawFrame
 	// free holds frame buffers handed back through Recycle.
-	free         chan []byte
-	lastDispatch time.Time
-	frameDelay   time.Duration
-	frameCount   uint64
-	lastLog      time.Time
-	rtpCount     uint64
-	auCount      uint64
-	idrCount     uint64
-	haveSync     bool
-	available    bool
+	free       chan []byte
+	frameDelay time.Duration
+	frameCount uint64
+	lastLog    time.Time
+	rtpCount   uint64
+	auCount    uint64
+	idrCount   uint64
+	haveSync   bool
+	available  bool
 
 	// fpsWindow holds the timestamps of the most recent access units for
 	// rolling FPS computation. Trimmed to the last fpsWindowDur on read.
@@ -199,8 +197,8 @@ func (dc *DetectConsumer) OnVideoRTP(pkt *rtp.Packet) {
 }
 
 // processAccessUnit feeds every decodable access unit into the stateful H.264
-// decoder, then rate-limits only the expensive RGB conversion and downstream
-// detection dispatch. Predictive H.264 frames reference earlier access units;
+// decoder, rate-limiting picture copies, scaling and detection dispatch.
+// Predictive H.264 frames reference earlier access units;
 // dropping compressed frames before Decode corrupts the reference picture and
 // makes the decoder conceal moving regions with stale macroblocks.
 func (dc *DetectConsumer) processAccessUnit(au [][]byte, now time.Time) {
@@ -268,25 +266,32 @@ func (dc *DetectConsumer) processAccessUnit(au [][]byte, now time.Time) {
 		nalStream = append(nalStream, nalu...)
 	}
 
+	due := dc.lastDispatch.IsZero() || now.Sub(dc.lastDispatch) >= dc.frameDelay
 	decodeStart := time.Now()
-	ycbcr := decodeReusing(dc.h264Dec, nalStream, dc.picture)
-	metrics.FrameDecodeDuration.Observe(dc.camera, time.Since(decodeStart))
-	if ycbcr == nil {
-		return
+	var ycbcr *image.YCbCr
+	var decoded bool
+	if dec, ok := dc.h264Dec.(*H264Decoder); ok && !due {
+		decoded = dec.decodeDiscard(nalStream)
+	} else {
+		ycbcr = decodeReusing(dc.h264Dec, nalStream, dc.picture)
+		decoded = ycbcr != nil
 	}
-	if _, reuses := dc.h264Dec.(reusingFrameDecoder); reuses {
-		dc.picture = ycbcr
+	metrics.FrameDecodeDuration.Observe(dc.camera, time.Since(decodeStart))
+	if !decoded {
+		return
 	}
 	metrics.FramesDecoded.Inc(dc.camera)
 
 	dc.mu.Lock()
 	dc.frameCount++
-	if !dc.lastDispatch.IsZero() && now.Sub(dc.lastDispatch) < dc.frameDelay {
-		dc.mu.Unlock()
+	dc.mu.Unlock()
+	if !due {
 		return
 	}
+	if _, reuses := dc.h264Dec.(reusingFrameDecoder); reuses {
+		dc.picture = ycbcr
+	}
 	dc.lastDispatch = now
-	dc.mu.Unlock()
 
 	dc.dispatchFrame(scaleToRawFrame(dc.recycled(), ycbcr, dc.width, dc.height))
 }

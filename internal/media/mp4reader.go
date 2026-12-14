@@ -507,7 +507,35 @@ type recordingIndex struct {
 	avc       *codecs.H264
 }
 
-func indexRecording(f io.ReaderAt, size int64) (*recordingIndex, error) {
+// indexReader belongs to a single sequential index scan. The box parser
+// reads individual fields and seeks over media payloads. Keep a small window
+// at the last miss so those field reads rarely reach the file.
+type indexReader struct {
+	file  *io.SectionReader
+	buf   [1024]byte
+	start int64
+	n     int
+}
+
+func (r *indexReader) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || len(p) >= len(r.buf) {
+		return r.file.ReadAt(p, off)
+	}
+	if pos := off - r.start; pos >= 0 && pos <= int64(r.n-len(p)) {
+		return copy(p, r.buf[pos:r.n]), nil
+	}
+	r.start = off
+	n, err := r.file.ReadAt(r.buf[:], off)
+	r.n = n
+	if n >= len(p) {
+		// Read-ahead can reach EOF while the requested field is complete.
+		err = nil
+	}
+	return copy(p, r.buf[:n]), err
+}
+
+func indexRecording(file io.ReaderAt, size int64) (*recordingIndex, error) {
+	f := &indexReader{file: io.NewSectionReader(file, 0, size)}
 	init, _, err := readRecordingInit(f)
 	if err != nil {
 		return nil, err

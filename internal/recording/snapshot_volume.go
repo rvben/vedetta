@@ -133,16 +133,35 @@ func (r *Recorder) openSnapshotDrive(v *snapshotVolume, create bool) (*os.Root, 
 }
 
 func (r *Recorder) eventMediaStat(recordings *os.Root, snapshots snapshotRoots, path string) (os.FileInfo, error) {
+	root, name, err := r.indexedMediaPath(recordings, snapshots, path)
+	if err != nil {
+		return nil, err
+	}
+	if root == nil {
+		return os.Stat(name)
+	}
+	return root.Stat(name)
+}
+
+// Resolve a path against the handles pinned for this scan. A nil root
+// without an error means the path is outside the managed directories.
+func (r *Recorder) indexedMediaPath(recordings *os.Root, snapshots snapshotRoots, path string) (*os.Root, string, error) {
 	if v, rel := r.snapshotDrive(path); v != nil {
 		if snapshots[v] == nil {
-			return nil, errVolumeUnavailable
+			return nil, "", errVolumeUnavailable
 		}
-		return snapshots[v].Stat(rel)
+		return snapshots[v], rel, nil
 	}
 	if r.snapshotIndexErr != nil {
-		return nil, errVolumeUnavailable
+		return nil, "", errVolumeUnavailable
 	}
-	return r.segments.mediaStat(recordings, path)
+	if rel, local := recordingRelative(r.segments.baseDir, path); local {
+		if recordings == nil {
+			return nil, "", errVolumeUnavailable
+		}
+		return recordings, rel, nil
+	}
+	return nil, path, nil
 }
 
 func (r *Recorder) pairSnapshots(v *snapshotVolume, create bool) error {

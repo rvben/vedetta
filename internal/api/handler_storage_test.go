@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rvben/vedetta/internal/storage"
@@ -307,4 +308,49 @@ func TestStorageDelete_ConcurrentWithCleanup_Returns409(t *testing.T) {
 	if got := w.Header().Get("Retry-After"); got != "5" {
 		t.Errorf("Retry-After=%q, want 5", got)
 	}
+}
+
+func TestStorageWeeklyBytesWithRecordingGaps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv, db := newTestServer(t)
+		srv.recorder.RegisterCamera("porch", "")
+		today := time.Now().UTC().Truncate(24 * time.Hour)
+		// Seven active dates, but only two within the last seven UTC dates.
+		for i, daysAgo := range []int{29, 21, 17, 10, 7, 6, 0} {
+			start := today.AddDate(0, 0, -daysAgo)
+			seedSegment(t, db, "porch", fmt.Sprintf("porch-%d.mp4", i), start, start.Add(time.Minute), int64(i+1)*1024)
+		}
+		var out struct {
+			Cameras []struct {
+				Week  int64 `json:"last_7d_bytes"`
+				Total int64 `json:"segment_bytes"`
+				Days  []struct {
+					Date  string `json:"date"`
+					Bytes int64  `json:"bytes"`
+				} `json:"per_day"`
+			} `json:"cameras"`
+		}
+		if err := json.Unmarshal([]byte(getBody(t, srv, "/api/storage")), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Cameras) != 1 {
+			t.Fatalf("got %d camera rows", len(out.Cameras))
+		}
+		c := out.Cameras[0]
+		if c.Total != 28*1024 || c.Week != 13*1024 {
+			t.Errorf("total %d, last week %d, want 28 KiB and 13 KiB", c.Total, c.Week)
+		}
+		if len(c.Days) != 30 {
+			t.Fatalf("got %d chart dates, want 30 including the gaps", len(c.Days))
+		}
+		for i, day := range c.Days {
+			want := today.AddDate(0, 0, i-29).Format(time.DateOnly)
+			if day.Date != want {
+				t.Errorf("chart date %d = %q, want %q", i, day.Date, want)
+			}
+		}
+		if c.Days[0].Bytes != 1024 || c.Days[22].Bytes != 5*1024 || c.Days[23].Bytes != 6*1024 || c.Days[28].Bytes != 0 || c.Days[29].Bytes != 7*1024 {
+			t.Errorf("wrong daily totals: %+v", c.Days)
+		}
+	})
 }

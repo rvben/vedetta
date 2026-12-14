@@ -579,3 +579,32 @@ test('unmeasured storage is distinct from a full or separate disk', async ({ pag
   await page.locator('.conn-status').first().click();
   await expect(page.locator('#health-detail-popover')).toContainText('Clip storage usage is unavailable.');
 });
+
+test('daily storage history shows gaps and identifies an empty month', async ({ page }) => {
+  const days = Array.from({ length: 30 }, (_, i) => ({
+    date: new Date(Date.UTC(2026, 8, i + 1)).toISOString().slice(0, 10), bytes: 0,
+  }));
+  const idle = { name: 'garage', segment_bytes: 0, clip_bytes: 0, last_7d_bytes: 0, per_day: days };
+  const porch = {
+    ...idle, name: 'porch', segment_bytes: 3072, last_7d_bytes: 2048,
+    per_day: days.map((d, i) => ({ ...d, bytes: i === 0 ? 1024 : i === 29 ? 2048 : 0 })),
+  };
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/storage') return json(route, {
+      recording: { used_bytes: 3072, disk_available: 4096 },
+      cameras: [idle, porch],
+    });
+    if (path === '/api/storage/audit') return json(route, []);
+    return json(route, {});
+  });
+  await page.route('**/partials/**', route => route.fulfill({ contentType: 'text/html', body: '' }));
+  await page.goto('/storage');
+  await page.getByText('Daily usage · Garage').click();
+  await expect(page.getByText('No recorded segment data in this period.')).toBeVisible();
+  await page.getByText('Daily usage · Porch').click();
+  const chart = page.getByRole('img', { name: /Daily recording volume, last 30 days/ });
+  await expect(chart).toBeVisible();
+  await expect(chart.locator('rect[data-date="2026-09-02"]')).toHaveAttribute('height', '0');
+  await expect(chart.locator('rect[data-date="2026-09-30"]')).toHaveAttribute('data-bytes', '2048');
+});

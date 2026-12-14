@@ -206,6 +206,9 @@ function renderCameraTable(cameras) {
 
 function renderPerDayBars(days) {
   if (!days?.length) return `<span class="storage-spark-empty">No daily data</span>`;
+  if (days.every(d => d.bytes === 0)) {
+    return `<span class="storage-spark-empty">No recorded segment data in this period.</span>`;
+  }
   const max = days.reduce((m, d) => Math.max(m, d.bytes), 0) || 1;
   const w = 9, h = 36;
   const bars = days.map((d, i) => {

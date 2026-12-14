@@ -40,6 +40,7 @@ func newTestServer(t *testing.T) (*Server, *storage.DB) {
 	srv := New(apiCfg, nil, db)
 	srv.SetVersion("test")
 	srv.SetSubsystems(mgr, rec, nil, nil, nil, snapshots, nil, nil, config.WebRTCConfig{})
+	t.Cleanup(srv.hls.Close)
 	return srv, db
 }
 

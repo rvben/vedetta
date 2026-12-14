@@ -1910,27 +1910,24 @@ type DayBytes struct {
 	Bytes int64
 }
 
-// PerDayCameraSegmentBytes returns segment-byte totals per day for the
-// last N days, ordered ascending by date.
-func (d *DB) PerDayCameraSegmentBytes(camera string, days int) ([]DayBytes, error) {
-	if days <= 0 {
-		days = 30
-	}
+// PerDayCameraSegmentBytes groups segments starting in [from, until) by
+// UTC date. Only dates with segments are returned, in ascending order.
+func (d *DB) PerDayCameraSegmentBytes(camera string, from, until time.Time) ([]DayBytes, error) {
 	// The modernc.org/sqlite driver serializes time.Time via Go's String()
 	// ("2006-01-02 15:04:05.999999999 +0000 UTC"), which SQLite's date
 	// functions cannot parse. Derive the day from the fixed-width leading
 	// "YYYY-MM-DD" instead of strftime/datetime, and compare start_time
-	// directly against the canonical (utc-bound) cutoff.
-	cutoff := utc(time.Now().AddDate(0, 0, -days))
+	// directly against the UTC bounds.
 	rows, err := d.db.Query(`
 		SELECT substr(start_time, 1, 10) AS day,
 		       COALESCE(SUM(size_bytes), 0) AS bytes
 		FROM segments
 		WHERE camera = ?
 		  AND start_time >= ?
+		  AND start_time < ?
 		GROUP BY day
 		ORDER BY day ASC`,
-		camera, cutoff)
+		camera, utc(from), utc(until))
 	if err != nil {
 		return nil, err
 	}

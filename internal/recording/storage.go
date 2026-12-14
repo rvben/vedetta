@@ -124,7 +124,7 @@ const (
 )
 
 // StorageBreakdown returns the cached per-camera storage figures used
-// by GET /api/storage. The cache TTL is 30s.
+// by GET /api/storage. The cache expires after 30s or at UTC midnight.
 func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 	cache := r.storageCache.Load()
 	root, disk, err := r.storageVolume()
@@ -134,7 +134,9 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 	defer root.Close()
 	cache.pageMu.Lock()
 	defer cache.pageMu.Unlock()
-	if v := cache.page; v != nil && time.Since(cache.pageAt) < breakdownTTL {
+	now := time.Now()
+	today := now.UTC().Truncate(24 * time.Hour)
+	if v := cache.page; v != nil && now.Sub(cache.pageAt) < breakdownTTL && cache.pageAt.UTC().Truncate(24*time.Hour).Equal(today) {
 		// The recorder refreshes these independently of the page cache.
 		fresh := *v
 		fresh.Recompression = r.recompressionStats()
@@ -162,7 +164,7 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 	}
 
 	for _, cam := range cameras {
-		cb, err := r.cameraBreakdown(root, cam, openByCamera[cam])
+		cb, err := r.cameraBreakdown(root, cam, openByCamera[cam], today)
 		if err != nil {
 			return nil, fmt.Errorf("storage breakdown for %q: %w", cam, err)
 		}
@@ -181,7 +183,7 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 	out.Recompression = r.recompressionStats()
 	out.Projection = r.StorageStats().Projection
 
-	cache.page, cache.pageAt = out, time.Now()
+	cache.page, cache.pageAt = out, now
 	return out, nil
 }
 
@@ -210,7 +212,7 @@ func (r *Recorder) recordingPaused() bool {
 
 // cameraBreakdown computes one row, including a stat of the currently
 // open segment (if any) so the live segment isn't reported as 0 bytes.
-func (r *Recorder) cameraBreakdown(root *os.Root, camera, openPath string) (CameraBreakdown, error) {
+func (r *Recorder) cameraBreakdown(root *os.Root, camera, openPath string, today time.Time) (CameraBreakdown, error) {
 	cb := CameraBreakdown{
 		Name:                camera,
 		EffectiveRetainDays: r.effectiveRetainDays(camera),
@@ -238,19 +240,26 @@ func (r *Recorder) cameraBreakdown(root *os.Root, camera, openPath string) (Came
 		}
 		cb.SegmentBytes += size
 	}
-	rows, err := r.db.PerDayCameraSegmentBytes(camera, 30)
+	const historyDays = 30
+	first := today.AddDate(0, 0, 1-historyDays)
+	rows, err := r.db.PerDayCameraSegmentBytes(camera, first, today.AddDate(0, 0, 1))
 	if err != nil {
 		return CameraBreakdown{}, fmt.Errorf("read daily usage: %w", err)
 	}
-	cb.PerDay = make([]DayBytes, 0, len(rows))
-	for _, row := range rows {
-		cb.PerDay = append(cb.PerDay, DayBytes(row))
+	// Keep gaps on the calendar so the last seven bars always span one week.
+	cb.PerDay = make([]DayBytes, historyDays)
+	for i := range cb.PerDay {
+		date := first.AddDate(0, 0, i).Format(time.DateOnly)
+		cb.PerDay[i].Date = date
+		if len(rows) > 0 && rows[0].Date == date {
+			cb.PerDay[i].Bytes = rows[0].Bytes
+			rows = rows[1:]
+		}
 	}
-	cutoff := len(cb.PerDay) - 7
-	if cutoff < 0 {
-		cutoff = 0
+	if len(rows) > 0 {
+		return CameraBreakdown{}, fmt.Errorf("unexpected daily recording date %q", rows[0].Date)
 	}
-	for _, d := range cb.PerDay[cutoff:] {
+	for _, d := range cb.PerDay[historyDays-7:] {
 		cb.Last7dBytes += d.Bytes
 	}
 	return cb, nil

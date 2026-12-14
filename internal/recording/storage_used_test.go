@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rvben/vedetta/internal/config"
@@ -261,4 +262,33 @@ func TestStorageDisconnectDuringBreakdown(t *testing.T) {
 	if err != nil || out.Recording.ClipBytes != 300 {
 		t.Fatalf("late breakdown hid the new clip size: %+v, error %v", out, err)
 	}
+}
+
+func TestStorageWeekRollsAtUTCMidnight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, db := newTestRecorder(t)
+		r.RegisterCamera("porch", "")
+		today := time.Now().UTC().Truncate(24 * time.Hour)
+		mustSaveSegmentRecord(t, db, "porch", "edge.mp4", today.AddDate(0, 0, -6), 500)
+		midnight := today.AddDate(0, 0, 1)
+		time.Sleep(time.Until(midnight) - time.Second)
+		check := func(want int64) {
+			t.Helper()
+			out, err := r.StorageBreakdown()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := out.Cameras[0].Last7dBytes; got != want {
+				t.Fatalf("at %v got %d bytes for the week, want %d", time.Now().UTC(), got, want)
+			}
+		}
+		check(500)
+		// A clock correction can leave a fresh page dated tomorrow.
+		cache := r.storageCache.Load()
+		cache.pageAt = midnight
+		cache.page.Cameras[0].Last7dBytes = 0
+		check(500)
+		time.Sleep(time.Second)
+		check(0)
+	})
 }

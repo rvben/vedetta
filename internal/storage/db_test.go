@@ -2078,15 +2078,9 @@ func TestStorageAudit_InsertAndList(t *testing.T) {
 
 func TestPerDayCameraSegmentBytes(t *testing.T) {
 	db := newTestDB(t)
-	now := time.Now().UTC()
-
-	// Every timestamp is anchored to midday so the segments a day is
-	// supposed to hold stay on that day whatever hour the suite runs at.
-	// Taking the time of day from the clock instead puts the "one hour
-	// later" segment on the next date for the hour before midnight UTC,
-	// which is a suite that fails for one hour out of every twenty-four.
-	// The newest day is yesterday, so no segment is dated in the future.
-	newest := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+	end := time.Date(2026, time.January, 2, 0, 0, 0, 0, time.UTC)
+	start := end.AddDate(0, 0, -30)
+	newest := end.Add(-12 * time.Hour)
 
 	// Three distinct UTC days inside the 30-day window, plus one segment
 	// well outside it. Segments are written through the production path
@@ -2111,13 +2105,11 @@ func TestPerDayCameraSegmentBytes(t *testing.T) {
 			t.Fatalf("test dates collapsed onto one day: %s", pair[0].Format("2006-01-02"))
 		}
 	}
-	// The excluded segment has to fall outside the window the query uses,
-	// which is measured from the moment of the call, not from newest.
-	if !old.Before(now.AddDate(0, 0, -30)) {
+	if !old.Before(start) {
 		t.Fatalf("the %q segment is inside the 30-day window, so excluding it proves nothing", old.Format("2006-01-02"))
 	}
 
-	rows, err := db.PerDayCameraSegmentBytes("cam1", 30)
+	rows, err := db.PerDayCameraSegmentBytes("cam1", start, end)
 	if err != nil {
 		t.Fatalf("PerDayCameraSegmentBytes: %v", err)
 	}
@@ -2638,4 +2630,21 @@ func TestSegmentRecoveryRespectsConcurrentWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRow(closed)
+}
+
+func TestPerDayCameraSegmentBytesBoundaries(t *testing.T) {
+	db := newTestDB(t)
+	today := time.Date(2024, time.March, 1, 0, 0, 0, 0, time.UTC)
+	start, end := today.AddDate(0, 0, -29), today.AddDate(0, 0, 1)
+	for i, ts := range []time.Time{start.Add(-time.Nanosecond), start, end.Add(-time.Nanosecond), end} {
+		mustSaveSegment(t, db, makeSegment("porch", fmt.Sprintf("%d.mp4", i), ts, ts.Add(time.Second), int64(i+1)))
+	}
+	rows, err := db.PerDayCameraSegmentBytes("porch", start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Date != start.Format(time.DateOnly) || rows[0].Bytes != 2 ||
+		rows[1].Date != today.Format(time.DateOnly) || rows[1].Bytes != 3 {
+		t.Fatalf("daily range [%v, %v) returned %+v", start, end, rows)
+	}
 }

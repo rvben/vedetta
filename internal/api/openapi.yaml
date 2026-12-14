@@ -4310,9 +4310,15 @@ components:
         segment_bytes: { type: integer, format: int64 }
         clip_bytes: { type: integer, format: int64 }
         oldest_segment: { type: string, format: date-time }
-        last_7d_bytes: { type: integer, format: int64 }
+        last_7d_bytes:
+          type: integer
+          format: int64
+          description: Indexed bytes for segments starting today or on the previous six UTC dates.
         per_day:
           type: array
+          description: Indexed segment bytes by UTC start date for 30 consecutive days ending today, oldest first. Dates without segments have zero bytes.
+          minItems: 30
+          maxItems: 30
           items:
             type: object
             properties:

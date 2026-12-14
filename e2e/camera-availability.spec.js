@@ -283,11 +283,12 @@ test('returning to live retries a stalled WebRTC configuration lookup', async ({
   await expect.poll(() => offers).toBe(2);
 });
 
-test('a moving WebRTC picture stays live past the startup deadlines', async ({ page }) => {
-  await page.clock.install();
-  const camera = await mockCameraPage(page, { online: true, sleeping: false, cry: { enabled: true } });
+async function serveWebRTC(page, { audio = false, preferWebRTC = true } = {}) {
+  const status = { online: true, sleeping: false };
+  if (preferWebRTC) status.cry = { enabled: true };
+  const camera = await mockCameraPage(page, status);
   await page.route('**/api/cameras/test/webrtc/offer', async route => {
-    const answer = await page.evaluate(async offer => {
+    const answer = await page.evaluate(async ({ offer, audio }) => {
       const peer = new RTCPeerConnection({ iceServers: [] });
       await peer.setRemoteDescription(offer);
       const canvas = document.createElement('canvas');
@@ -298,7 +299,27 @@ test('a moving WebRTC picture stays live past the startup deadlines', async ({ p
         context.fillRect(0, 0, canvas.width, canvas.height);
       }, 100);
       const stream = canvas.captureStream(10);
-      peer.addTrack(stream.getVideoTracks()[0], stream);
+      const sender = peer.addTrack(stream.getVideoTracks()[0], stream);
+      // Replacing a track with null can still send one black frame per
+      // second. Stop encoding video while leaving the peer connected.
+      window.freezePicture = async () => {
+        const params = sender.getParameters();
+        for (const encoding of params.encodings) encoding.active = false;
+        await sender.setParameters(params);
+      };
+      if (audio) {
+        const sound = new AudioContext();
+        const dest = sound.createMediaStreamDestination();
+        const tone = sound.createOscillator();
+        tone.connect(dest);
+        tone.start();
+        const audioSender = peer.addTrack(dest.stream.getAudioTracks()[0], stream);
+        window.audioPackets = async () => {
+          const stats = await audioSender.getStats();
+          return [...stats.values()].find(s => s.type === 'outbound-rtp')?.packetsSent;
+        };
+        window.startAudio = () => sound.resume();
+      }
       await peer.setLocalDescription(await peer.createAnswer());
       if (peer.iceGatheringState !== 'complete') {
         await new Promise(resolve => {
@@ -308,17 +329,94 @@ test('a moving WebRTC picture stays live past the startup deadlines', async ({ p
         });
       }
       return peer.localDescription.toJSON();
-    }, route.request().postDataJSON());
+    }, { offer: route.request().postDataJSON(), audio });
     await route.fulfill({ json: answer });
   });
+  return camera;
+}
+
+test('a moving WebRTC picture stays live past the startup deadlines', async ({ page }) => {
+  await page.clock.install();
+  const camera = await serveWebRTC(page);
   await page.goto('/camera.html?name=test');
   const video = page.locator('#live-video');
   await expect.poll(() => video.evaluate(v => v.currentTime), { timeout: 10000 }).toBeGreaterThan(0.25);
   await expect(page.locator('#stream-connecting')).toBeHidden();
-  const position = await video.evaluate(v => v.currentTime);
-  await page.clock.fastForward(20000);
-  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(position + 0.25);
+  // Yield to the real decoder between clock jumps. A single 20-second
+  // jump would also simulate 20 seconds without a frame callback.
+  for (let i = 0; i < 5; i++) {
+    const position = await video.evaluate(v => v.currentTime);
+    await page.clock.fastForward(4000);
+    await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(position + 0.25);
+  }
+  expect(camera.liveRequests.filter(url => url.endsWith('/webrtc/offer'))).toHaveLength(1);
   await expect(page.locator('#vc-time')).toHaveText('Live');
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+  expect(camera.liveRequests.some(url => url.endsWith('/live.m3u8'))).toBe(false);
+});
+
+test('frozen WebRTC video falls back while audio keeps playing', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Uses Chromium video counters and Web Audio in the sending peer');
+  await page.clock.install();
+  const camera = await serveWebRTC(page, { audio: true });
+  const playlists = () => camera.liveRequests.filter(url => url.endsWith('/live.m3u8'));
+  await page.route('**/api/cameras/test/live.m3u8', () => {});
+  await page.goto('/camera.html?name=test');
+  const video = page.locator('#live-video');
+  await expect.poll(() => video.evaluate(v => v.getVideoPlaybackQuality().totalVideoFrames)).toBeGreaterThan(5);
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+
+  await page.keyboard.press('Space');
+  await expect(video).toHaveJSProperty('paused', true);
+  await page.clock.fastForward(10000);
+  expect(playlists()).toHaveLength(0);
+  await page.keyboard.press('Space');
+  await expect(video).toHaveJSProperty('paused', false);
+
+  await page.evaluate(() => window.startAudio());
+  await expect.poll(() => page.evaluate(() => window.audioPackets())).toBeGreaterThan(0);
+  await page.evaluate(() => window.freezePicture());
+  const packets = await page.evaluate(() => window.audioPackets());
+  await expect.poll(() => page.evaluate(() => window.audioPackets())).toBeGreaterThan(packets + 20);
+  expect(await video.evaluate(v => v.srcObject.getAudioTracks()[0].readyState)).toBe('live');
+  const setHidden = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { value, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await setHidden(true);
+  await page.clock.fastForward(10000);
+  await setHidden(false);
+  await page.clock.fastForward(3000);
+  expect(playlists()).toHaveLength(0);
+  await page.clock.fastForward(4000);
+  await expect.poll(playlists, { timeout: 2000 }).toHaveLength(1);
+  await expect(video).toHaveJSProperty('srcObject', null);
+  await expect(page.locator('#vc-time')).toHaveText('Loading…');
+  await expect(page.locator('#btn-go-live')).not.toHaveClass(/is-live/);
+});
+
+test('a frozen WebRTC picture reconnects after MSE fails without frame callbacks', async ({ page }, testInfo) => {
+  test.skip(!['chromium-desktop', 'firefox-desktop'].includes(testInfo.project.name), 'Requires the desktop MSE path');
+  await page.addInitScript(() => {
+    HTMLVideoElement.prototype.requestVideoFrameCallback = undefined;
+  });
+  const camera = await serveWebRTC(page, { preferWebRTC: false });
+  let sockets = 0;
+  await page.routeWebSocket('**/api/cameras/test/mse/ws', socket => {
+    sockets++;
+    socket.send('video/mp4; codecs="unsupported"');
+  });
+  await page.goto('/camera.html?name=test');
+  const video = page.locator('#live-video');
+  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0.25);
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+  const original = await video.evaluate(v => v.srcObject.id);
+  expect(sockets).toBe(1);
+  await page.evaluate(() => window.freezePicture());
+  await expect.poll(() => video.evaluate((v, id) => {
+    return !!v.srcObject && v.srcObject.id !== id && v.currentTime > 0.25;
+  }, original), { timeout: 14000 }).toBe(true);
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+  expect(camera.liveRequests.filter(url => url.endsWith('/webrtc/offer'))).toHaveLength(2);
   expect(camera.liveRequests.some(url => url.endsWith('/live.m3u8'))).toBe(false);
 });

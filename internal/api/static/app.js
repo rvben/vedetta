@@ -710,7 +710,7 @@ document.body.addEventListener('htmx:afterSwap', function(event) {
 // Watchdog timer: fires if no MSE data arrives within the timeout.
 var mseOfflineTimer = null;
 var MSE_OFFLINE_TIMEOUT_MS = 10000;
-var MSE_WATCHDOG_TIMEOUT_MS = 6000;
+var LIVE_FRAME_TIMEOUT_MS = 6000;
 var WEBRTC_CONFIG_TIMEOUT_MS = 5000;
 // The server can wait five seconds for codec parameters before gathering ICE.
 var WEBRTC_SIGNALING_TIMEOUT_MS = 15000;
@@ -1383,55 +1383,86 @@ function retryStream() {
 
 // Audio and the media clock can advance while the picture is frozen. Keep
 // one deadline per connection and move it only on a frame or viewer resume.
-function watchMSEVideo(video, ws, onFirstFrame, onStall) {
+function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiver }) {
+  var stopped = false;
+  var hasFrame = false;
   var lastFrameAt = performance.now();
   var frameID = null;
-  var timer = setTimeout(check, MSE_WATCHDOG_TIMEOUT_MS);
+  // WebRTC has a separate startup deadline measured from the answer.
+  var timer = onStartupTimeout ? setTimeout(check, LIVE_FRAME_TIMEOUT_MS) : null;
 
   function resetDeadline() {
     lastFrameAt = performance.now();
   }
 
   function check() {
-    if (ws !== mseWebSocket) return;
+    if (stopped) return;
     if (document.hidden || userPaused || videoScrubbing ||
         (video.paused && !video.error && !video.ended && video.readyState >= 2)) {
       resetDeadline();
     }
-    var remaining = MSE_WATCHDOG_TIMEOUT_MS - (performance.now() - lastFrameAt);
+    var remaining = LIVE_FRAME_TIMEOUT_MS - (performance.now() - lastFrameAt);
     if (remaining > 0) timer = setTimeout(check, remaining);
-    else onStall();
+    else if (hasFrame) onStall();
+    else onStartupTimeout();
   }
 
   function frame() {
-    if (ws !== mseWebSocket) return;
+    if (stopped) return;
     resetDeadline();
-    if (!mseHasDecodedFrame) {
-      mseHasDecodedFrame = true;
+    if (!hasFrame) {
+      hasFrame = true;
+      if (timer === null) timer = setTimeout(check, LIVE_FRAME_TIMEOUT_MS);
       onFirstFrame();
     }
     if (video.requestVideoFrameCallback) frameID = video.requestVideoFrameCallback(frame);
   }
 
   var lastFrameCount = 0;
-  function legacyFrame() {
-    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-    if (video.getVideoPlaybackQuality) {
-      var quality = video.getVideoPlaybackQuality();
-      var count = quality.totalVideoFrames - quality.droppedVideoFrames;
-      if (count <= lastFrameCount) return;
-      lastFrameCount = count;
-    }
+  function countFrame(count) {
+    if (count <= lastFrameCount) return;
+    lastFrameCount = count;
     frame();
   }
 
+  async function legacyFrame() {
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    // MediaStream playback can leave getVideoPlaybackQuality() at zero.
+    // Only the video receiver counts decoded pictures independently of audio.
+    if (receiver && receiver.getStats) {
+      try {
+        const stats = await receiver.getStats();
+        for (const report of stats.values()) {
+          if (report.type === 'inbound-rtp' && Number.isFinite(report.framesDecoded)) {
+            countFrame(report.framesDecoded);
+            return;
+          }
+        }
+      } catch {
+        // A peer can close while the browser is collecting statistics.
+        if (stopped) return;
+      }
+    }
+    if (video.getVideoPlaybackQuality) {
+      var quality = video.getVideoPlaybackQuality();
+      countFrame(quality.totalVideoFrames - quality.droppedVideoFrames);
+    } else {
+      frame();
+    }
+  }
+
   if (video.requestVideoFrameCallback) frameID = video.requestVideoFrameCallback(frame);
-  else video.addEventListener('timeupdate', legacyFrame);
+  else {
+    video.addEventListener('loadeddata', legacyFrame);
+    video.addEventListener('timeupdate', legacyFrame);
+  }
   document.addEventListener('visibilitychange', resetDeadline);
   video.addEventListener('play', resetDeadline);
   return function() {
+    stopped = true;
     clearTimeout(timer);
     if (frameID !== null) video.cancelVideoFrameCallback(frameID);
+    video.removeEventListener('loadeddata', legacyFrame);
     video.removeEventListener('timeupdate', legacyFrame);
     document.removeEventListener('visibilitychange', resetDeadline);
     video.removeEventListener('play', resetDeadline);
@@ -1567,15 +1598,17 @@ function startMSE() {
       });
 
       currentStream = 'mse';
-      stopMSEWatch = watchMSEVideo(video, ws, function() {
-        mseReconnectAttempts = 0;
-        resetDegradedBackoff();
-        hideStreamConnecting();
-        if (viewport) { viewport.style.backgroundImage = ''; viewport.classList.remove('live-snapshot-fallback'); }
-        updatePauseUI();
-      }, function() {
-        if (mseHasDecodedFrame) reconnect();
-        else startWebRTC();
+      stopMSEWatch = watchLiveVideo(video, {
+        onStartupTimeout: startWebRTC,
+        onStall: reconnect,
+        onFirstFrame() {
+          mseHasDecodedFrame = true;
+          mseReconnectAttempts = 0;
+          resetDegradedBackoff();
+          hideStreamConnecting();
+          if (viewport) { viewport.style.backgroundImage = ''; viewport.classList.remove('live-snapshot-fallback'); }
+          updatePauseUI();
+        },
       });
       updateStreamButtons();
       updateMuteButton(codecStr.indexOf('mp4a') !== -1);
@@ -1772,6 +1805,17 @@ async function startWebRTC() {
     const pc = new RTCPeerConnection({ iceServers });
     session.peer = pc;
     var remoteStream = null;
+    let stopWatching = null;
+
+    function recoverWebRTC() {
+      if (signal.aborted) return;
+      if (isIOSWebKit() || needsLiveAudio) {
+        fallbackToNextVideo('WebRTC unavailable, switching to live HLS');
+        return;
+      }
+      stopStream();
+      webrtcAutoReconnect();
+    }
 
     function markWebRTCVideoLive() {
       if (signal.aborted || session.hasFrame) return;
@@ -1817,11 +1861,13 @@ async function startWebRTC() {
       // Signaling and ICE success do not prove that the decoder produced a
       // picture. Keep the connecting state and snapshot backdrop until the
       // browser presents an actual video frame.
-      if (typeof video.requestVideoFrameCallback === 'function') {
-        const id = video.requestVideoFrameCallback(markWebRTCVideoLive);
-        signal.addEventListener('abort', () => video.cancelVideoFrameCallback(id), { once: true });
-      } else {
-        video.addEventListener('loadeddata', markWebRTCVideoLive, { once: true, signal });
+      if (!stopWatching) {
+        stopWatching = watchLiveVideo(video, {
+          receiver: event.receiver,
+          onFirstFrame: markWebRTCVideoLive,
+          onStall: recoverWebRTC,
+        });
+        signal.addEventListener('abort', stopWatching, { once: true });
       }
       requestMutedAutoplay(video);
     };
@@ -1830,17 +1876,7 @@ async function startWebRTC() {
       if (signal.aborted) return;
       const state = pc.iceConnectionState;
       if (state === 'failed' || state === 'disconnected') {
-        // A public iPhone connection often has no route to host candidates
-        // when TURN is not configured. Native HLS is the real-video fallback.
-        if (isIOSWebKit() || needsLiveAudio) {
-          fallbackToNextVideo('WebRTC unavailable; switching to native HLS');
-          return;
-        }
-        stopStream();
-        webrtcAutoReconnect();
-      } else if (state === 'connected') {
-        // Wait for markWebRTCVideoLive(): ICE can be connected while the
-        // H.264 decoder is still black.
+        recoverWebRTC();
       }
     };
 

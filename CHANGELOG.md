@@ -4,6 +4,57 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.1](https://github.com/rvben/vedetta/compare/v0.9.0...v0.9.1) - 2026-12-14
+
+### Added
+
+- **ui**: add quick camera navigation, touch previews and faster recording startup ([48b9676](https://github.com/rvben/vedetta/commit/48b9676e178dd7e418a779b45fcb7d8b449404bb))
+- **ui**: redesign camera monitoring, event review and recorder settings ([8cdf070](https://github.com/rvben/vedetta/commit/8cdf070c3865396d00ed981476626f54049a9ffc))
+
+### Fixed
+
+- **doorbell**: require a picture before going live and bound recovery ([ada5e4e](https://github.com/rvben/vedetta/commit/ada5e4e9b2eb963ad25334ae99f9ddf22d359b37))
+- **recording**: preserve AAC timing through packet loss and reordering ([2ca7bfa](https://github.com/rvben/vedetta/commit/2ca7bfad7250c29750cbab363eccbf6d8805d00f))
+- **live**: measure HLS clock progress from the moment playback resumes ([bb92396](https://github.com/rvben/vedetta/commit/bb923966a50e2e20a0828db31f6a8df22ac2bf12))
+- **live**: leave room for decoding when seeking into a cached video burst ([d2a1ae0](https://github.com/rvben/vedetta/commit/d2a1ae0e12a04d14d1745f694271798d417d2b98))
+- **recording**: keep audio with its picture across startup and rotation ([9088174](https://github.com/rvben/vedetta/commit/90881743869853b1ca8adbf8f02b93aa65c0c3a5))
+- **live**: start video from the latest keyframe once the viewer is ready ([459d590](https://github.com/rvben/vedetta/commit/459d590dd46a5bb104e6113eda6ac4bb83a4a636))
+- **recognition**: preserve linked object images and skip expired thumbnails ([ec41b2a](https://github.com/rvben/vedetta/commit/ec41b2a1b9fa5825835702ab7f8119413b9ac477))
+- **live**: recover frozen HLS video while audio keeps playing ([cea7e6d](https://github.com/rvben/vedetta/commit/cea7e6da93a2b4ae3796d708755734fc3f2bdcf5))
+- **ui**: fit camera states and activity dates on narrow screens ([bf21b4d](https://github.com/rvben/vedetta/commit/bf21b4d413b11ae63c8a1fa9ee1b7f0bba2e23f5))
+- **video**: retain complete codec parameters preceding a broken keyframe ([2077331](https://github.com/rvben/vedetta/commit/2077331c869dcc66e09d36192e06159767c14217))
+- **video**: stop propagating H.264 damage after reference loss ([5154ed5](https://github.com/rvben/vedetta/commit/5154ed581b37556d5b4914c75dc39f448d7392e2))
+- **rtsp**: preserve picture timestamps when repacketizing H.264 ([7cd9d87](https://github.com/rvben/vedetta/commit/7cd9d870211ebde2a108b7675d024e5b13e8d66f))
+- **ui**: release search focus before handling the next shortcut ([86039da](https://github.com/rvben/vedetta/commit/86039daf54d0268fbdf78aa3078f20b9f9a45c73))
+- **live**: recover when WebRTC video freezes while audio continues ([2504967](https://github.com/rvben/vedetta/commit/2504967f809dd810b8137a3bee129ef37414393d))
+- **rtsp**: discard incomplete multi-slice H.264 pictures ([dab4ac4](https://github.com/rvben/vedetta/commit/dab4ac43d76b3ab189fc39619b62374ea56f0d2c))
+- **live**: cancel WebRTC startup when switching to recordings ([56f1d4e](https://github.com/rvben/vedetta/commit/56f1d4e1f5a4fdcdc890e1d768cc592e4b2a782e))
+- **live**: append MSE fragments in arrival order ([c0f2bd2](https://github.com/rvben/vedetta/commit/c0f2bd23a97ede7da6acc010a85197c6e76f04aa))
+- **live**: reconnect frozen MSE video when pictures stop arriving ([60bd67a](https://github.com/rvben/vedetta/commit/60bd67a4dae1aff1b01a187a2500d0dda76d39db))
+- **playback**: preserve recording time across gaps and paused seeks ([942a0c4](https://github.com/rvben/vedetta/commit/942a0c4d58b741fabc91f4f929b789ffead85367))
+- **rtsp**: preserve recording timestamps across incomplete H.264 frames ([2cbadfd](https://github.com/rvben/vedetta/commit/2cbadfd62767ac6bcfd1153aad1936b2a9aa6979))
+- **events**: alert when a parked vehicle starts moving ([bd23a27](https://github.com/rvben/vedetta/commit/bd23a273678afbe1700bf32672305e4646d70294))
+- **api**: keep event clips readable during replacement ([4648a49](https://github.com/rvben/vedetta/commit/4648a49cf9ab7f18fef06d74f45fcbaab05b047a))
+- **recording**: preserve H.264 B-frames and their presentation times ([0b54ab9](https://github.com/rvben/vedetta/commit/0b54ab9137bdc9ece397d6a1b4d809b593440a86))
+- **recording**: align imported footage with complete video fragments ([2c71bff](https://github.com/rvben/vedetta/commit/2c71bfffbdcfa4d12c5bc2af794c0b3597883e98))
+- **media**: keep timeline previews and seeks aligned with the recording ([9e5c7c1](https://github.com/rvben/vedetta/commit/9e5c7c160b2e76151f2c2b26dc35ea9ccda154c5))
+- **recording**: protect recognition crops when the recording drive changes ([ee51d5a](https://github.com/rvben/vedetta/commit/ee51d5a6980b148b90234375e9e2f814e92cd1a1))
+- **recording**: keep playback and exports on the paired drive ([4dbdaac](https://github.com/rvben/vedetta/commit/4dbdaac1950f3492ef129ca15d2952ac2958747c))
+- **recording**: recover interrupted segments after restarts and drive moves ([f165eb8](https://github.com/rvben/vedetta/commit/f165eb8ca394876ed258c45b209bb51adfdd3748))
+- **recording**: preserve event media when the recording drive is offline ([dd45f28](https://github.com/rvben/vedetta/commit/dd45f289af040a7d6e7c8d7796066983ea4e302c))
+- **playback**: keep HLS seeks stable across viewers and recording growth ([6a590df](https://github.com/rvben/vedetta/commit/6a590dfd14a17c0705eb11c1da362864c3475cd6))
+- **recording**: preserve event clips when extraction fails ([a77f47f](https://github.com/rvben/vedetta/commit/a77f47ffcb846850a9f4d6cb3ad86135ee9454c2))
+- **recording**: preserve the segment index when storage is offline ([06ddce0](https://github.com/rvben/vedetta/commit/06ddce08fe008d831d589c369030494a5a219fd4))
+- **ui**: keep simultaneous doorbell rings individually accessible ([8993c7f](https://github.com/rvben/vedetta/commit/8993c7f169c59605c72bb5e56dfb7de6180a1c1e))
+- **event**: preserve face matches that overtake their queued event ([620be77](https://github.com/rvben/vedetta/commit/620be77bdda3f4053940b3f132e81e971f4d4615))
+- **rtsp**: wait for fresh video parameters after camera reconnects ([b7ee524](https://github.com/rvben/vedetta/commit/b7ee5244e8c5a1fc9dce568224d999e3fc60d2c2))
+- **recording**: stop emergency deletion as soon as disk space recovers ([18d7316](https://github.com/rvben/vedetta/commit/18d7316d53736b43fddb9c63c76567d12edbb07c))
+- **api**: regenerate OpenAPI server for runtime v1.9 ([9805044](https://github.com/rvben/vedetta/commit/9805044d4a55712fffc42464e9f29ca72a312c46))
+
+### Performance
+
+- **event**: release camera images when their consumers finish ([707fc08](https://github.com/rvben/vedetta/commit/707fc080113fa40977b8d89128cd22de5e822b24))
+
 ## [0.9.0](https://github.com/rvben/vedetta/compare/v0.8.5...v0.9.0) - 2026-11-28
 
 ### Added

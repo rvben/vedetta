@@ -1515,13 +1515,17 @@ function startMSE() {
             if (!sourceBuffer.updating && sourceBuffer.buffered.length > 0) {
               var end = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
               var start = sourceBuffer.buffered.start(0);
-              // A new stream may start with a cached keyframe and the frames
-              // since it. Seek once, leaving a small cushion for the next batch.
+              // A burst can end with pictures the decoder still needs to
+              // reorder. Leave 600 ms for decoding on the first seek.
               if (!positioned && !userPaused && !videoScrubbing) {
                 positioned = true;
-                if (end - video.currentTime > 0.45 || start > video.currentTime) {
-                  video.currentTime = Math.max(start, end - 0.2);
+                var latest = sourceBuffer.buffered.start(sourceBuffer.buffered.length - 1);
+                var target = end - 0.6;
+                if (video.currentTime < latest) {
+                  // Land just inside a short range that starts after a gap.
+                  target = Math.max(target, latest + Math.min(0.01, (end - latest) / 2));
                 }
+                if (target > video.currentTime) video.currentTime = target;
               }
               if (end - start > 15) {
                 sourceBuffer.remove(start, end - 10);

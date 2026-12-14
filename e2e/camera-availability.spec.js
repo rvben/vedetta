@@ -446,6 +446,20 @@ test('connecting loads one still behind the video while waiting for the first pi
 
 test('MSE starts near the live edge once and preserves a later pause', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Requires the MSE live path');
+  const positions = await mseStartupPositions(page, [0, 1.5]);
+  expect(positions[0]).toBeGreaterThan(1.5);
+  expect(positions[0]).toBeLessThan(2);
+  expect(positions[1]).toBe(positions[0]);
+});
+
+test('MSE leaves enough pictures to decode a cached burst', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Requires the MSE live path');
+  const positions = await mseStartupPositions(page, [0]);
+  expect(positions[0]).toBeCloseTo(1.4);
+  expect(positions[1]).toBe(positions[0]);
+});
+
+async function mseStartupPositions(page, starts) {
   await mockCameraPage(page, { online: true, sleeping: false });
   await page.addInitScript(() => {
     MediaSource.prototype.addSourceBuffer = () => {
@@ -460,14 +474,14 @@ test('MSE starts near the live edge once and preserves a later pause', async ({ 
   });
   await page.goto('/camera.html?name=test');
   await page.waitForFunction(() => window.testBuffer);
-  const positions = await page.evaluate(() => {
+  return page.evaluate(starts => {
     const video = document.getElementById('live-video');
     Object.defineProperty(video, 'currentTime', { value: 0, writable: true });
     const buffer = window.testBuffer;
     buffer.dispatchEvent(new Event('updateend')); // init segment
     // Pause before a live audio track has joined the buffered video.
     togglePause();
-    buffer.buffered = { length: 1, start: () => 1.5, end: () => 2 };
+    buffer.buffered = { length: starts.length, start: i => starts[i], end: i => i === starts.length - 1 ? 2 : 0.5 };
     buffer.dispatchEvent(new Event('updateend'));
     if (video.currentTime !== 0) throw new Error('moved during pause');
     togglePause();
@@ -477,8 +491,5 @@ test('MSE starts near the live edge once and preserves a later pause', async ({ 
     buffer.buffered.end = () => 5;
     buffer.dispatchEvent(new Event('updateend'));
     return [first, video.currentTime];
-  });
-  expect(positions[0]).toBeGreaterThan(1.5);
-  expect(positions[0]).toBeLessThan(2);
-  expect(positions[1]).toBe(positions[0]);
-});
+  }, starts);
+}

@@ -223,7 +223,9 @@ test('a silent MSE connection recovers after the last buffered picture', async (
   });
   await page.goto('/camera.html?name=live_test');
   const video = page.locator('#live-video');
-  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0.25);
+  // The initial seek can set currentTime before a picture has decoded.
+  await expect.poll(() => video.evaluate(v =>
+    !v.seeking && v.currentTime > 0.25 && v.getVideoPlaybackQuality().totalVideoFrames > 1)).toBe(true);
   await expect(video).toHaveJSProperty('videoWidth', 320);
   const source = await video.getAttribute('src');
   await expect(page.locator('#stream-connecting')).toBeHidden();
@@ -239,7 +241,7 @@ test('a silent MSE connection recovers after the last buffered picture', async (
   await expect.poll(() => clients.length, { timeout: 14000 }).toBe(2);
   expect(clients[0].isClosed()).toBe(true);
   await expect.poll(() => video.evaluate((v, old) =>
-    v.currentSrc.startsWith('blob:') && v.currentSrc !== old && v.currentTime > 0.25 &&
+    v.currentSrc.startsWith('blob:') && v.currentSrc !== old && !v.seeking && v.currentTime > 0.25 &&
     v.getVideoPlaybackQuality().totalVideoFrames > 1, source)).toBe(true);
   await expect(page.locator('#stream-connecting')).toBeHidden();
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);

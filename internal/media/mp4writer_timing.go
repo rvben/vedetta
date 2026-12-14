@@ -8,8 +8,8 @@ import (
 )
 
 // videoTiming returns the duration of the completed picture and the
-// composition offset of the incoming picture. A zero duration means the
-// picture is held for slice identification or the clock has reset.
+// composition offset of the incoming picture. A lost picture (nil) needs
+// no decode slot when the incoming picture is within the buffered interval.
 func (sw *SegmentWriter) videoTiming(au [][]byte, rtpTimestamp, nextTimestamp uint32, keyframe bool) (uint32, int32) {
 	// RTP carries presentation time. Compare the next picture with the
 	// furthest timestamp seen, including across 32-bit timestamp wrap.
@@ -23,14 +23,30 @@ func (sw *SegmentWriter) videoTiming(au [][]byte, rtpTimestamp, nextTimestamp ui
 		case sliceUnknown:
 			// A delimiter or SEI can release the previous frame before
 			// we know whether the next picture is a B-slice or a reset.
-			sw.heldVideoUnit = au
+			sw.heldVideoUnit, sw.holdingVideo = au, true
 			return 0, 0
 		case sliceB:
-			sampleDuration = sw.insertPresentationTime(uint32(-step))
+			if au != nil {
+				sampleDuration = sw.insertPresentationTime(uint32(-step))
+			}
 			nextOffset = step
 		}
 	}
 	return sampleDuration, nextOffset
+}
+
+// A positive offset before timing an intact picture is time skipped over
+// lost pictures. Extend the preceding sample if it is still buffered, or
+// advance the next part's base time if it was flushed at the buffer limit.
+func (sw *SegmentWriter) bridgeVideoLoss() {
+	if sw.videoPTSOffset <= 0 {
+		return
+	}
+	if n := len(sw.pendingVideoSamples); n > 0 {
+		sw.pendingVideoSamples[n-1].Duration += uint32(sw.videoPTSOffset)
+	}
+	sw.videoDTS += uint64(sw.videoPTSOffset)
+	sw.videoPTSOffset = 0
 }
 
 // A timestamp with no slice leaves the preceding picture at the same

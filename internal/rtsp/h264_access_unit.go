@@ -8,6 +8,10 @@ import (
 	"github.com/pion/rtp"
 )
 
+// ErrIncompleteH264AccessUnit replaces a buffered picture at the next
+// complete NAL. The returned timestamp identifies the skipped picture.
+var ErrIncompleteH264AccessUnit = errors.New("incomplete H264 access unit")
+
 // H264AccessUnitDecoder assembles H.264 access units by RTP timestamp instead
 // of trusting the RTP marker bit. A number of cameras set Marker on every NAL
 // unit (including SEI and individual slices), even though RFC 6184 reserves it
@@ -22,6 +26,15 @@ type H264AccessUnitDecoder struct {
 	decoder          *rtph264.Decoder
 	haveTimestamp    bool
 	currentTimestamp uint32
+	damaged          bool
+
+	// A new picture can be partway through its first NAL while the
+	// previous picture is still buffered in the depacketizer.
+	havePacket      bool
+	packetTimestamp uint32
+	nextSequence    uint16
+	fragmentOpen    bool
+	discarding      bool
 }
 
 // NewH264AccessUnitDecoder wraps a configured RTP/H.264 decoder.
@@ -38,20 +51,58 @@ func (d *H264AccessUnitDecoder) Decode(pkt *rtp.Packet) ([][]byte, uint32, error
 		return nil, 0, errors.New("nil H264 RTP packet")
 	}
 
-	accessUnitTimestamp := d.currentTimestamp
+	// A gap between timestamps cannot be attributed to either picture.
+	// Within one timestamp, every slice and fragment must be contiguous.
+	continuation := len(pkt.Payload) >= 2 && h264.NALUType(pkt.Payload[0]&31) == h264.NALUTypeFUA && pkt.Payload[1]&0x80 == 0
+	if !d.havePacket || pkt.Timestamp != d.packetTimestamp {
+		if d.fragmentOpen {
+			d.discardPicture()
+		}
+		d.havePacket = true
+		d.packetTimestamp = pkt.Timestamp
+		d.discarding = false
+		if continuation {
+			d.discardPicture()
+			return nil, 0, rtph264.ErrNonStartingPacketAndNoPrevious
+		}
+	} else if pkt.SequenceNumber != d.nextSequence || d.fragmentOpen != continuation {
+		d.discardPicture()
+	}
+	if d.discarding {
+		return nil, 0, rtph264.ErrMorePacketsNeeded
+	}
+	d.nextSequence = pkt.SequenceNumber + 1
 
-	// The payload is immutable and can remain shared; only Marker is
-	// normalized for the depacketizer.
+	// Share the immutable payload and normalize Marker on a private copy.
 	normalized := *pkt
 	normalized.Marker = false
 	au, err := d.decoder.Decode(&normalized)
 	// ErrMorePacketsNeeded can mean a buffered NAL or a fragment still
 	// waiting for its end bit. Only a complete NAL enters the frame buffer.
-	if err == nil || (errors.Is(err, rtph264.ErrMorePacketsNeeded) && !unfinishedFUA(pkt.Payload)) {
-		d.currentTimestamp = pkt.Timestamp
-		d.haveTimestamp = true
+	if err != nil && !errors.Is(err, rtph264.ErrMorePacketsNeeded) {
+		d.discardPicture()
+		return nil, 0, err
+	}
+	d.fragmentOpen = unfinishedFUA(pkt.Payload)
+	if d.fragmentOpen {
+		return nil, 0, err
+	}
+	accessUnitTimestamp := d.currentTimestamp
+	d.currentTimestamp = pkt.Timestamp
+	d.haveTimestamp = true
+	if d.damaged {
+		d.damaged = false
+		return nil, accessUnitTimestamp, ErrIncompleteH264AccessUnit
 	}
 	return au, accessUnitTimestamp, err
+}
+
+func (d *H264AccessUnitDecoder) discardPicture() {
+	d.discarding = true
+	d.fragmentOpen = false
+	if d.haveTimestamp && d.currentTimestamp == d.packetTimestamp {
+		d.damaged = true
+	}
 }
 
 func unfinishedFUA(payload []byte) bool {
@@ -72,7 +123,10 @@ func (d *H264AccessUnitDecoder) Flush() ([][]byte, uint32, error) {
 	}
 	decoder := d.decoder
 	d.decoder = nil
-	if !d.haveTimestamp {
+	if d.fragmentOpen {
+		d.discardPicture()
+	}
+	if !d.haveTimestamp || d.damaged {
 		return nil, 0, nil
 	}
 

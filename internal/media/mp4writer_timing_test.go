@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -254,4 +255,134 @@ func TestSegmentWriter_ReorderingAtParameterSets(t *testing.T) {
 	send(354000, []byte{9, 0xf0})
 	send(354000, []byte{1, 0xa8, 0x10})
 	send(357000, []byte{1, 0xa8, 0x10})
+}
+
+func videoPresentationTimes(t *testing.T, path string) ([]int64, int64) {
+	t.Helper()
+	_, parts := recordingParts(t, path)
+	var got []int64
+	var end int64
+	for _, part := range parts {
+		tr := part.Tracks[0]
+		end = int64(tr.BaseTime)
+		for _, s := range tr.Samples {
+			got = append(got, end+int64(s.PTSOffset))
+			end += int64(s.Duration)
+		}
+	}
+	return got, end
+}
+
+func TestSegmentWriter_MissingSlice(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		packets []*rtp.Packet
+		want    []int64
+	}{
+		{"missing middle", []*rtp.Packet{h264TestPacket(2, 9000, deltaSlice), h264TestPacket(4, 9000, deltaSlice)}, []int64{0, 18000, 27000}},
+		{"lost end", []*rtp.Packet{h264TestPacket(2, 9000, deltaSlice), fragmentedFrame(3, 9000, deltaSlice, 1)[0]}, []int64{0, 18000, 27000}},
+		{"lost start", []*rtp.Packet{fragmentedFrame(2, 9000, deltaSlice, 1)[1], h264TestPacket(4, 9000, deltaSlice)}, []int64{0, 18000, 27000}},
+		{"missing first fragment before close", []*rtp.Packet{fragmentedFrame(2, 9000, deltaSlice, 1)[1], h264TestPacket(4, 9000, deltaSlice)}, []int64{0, 18000}},
+		{"lost penultimate", []*rtp.Packet{h264TestPacket(2, 9000, deltaSlice), h264TestPacket(4, 9000, deltaSlice)}, []int64{0, 18000}},
+		{"intact", []*rtp.Packet{h264TestPacket(2, 9000, deltaSlice), h264TestPacket(3, 9000, deltaSlice)}, []int64{0, 9000, 18000, 27000}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := newTestVideoWriter(t, "slices.mp4")
+			packets := append([]*rtp.Packet{h264TestPacket(1, 0, idrSlice)}, tc.packets...)
+			packets = append(packets, h264TestPacket(5, 18000, idrSlice))
+			if tc.want[len(tc.want)-1] == 27000 {
+				packets = append(packets, h264TestPacket(6, 27000, deltaSlice))
+			}
+			for _, p := range packets {
+				if err := sw.WriteVideo(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := sw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got, end := videoPresentationTimes(t, sw.path)
+			if !slices.Equal(got, tc.want) || end != tc.want[len(tc.want)-1]+9000 {
+				t.Errorf("presentation %v, end %d, want %v plus one frame", got, end, tc.want)
+			}
+		})
+	}
+}
+
+func TestSegmentWriter_MissingSliceBetweenReferences(t *testing.T) {
+	for _, name := range []string{"direct", "delimiter", "both lost", "lost after delimiter", "next group"} {
+		t.Run(name, func(t *testing.T) {
+			sw, err := NewSegmentWriter(filepath.Join(t.TempDir(), "loss.mp4"), reorderingVideoTrack(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func(seq uint16, ts uint32, payload []byte) {
+				t.Helper()
+				p := h264TestPacket(seq, ts, deltaSlice)
+				p.Payload = payload
+				if err := sw.WriteVideo(p); err != nil {
+					t.Fatalf("at %d: %v", ts, err)
+				}
+			}
+			b := []byte{1, 0xa8, 0x10}
+			send(1, 0, []byte{0x65, 0x88, 0x84})
+			send(2, 9000, []byte{0x41, 0xe0, 0x84})
+			if name == "lost after delimiter" {
+				send(3, 3000, []byte{9, 0xf0})
+				send(5, 3000, []byte{0x7c, 0x41, 0x10})
+			} else {
+				send(3, 3000, b)
+				send(5, 3000, b)
+			}
+			if name == "delimiter" {
+				send(6, 6000, []byte{9, 0xf0})
+			}
+			send(7, 6000, b)
+			want := []int64{0, 9000, 6000, 12000}
+			if name == "both lost" {
+				send(9, 6000, b)
+				want = []int64{0, 9000, 12000}
+			}
+			send(10, 12000, []byte{0x41, 0xe0, 0x84})
+			if name == "next group" {
+				send(11, 18000, []byte{0x41, 0xe0, 0x84})
+				send(12, 15000, b)
+				send(14, 15000, b)
+				send(15, 24000, []byte{0x41, 0xe0, 0x84})
+				send(16, 21000, b)
+				send(17, 27000, []byte{0x41, 0xe0, 0x84})
+				want = append(want, 18000, 24000, 21000, 27000)
+			}
+			if _, err := sw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got, end := videoPresentationTimes(t, sw.path)
+			if end != want[len(want)-1]+3000 {
+				t.Errorf("end %d, want one frame after %d", end, want[len(want)-1])
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("presentation %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestSegmentWriter_RepeatedSliceLossSplitsAtGap(t *testing.T) {
+	sw := newTestVideoWriter(t, "gap.mp4")
+	if err := sw.WriteVideo(h264TestPacket(1, 0, idrSlice)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < 20; i++ {
+		for _, seq := range []uint16{uint16(i * 3), uint16(i*3 + 2)} {
+			if err := sw.WriteVideo(h264TestPacket(seq, uint32(i*9000), deltaSlice)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := sw.WriteVideo(h264TestPacket(60, 180000, idrSlice)); !errors.Is(err, ErrTimestampGap) || sw.TakeCarry() == nil {
+		t.Fatalf("want gap and carried keyframe, got %v", err)
+	}
+	if d, err := sw.Close(); err != nil || d != 100*time.Millisecond {
+		t.Fatalf("segment before the gap lasted %v, want one intact picture: %v", d, err)
+	}
 }

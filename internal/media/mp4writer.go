@@ -120,8 +120,10 @@ type SegmentWriter struct {
 	// First packet arrivals for the incoming timestamp and the preceding
 	// buffered picture. Incomplete fragments can separate them by several frames.
 	pendingVideoTimestamp uint32
+	pendingVideoInterval  uint32
 	pendingSlice          sliceKind
-	heldVideoUnit         [][]byte
+	holdingVideo          bool
+	heldVideoUnit         [][]byte // nil when waiting to time a lost picture
 	pendingVideoTime      time.Time
 	hasPendingVideoTime   bool
 	prevVideoTimestamp    uint32
@@ -249,25 +251,41 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 	now := time.Now()
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
+	// Positive offsets bridge lost pictures and are consumed before timing
+	// the next intact picture. Only a reorder offset affects slice detection.
+	reorderOffset := uint32(min(sw.videoPTSOffset, 0))
 	if !sw.hasPendingVideoTime || pkt.Timestamp != sw.pendingVideoTimestamp {
-		if err := sw.finishHeldVideo(); err != nil {
-			return err
+		if sw.hasPendingVideoTime {
+			// A picture can lose its first slice and never enter the
+			// decoder's buffer. Its timestamp still measures a frame
+			// interval for the final picture if the stream ends here.
+			sw.pendingVideoInterval = pkt.Timestamp - sw.pendingVideoTimestamp + reorderOffset
 		}
-		if ts, ok := sw.h264Decoder.BufferedTimestamp(); ok && ts == sw.pendingVideoTimestamp {
+		if ts, ok := sw.h264Decoder.BufferedTimestamp(); !sw.holdingVideo && ok && ts == sw.pendingVideoTimestamp {
 			sw.prevVideoTimestamp, sw.prevVideoTime = ts, sw.pendingVideoTime
 		}
 		sw.pendingVideoTimestamp, sw.pendingVideoTime, sw.hasPendingVideoTime = pkt.Timestamp, now, true
 		sw.pendingSlice = sliceUnknown
 	}
-	if sw.canReorder && sw.pendingSlice == sliceUnknown && int32(pkt.Timestamp-sw.prevVideoTimestamp+uint32(sw.videoPTSOffset)) < 0 {
+	if sw.canReorder && sw.pendingSlice == sliceUnknown && int32(pkt.Timestamp-sw.prevVideoTimestamp+reorderOffset) < 0 {
 		sw.pendingSlice = firstSlice(pkt.Payload)
 	}
 	// A slice header can settle a held picture even while the decoder
 	// still needs more packets for the incoming one.
 	au, rtpTimestamp, decodeErr := sw.h264Decoder.Decode(pkt)
-	if sw.heldVideoUnit != nil && sw.pendingSlice != sliceUnknown {
+	if sw.holdingVideo {
+		// If the delimiter's picture never delivers a slice, keep the
+		// held picture until a later one can settle its duration.
+		ts, ok := sw.h264Decoder.BufferedTimestamp()
+		if !ok || ts != pkt.Timestamp {
+			return nil
+		}
 		au, rtpTimestamp = sw.heldVideoUnit, sw.prevVideoTimestamp
-		sw.heldVideoUnit = nil
+		sw.heldVideoUnit, sw.holdingVideo = nil, false
+	} else if errors.Is(decodeErr, rtsp.ErrIncompleteH264AccessUnit) {
+		if !sw.initWritten {
+			return nil
+		}
 	} else if decodeErr != nil || len(au) == 0 {
 		return nil
 	}
@@ -277,8 +295,21 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 		// recording timeline to interrupt until the first picture.
 		return sw.writeVideoAccessUnit(au, 0, sw.prevVideoTime)
 	}
+	if au != nil {
+		sw.bridgeVideoLoss()
+	}
 	sampleDuration, nextOffset := sw.videoTiming(au, rtpTimestamp, pkt.Timestamp, keyframe)
-	if sw.heldVideoUnit != nil {
+	if sw.holdingVideo {
+		return nil
+	}
+	if au == nil {
+		// Keep the elapsed time provisional until an intact picture
+		// arrives. Consecutive losses can add up to a discontinuity.
+		if (sampleDuration == 0 && nextOffset == 0) ||
+			(sampleDuration > 0 && sw.lastVideoDuration+sampleDuration >= sw.videoTimeScale*2) {
+			return sw.timestampGap()
+		}
+		sw.videoPTSOffset = int32(sampleDuration) + nextOffset
 		return nil
 	}
 	if sampleDuration == 0 {
@@ -289,15 +320,11 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 		// decoder holds every packet received so far of the first frame after
 		// the discontinuity, so it moves to the next segment and Close must
 		// not flush it into this file.
-		sw.carry = &VideoCarry{
-			received: sw.pendingVideoTime,
-			decoder:  sw.h264Decoder, pendingTimestamp: sw.pendingVideoTimestamp, pendingTime: sw.pendingVideoTime,
-		}
-		sw.skipDecoderFlush = true
+		gap := sw.timestampGap()
 		if err := sw.writeVideoAccessUnit(au, sw.lastVideoDuration, sw.prevVideoTime); err != nil {
-			return errors.Join(ErrTimestampGap, err)
+			return errors.Join(gap, err)
 		}
-		return ErrTimestampGap
+		return gap
 	}
 
 	if sw.splitRequested && sw.initWritten && (keyframe || sw.splitAnyFrame) {
@@ -320,6 +347,15 @@ func (sw *SegmentWriter) WriteVideo(pkt *rtp.Packet) error {
 	err := sw.writeVideoAccessUnit(au, sampleDuration, sw.prevVideoTime)
 	sw.videoPTSOffset = nextOffset
 	return err
+}
+
+func (sw *SegmentWriter) timestampGap() error {
+	sw.carry = &VideoCarry{
+		received: sw.pendingVideoTime,
+		decoder:  sw.h264Decoder, pendingTimestamp: sw.pendingVideoTimestamp, pendingTime: sw.pendingVideoTime,
+	}
+	sw.skipDecoderFlush = true
+	return ErrTimestampGap
 }
 
 // SplitAtNextKeyframe asks WriteVideo to withhold the next keyframe and return
@@ -607,9 +643,12 @@ func (sw *SegmentWriter) Close() (time.Duration, error) {
 			flushErr = err
 		} else if len(au) > 0 {
 			sw.mu.Lock()
+			sw.bridgeVideoLoss()
 			arrival := sw.pendingVideoTime
 			if ts != sw.pendingVideoTimestamp {
 				arrival = sw.prevVideoTime
+			} else if sw.pendingVideoInterval > 0 {
+				lastVideoDuration = min(lastVideoDuration, sw.pendingVideoInterval)
 			}
 			flushErr = sw.writeVideoAccessUnit(au, lastVideoDuration, arrival)
 			sw.mu.Unlock()

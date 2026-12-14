@@ -79,6 +79,13 @@ func segmentUsage(stats recording.StorageStats) (*int64, string) {
 	return &stats.Segments.TotalBytes, formatBytes(stats.Segments.TotalBytes)
 }
 
+func diskLow(stats recording.StorageStats) *bool {
+	if !stats.DiskMeasured {
+		return nil
+	}
+	return &stats.DiskLow
+}
+
 func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 	status := "ok"
 
@@ -116,11 +123,15 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 	storageStats := s.recorder.StorageStats()
 
 	usedBytes, used := segmentUsage(storageStats)
+	var clipBytes *int64
+	if storageStats.CameraClipBytes != nil {
+		clipBytes = &storageStats.ClipBytes
+	}
 	diskAvailable := statUnavailable
-	if storageStats.Refreshed {
+	if storageStats.DiskMeasured {
 		diskAvailable = formatBytes(int64(storageStats.DiskAvailable))
 	}
-	if storageStats.DiskLow || storageStats.RecordingPaused || (storageStats.Refreshed && storageStats.Projection == nil) {
+	if storageStats.DiskLow || storageStats.RecordingPaused || (storageStats.Refreshed && (storageStats.Projection == nil || clipBytes == nil)) {
 		status = "degraded"
 	}
 	// Storage projection can also trip degraded state before disk_low fires —
@@ -188,9 +199,10 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 			"recording_video":        video,
 			"storage": map[string]any{
 				"used_bytes":       usedBytes,
+				"clip_bytes":       clipBytes,
 				"used":             used,
 				"disk_available":   diskAvailable,
-				"disk_low":         storageStats.DiskLow,
+				"disk_low":         diskLow(storageStats),
 				"recording_paused": storageStats.RecordingPaused,
 				"recompression": map[string]any{
 					"enabled":               storageStats.Recompression.Enabled,
@@ -257,7 +269,7 @@ func (s *Server) GetHealthReady(w http.ResponseWriter, _ *http.Request) {
 	if s.recorder != nil {
 		storageStats := s.recorder.StorageStats()
 		checks["storage"] = map[string]any{
-			"disk_low":         storageStats.DiskLow,
+			"disk_low":         diskLow(storageStats),
 			"recording_paused": storageStats.RecordingPaused,
 		}
 		if storageStats.DiskLow {
@@ -328,11 +340,11 @@ func (s *Server) GetMetrics(w http.ResponseWriter, r *http.Request) {
 	if storageStats.Segments != nil {
 		writePromScalar(&b, "gauge", "vedetta_storage_bytes", "Total bytes used by recorded segments.", storageStats.Segments.TotalBytes)
 	}
-	if storageStats.Refreshed {
+	if storageStats.DiskMeasured {
+		writePromScalar(&b, "gauge", "vedetta_disk_low", "Whether disk space is below the low-water threshold (1) or not (0).", int64(boolMetric(storageStats.DiskLow)))
 		writePromScalar(&b, "gauge", "vedetta_disk_available_bytes", "Bytes available on the recording disk.", int64(storageStats.DiskAvailable))
 	}
 	writePromScalar(&b, "gauge", "vedetta_recording_paused", "Whether any recording is paused (1) or not (0).", int64(boolMetric(storageStats.RecordingPaused)))
-	writePromScalar(&b, "gauge", "vedetta_disk_low", "Whether disk space is below the low-water threshold (1) or not (0).", int64(boolMetric(storageStats.DiskLow)))
 
 	// Per-camera labeled families — each emitted as a contiguous block.
 	fmt.Fprintf(&b, "# HELP vedetta_camera_online Whether the camera's RTSP source is connected (1) or not (0).\n# TYPE vedetta_camera_online gauge\n")

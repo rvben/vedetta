@@ -676,9 +676,11 @@ func (s *Server) handleSystemPartial(w http.ResponseWriter, _ *http.Request) {
 	totalStr, segCount := statUnavailable, statUnavailable
 
 	var storageEntries []storageEntry
+	if stats.Segments != nil {
+		segCount = strconv.Itoa(stats.Segments.Count)
+	}
 	if totalBytes, ok := stats.UsedBytes(); ok {
 		totalStr = formatBytes(totalBytes)
-		segCount = strconv.Itoa(stats.Segments.Count)
 		storageEntries = storageRows(stats.Segments.ByCamera, stats.CameraClipBytes, totalBytes)
 	}
 

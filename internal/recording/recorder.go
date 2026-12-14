@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rvben/vedetta/internal/camera"
@@ -27,8 +28,9 @@ type StorageStats struct {
 	Segments  *storage.SegmentUsage
 	// ClipBytes and CameraClipBytes count event clips, which live beside the
 	// segments on the recording filesystem.
-	ClipBytes       int64              `json:"clip_bytes"`
-	CameraClipBytes map[string]int64   `json:"camera_clip_bytes"`
+	ClipBytes       int64            `json:"clip_bytes"`
+	CameraClipBytes map[string]int64 `json:"camera_clip_bytes"`
+	DiskMeasured    bool
 	DiskAvailable   uint64             `json:"disk_available_bytes"`
 	DiskLow         bool               `json:"disk_low"`
 	RecordingPaused bool               `json:"recording_paused"`
@@ -36,10 +38,9 @@ type StorageStats struct {
 	Projection      *StorageProjection `json:"projection"`
 }
 
-// UsedBytes includes event clips. A failed segment read makes the whole
-// figure unavailable even when the clip directory could be measured.
+// UsedBytes includes event clips. Both measurements must be complete.
 func (s StorageStats) UsedBytes() (int64, bool) {
-	if s.Segments == nil {
+	if s.Segments == nil || s.CameraClipBytes == nil {
 		return 0, false
 	}
 	return s.Segments.TotalBytes + s.ClipBytes, true
@@ -125,8 +126,7 @@ type Recorder struct {
 	statsMu     sync.RWMutex
 	cachedStats StorageStats
 
-	breakdownCache breakdownCache
-	clipBytesCache clipBytesCache
+	storageCache atomic.Pointer[storageCache]
 }
 
 func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []config.CameraConfig, db *storage.DB, hub *rtsp.Hub, snapshotPath, snapshotFallbackPath string, snapshotSaver *snapshot.Saver) *Recorder {
@@ -148,6 +148,7 @@ func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []conf
 		snapshotSaver:        snapshotSaver,
 		exportProcess:        media.WriteClip,
 	}
+	r.storageCache.Store(&storageCache{})
 	// Discard stale exports only on the paired drive.
 	if root, err := r.segments.openVolume(); err == nil {
 		_ = root.RemoveAll(".exports")
@@ -314,20 +315,30 @@ func (r *Recorder) RefreshStats() {
 	if err != nil {
 		slog.Error("failed to read segment usage", "error", err)
 		// The longer-lived page cache must not mask a failed measurement.
-		r.storeBreakdown(nil)
+		r.storageCache.Store(&storageCache{})
 	}
 	stats := StorageStats{Refreshed: true, Segments: usage}
-	stats.CameraClipBytes = r.clipBytesByCamera()
-	for _, n := range stats.CameraClipBytes {
-		stats.ClipBytes += n
+	cache := r.storageCache.Load()
+	root, disk, err := r.storageVolume()
+	if err != nil {
+		slog.Error("failed to read recording volume", "error", err)
+	} else {
+		stats.DiskMeasured = true
+		stats.DiskAvailable = disk.Bavail * uint64(disk.Bsize)
+		stats.DiskLow = stats.DiskAvailable < r.segments.Disk().MinRequired()
+		stats.CameraClipBytes, err = cache.clipBytesByCamera(root, r.cameraNames())
+		root.Close()
+		if err != nil {
+			slog.Error("failed to read clip usage", "error", err)
+			r.storageCache.Store(&storageCache{})
+		}
+		for _, n := range stats.CameraClipBytes {
+			stats.ClipBytes += n
+		}
+		stats.Projection = r.computeProjection(&stats)
 	}
-
-	stats.DiskAvailable = r.segments.DiskAvailable()
-	stats.DiskLow = stats.DiskAvailable < r.segments.Disk().MinRequired()
 	stats.RecordingPaused = r.segments.AnyPaused()
 	stats.Recompression = r.recompressionStats()
-
-	stats.Projection = r.computeProjection(&stats)
 
 	r.statsMu.Lock()
 	r.cachedStats = stats

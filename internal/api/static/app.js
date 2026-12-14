@@ -4703,7 +4703,11 @@ function buildHealthIssueList(data) {
   var storage = checks.storage || {};
   if (checks.mqtt === 'disconnected') issues.push('MQTT is disconnected.');
   if (storage.used_bytes === null) issues.push('Storage usage is unavailable.');
-  else if (storage.projection === null) issues.push('Storage projection is unavailable.');
+  else if (storage.disk_low === null) issues.push('Recording disk space is unavailable.');
+  else {
+    if (storage.clip_bytes === null) issues.push('Clip storage usage is unavailable.');
+    if (storage.projection === null) issues.push('Storage projection is unavailable.');
+  }
   if (storage.disk_low) issues.push('Disk space critically low (' + (storage.disk_available || 'unknown') + ' free).');
   if (storage.recording_paused) issues.push('Recording paused. Check the recording drive.');
   if (storage.projection) {

@@ -3578,18 +3578,23 @@ components:
 
     StorageHealthCheck:
       type: object
-      required: [used_bytes, used, disk_available, disk_low, recording_paused, recompression]
+      required: [used_bytes, clip_bytes, used, disk_available, disk_low, recording_paused, recompression]
       properties:
         used_bytes:
           type: [integer, "null"]
           format: int64
           description: Recorded segment bytes, or null when the latest measurement is unavailable.
+        clip_bytes:
+          type: [integer, "null"]
+          format: int64
+          description: Event clip bytes, or null when the directory scan is unavailable.
         used:
           type: string
         disk_available:
           type: string
         disk_low:
-          type: boolean
+          type: [boolean, "null"]
+          description: Null until free space on the recording volume can be measured.
         recording_paused:
           type: boolean
         projection:
@@ -3685,7 +3690,8 @@ components:
       type: object
       properties:
         disk_low:
-          type: boolean
+          type: [boolean, "null"]
+          description: Null until free space on the recording volume can be measured.
         recording_paused:
           type: boolean
 
@@ -4293,7 +4299,7 @@ components:
         used_bytes: { type: integer, format: int64 }
         segment_bytes: { type: integer, format: int64 }
         clip_bytes: { type: integer, format: int64 }
-        disk_available: { type: integer, format: int64 }
+        disk_available: { type: [integer, "null"], format: int64 }
         root: { type: string }
         same_filesystem_as_recording: { type: boolean }
 

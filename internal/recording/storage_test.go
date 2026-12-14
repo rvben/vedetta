@@ -188,16 +188,7 @@ func TestDeleteStorage_RejectsInvalidShapes(t *testing.T) {
 func TestStorageBreakdown_SameFilesystemDetection(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := newTestRecConfig(tmp)
-	// ensure both roots exist for statfs
-	if err := os.MkdirAll(cfg.Path, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	r := &Recorder{
-		config:       cfg,
-		db:           openTestStorageDB(t),
-		snapshotPath: tmp, // same FS as cfg.Path (both under tmp)
-		cameraURLs:   map[string]string{},
-	}
+	r := New(cfg, config.EventConfig{}, nil, openTestStorageDB(t), nil, tmp, "", nil)
 	out, err := r.StorageBreakdown()
 	if err != nil {
 		t.Fatal(err)

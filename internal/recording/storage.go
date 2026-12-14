@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ type FilesystemStats struct {
 	UsedBytes      int64  `json:"used_bytes"`
 	SegmentBytes   int64  `json:"segment_bytes,omitempty"`
 	ClipBytes      int64  `json:"clip_bytes,omitempty"`
-	DiskAvailable  int64  `json:"disk_available"`
+	DiskAvailable  *int64 `json:"disk_available"`
 	Root           string `json:"root"`
 	SameFilesystem bool   `json:"same_filesystem_as_recording,omitempty"`
 }
@@ -105,19 +106,35 @@ func (req DeleteRequest) MarshalScope() string {
 	return string(b)
 }
 
-// breakdownCache is the in-process 30s cache of StorageBreakdown.
-type breakdownCache struct {
-	mu      sync.RWMutex
-	value   *StorageBreakdown
-	storeAt time.Time
+// A failed refresh replaces both caches together. Reads in flight keep
+// their old cache, so a late result cannot repopulate the new one.
+type storageCache struct {
+	pageMu sync.Mutex
+	page   *StorageBreakdown
+	pageAt time.Time
+
+	clipMu  sync.Mutex
+	clips   map[string]int64
+	clipsAt time.Time
 }
 
-const breakdownTTL = 30 * time.Second
+const (
+	breakdownTTL = 30 * time.Second
+	clipBytesTTL = time.Minute
+)
 
 // StorageBreakdown returns the cached per-camera storage figures used
 // by GET /api/storage. The cache TTL is 30s.
 func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
-	if v := r.cachedBreakdown(); v != nil {
+	cache := r.storageCache.Load()
+	root, disk, err := r.storageVolume()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	cache.pageMu.Lock()
+	defer cache.pageMu.Unlock()
+	if v := cache.page; v != nil && time.Since(cache.pageAt) < breakdownTTL {
 		// The recorder refreshes these independently of the page cache.
 		fresh := *v
 		fresh.Recompression = r.recompressionStats()
@@ -125,32 +142,37 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 		return &fresh, nil
 	}
 
-	openByCamera := make(map[string]string)
-	if r.segments != nil {
-		for _, s := range r.segments.CurrentSegmentPaths() {
-			openByCamera[s.Camera] = s.Path
-		}
-	}
-
 	out := &StorageBreakdown{
 		Recording: FilesystemStats{Root: r.config.Path},
 		Snapshots: FilesystemStats{Root: r.snapshotPath},
 	}
-	out.Recording.DiskAvailable = statfsAvailable(r.config.Path)
-	out.Snapshots.DiskAvailable = statfsAvailable(r.snapshotPath)
-	out.Snapshots.SameFilesystem = sameFilesystem(r.config.Path, r.snapshotPath)
+	out.Recording.DiskAvailable = new(int64(disk.Bavail) * int64(disk.Bsize))
+	if err := r.snapshotSpace(root, disk, &out.Snapshots); err != nil {
+		return nil, fmt.Errorf("snapshot volume: %w", err)
+	}
 
-	for _, cam := range r.cameraNames() {
-		cb, err := r.cameraBreakdown(cam, openByCamera[cam])
+	cameras := r.cameraNames()
+	clips, err := cache.clipBytesByCamera(root, cameras)
+	if err != nil {
+		return nil, err
+	}
+	openByCamera := make(map[string]string)
+	for _, s := range r.segments.CurrentSegmentPaths() {
+		openByCamera[s.Camera] = s.Path
+	}
+
+	for _, cam := range cameras {
+		cb, err := r.cameraBreakdown(root, cam, openByCamera[cam])
 		if err != nil {
 			return nil, fmt.Errorf("storage breakdown for %q: %w", cam, err)
 		}
+		cb.ClipBytes = clips[cam]
 		out.Cameras = append(out.Cameras, cb)
 		out.Recording.SegmentBytes += cb.SegmentBytes
 		out.Recording.ClipBytes += cb.ClipBytes
 	}
 	out.Recording.UsedBytes = out.Recording.SegmentBytes + out.Recording.ClipBytes
-	snapshotBytes, err := r.totalSnapshotBytes()
+	snapshotBytes, err := r.totalSnapshotBytes(root, out.Snapshots)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot usage: %w", err)
 	}
@@ -159,24 +181,8 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 	out.Recompression = r.recompressionStats()
 	out.Projection = r.StorageStats().Projection
 
-	r.storeBreakdown(out)
+	cache.page, cache.pageAt = out, time.Now()
 	return out, nil
-}
-
-func (r *Recorder) cachedBreakdown() *StorageBreakdown {
-	r.breakdownCache.mu.RLock()
-	defer r.breakdownCache.mu.RUnlock()
-	if r.breakdownCache.value != nil && time.Since(r.breakdownCache.storeAt) < breakdownTTL {
-		return r.breakdownCache.value
-	}
-	return nil
-}
-
-func (r *Recorder) storeBreakdown(v *StorageBreakdown) {
-	r.breakdownCache.mu.Lock()
-	defer r.breakdownCache.mu.Unlock()
-	r.breakdownCache.value = v
-	r.breakdownCache.storeAt = time.Now()
 }
 
 func (r *Recorder) cameraNames() []string {
@@ -204,7 +210,7 @@ func (r *Recorder) recordingPaused() bool {
 
 // cameraBreakdown computes one row, including a stat of the currently
 // open segment (if any) so the live segment isn't reported as 0 bytes.
-func (r *Recorder) cameraBreakdown(camera, openPath string) (CameraBreakdown, error) {
+func (r *Recorder) cameraBreakdown(root *os.Root, camera, openPath string) (CameraBreakdown, error) {
 	cb := CameraBreakdown{
 		Name:                camera,
 		EffectiveRetainDays: r.effectiveRetainDays(camera),
@@ -215,17 +221,23 @@ func (r *Recorder) cameraBreakdown(camera, openPath string) (CameraBreakdown, er
 	}
 	for _, s := range segs {
 		cb.SegmentBytes += s.SizeBytes
+		// Rotation can finalize the open segment after the path list
+		// was captured. A finalized row already includes its size.
+		if s.Path == openPath && s.SizeBytes > 0 {
+			openPath = ""
+		}
 		if cb.OldestSegment == nil || s.StartTime.Before(*cb.OldestSegment) {
 			ts := s.StartTime
 			cb.OldestSegment = &ts
 		}
 	}
 	if openPath != "" {
-		if fi, err := os.Stat(openPath); err == nil {
-			cb.SegmentBytes += fi.Size()
+		size, err := r.mediaSize(root, openPath)
+		if err != nil {
+			return CameraBreakdown{}, fmt.Errorf("active segment: %w", err)
 		}
+		cb.SegmentBytes += size
 	}
-	cb.ClipBytes = r.clipBytesByCamera()[camera]
 	rows, err := r.db.PerDayCameraSegmentBytes(camera, 30)
 	if err != nil {
 		return CameraBreakdown{}, fmt.Errorf("read daily usage: %w", err)
@@ -244,76 +256,152 @@ func (r *Recorder) cameraBreakdown(camera, openPath string) (CameraBreakdown, er
 	return cb, nil
 }
 
-// clipBytesCache holds the per-camera clip sizes. Sizing clips means walking
-// every clip file, so the walk is shared by the 10s stats refresh and the
-// storage breakdown instead of running once for each.
-type clipBytesCache struct {
-	mu      sync.Mutex
-	value   map[string]int64
-	storeAt time.Time
+// Share the directory scan between the background refresh and the page.
+// Publish the map only after every camera has been measured.
+func (c *storageCache) clipBytesByCamera(root *os.Root, cameras []string) (map[string]int64, error) {
+	c.clipMu.Lock()
+	defer c.clipMu.Unlock()
+	if c.clips != nil && time.Since(c.clipsAt) < clipBytesTTL {
+		return c.clips, nil
+	}
+	out := make(map[string]int64, len(cameras))
+	for _, cam := range cameras {
+		n, err := clipDirectoryBytes(root, cam)
+		if err != nil {
+			return nil, fmt.Errorf("measure clips for %q: %w", cam, err)
+		}
+		out[cam] = n
+	}
+	c.clips, c.clipsAt = out, time.Now()
+	return out, nil
 }
 
-const clipBytesTTL = time.Minute
-
-// clipBytesByCamera returns the bytes of event clips on disk per registered
-// camera. Callers must not modify the returned map.
-func (r *Recorder) clipBytesByCamera() map[string]int64 {
-	c := &r.clipBytesCache
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.value != nil && time.Since(c.storeAt) < clipBytesTTL {
-		return c.value
+func clipDirectoryBytes(root *os.Root, cam string) (int64, error) {
+	dir := filepath.Join(cam, "clips")
+	// WalkDir follows a symlink at its starting path. Never count an
+	// alias of the segments directory or another camera's clips.
+	info, err := root.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil // The first clip creates this directory.
 	}
-	out := make(map[string]int64)
-	for _, cam := range r.cameraNames() {
-		var sum int64
-		_ = filepath.WalkDir(filepath.Join(r.config.Path, cam, "clips"), func(_ string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			if fi, err := d.Info(); err == nil {
-				sum += fi.Size()
-			}
-			return nil
-		})
-		out[cam] = sum
+	if err != nil {
+		return 0, err
 	}
-	c.value = out
-	c.storeAt = time.Now()
-	return out
+	if !info.IsDir() {
+		return 0, fmt.Errorf("%s is not a directory", dir)
+	}
+	var sum int64
+	err = fs.WalkDir(root.FS(), filepath.ToSlash(dir), func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		sum += fi.Size()
+		return nil
+	})
+	return sum, err
 }
 
-func (r *Recorder) totalSnapshotBytes() (int64, error) {
+func (r *Recorder) totalSnapshotBytes(root *os.Root, stats FilesystemStats) (int64, error) {
 	paths, err := r.db.AllSnapshotPaths()
 	if err != nil {
 		return 0, err
 	}
+	var missingRoot string
+	if stats.Root != "" && stats.DiskAvailable == nil {
+		missingRoot, err = filepath.Abs(stats.Root)
+		if err != nil {
+			return 0, err
+		}
+	}
 	var sum int64
 	for _, p := range paths {
-		if fi, err := os.Stat(p); err == nil {
-			sum += fi.Size()
+		if missingRoot != "" {
+			if _, local := recordingRelative(missingRoot, p); local {
+				return 0, fmt.Errorf("indexed snapshot directory %q is unavailable", missingRoot)
+			}
 		}
+		size, err := r.mediaSize(root, p)
+		// Expired snapshot references can outlive their files.
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		sum += size
 	}
 	return sum, nil
 }
 
-func statfsAvailable(root string) int64 {
-	var s syscall.Statfs_t
-	if err := syscall.Statfs(root, &s); err != nil {
-		return 0
+func (r *Recorder) mediaSize(root *os.Root, path string) (int64, error) {
+	info, err := r.segments.mediaStat(root, path)
+	if err != nil {
+		return 0, err
 	}
-	return int64(s.Bavail) * int64(s.Bsize)
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("%s is not a regular file", path)
+	}
+	return info.Size(), nil
 }
 
-func sameFilesystem(a, b string) bool {
-	var sa, sb syscall.Statfs_t
-	if err := syscall.Statfs(a, &sa); err != nil {
-		return false
+// Verify the volume before reusing either cache. An empty mount point
+// can report the free space of an entirely different filesystem.
+func (r *Recorder) storageVolume() (*os.Root, syscall.Statfs_t, error) {
+	root, err := r.segments.openVolume()
+	if err == nil {
+		var disk syscall.Statfs_t
+		disk, err = filesystem(root)
+		if err == nil {
+			return root, disk, nil
+		}
+		root.Close()
 	}
-	if err := syscall.Statfs(b, &sb); err != nil {
-		return false
+	r.storageCache.Store(&storageCache{})
+	return nil, syscall.Statfs_t{}, fmt.Errorf("measure recording volume: %w", err)
+}
+
+func filesystem(root *os.Root) (syscall.Statfs_t, error) {
+	var disk syscall.Statfs_t
+	dir, err := root.Open(".")
+	if err != nil {
+		return disk, err
 	}
-	return sa.Fsid == sb.Fsid
+	defer dir.Close()
+	err = syscall.Fstatfs(int(dir.Fd()), &disk)
+	return disk, err
+}
+
+func (r *Recorder) snapshotSpace(root *os.Root, disk syscall.Statfs_t, stats *FilesystemStats) error {
+	if stats.Root == "" {
+		return nil
+	}
+	var snapshots *os.Root
+	var err error
+	if rel, local := recordingRelative(root.Name(), stats.Root); local {
+		snapshots, err = root.OpenRoot(rel)
+	} else {
+		snapshots, err = os.OpenRoot(stats.Root)
+	}
+	// The first snapshot creates its directory. Until then neither
+	// the free space nor the filesystem identity is known.
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer snapshots.Close()
+	snap, err := filesystem(snapshots)
+	if err != nil {
+		return err
+	}
+	stats.DiskAvailable = new(int64(snap.Bavail) * int64(snap.Bsize))
+	stats.SameFilesystem = disk.Fsid == snap.Fsid
+	return nil
 }
 
 // DeleteStorage implements POST /api/storage/delete. It validates the

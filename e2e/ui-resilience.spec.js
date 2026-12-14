@@ -553,3 +553,29 @@ test('unavailable recognition images retain controls without requesting missing 
   await expect.poll(() => requests.includes('/api/events/present/snapshot')).toBe(true);
   expect([...new Set(requests)]).toEqual(['/api/events/present/snapshot']);
 });
+
+test('unmeasured storage is distinct from a full or separate disk', async ({ page }) => {
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/health') return json(route, {
+      status: 'degraded',
+      checks: { storage: { used_bytes: 1024, clip_bytes: null, disk_low: false } },
+    });
+    if (path === '/api/storage') return json(route, {
+      recording: { used_bytes: 1024, disk_available: 0 },
+      snapshots: { root: '/snapshots', used_bytes: 0, disk_available: null },
+      cameras: [],
+    });
+    return json(route, {});
+  });
+  await page.route('**/partials/**', route => route.fulfill({ contentType: 'text/html', body: '' }));
+  await page.goto('/storage.html');
+  const summary = page.locator('#summary');
+  await expect(summary).toContainText('Snapshots');
+  await expect(summary).not.toContainText('Separate disk');
+  await expect(summary).not.toContainText('Same disk');
+  await expect(page.locator('#storage-subtitle')).toContainText('0 B free');
+  await expect(page.locator('#conn-label')).toHaveText('Degraded');
+  await page.locator('.conn-status').first().click();
+  await expect(page.locator('#health-detail-popover')).toContainText('Clip storage usage is unavailable.');
+});

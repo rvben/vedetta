@@ -141,9 +141,10 @@ function renderSummaryCards({ recording, snapshots = {}, cameras }) {
   const used = recording.used_bytes;
   const free = recording.disk_available;
   const sameFS = snapshots.same_filesystem_as_recording;
+  const snapshotDiskKnown = snapshots.root && Number.isFinite(snapshots.disk_available);
   let cards = statCard("Recordings and clips", fmtBytes(used))
     + statCard("Free on recording disk", fmtBytes(free))
-    + statCard("Snapshots", fmtBytes(snapshots.used_bytes), "", snapshots.root ? (sameFS ? "Same disk" : "Separate disk") : "");
+    + statCard("Snapshots", fmtBytes(snapshots.used_bytes), "", snapshotDiskKnown ? (sameFS ? "Same disk" : "Separate disk") : "");
   if (!sameFS && snapshots.root) cards += statCard("Snapshots free", fmtBytes(snapshots.disk_available));
   // The recorder reports its own media and available space, not drive capacity.
   const total = used + free;

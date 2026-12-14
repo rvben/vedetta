@@ -251,3 +251,99 @@ func TestStorageEmptyAfterFirstRefresh(t *testing.T) {
 		t.Error("expected measured zero usage")
 	}
 }
+
+func TestStorageVolumeLossAndRecovery(t *testing.T) {
+	srv := newStorageFigureServer(t)
+	root := srv.recorder.Path()
+	if !strings.Contains(getBody(t, srv, "/api/storage"), `"used_bytes":27917287424`) {
+		t.Fatal("expected 26 GiB before disconnect")
+	}
+	offline := filepath.Join(t.TempDir(), "offline")
+	if err := os.Rename(root, offline); err != nil {
+		t.Fatal(err)
+	}
+	// The empty mount point has measurable free space on the wrong disk.
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, refresh := range []bool{false, true} {
+		if refresh {
+			srv.recorder.RefreshStats()
+		}
+		w := httptest.NewRecorder()
+		srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/storage", nil))
+		if w.Code != http.StatusInternalServerError {
+			t.Errorf("empty mount returned HTTP %d (refresh %v)", w.Code, refresh)
+		}
+	}
+	health := getBody(t, srv, "/api/health")
+	for _, want := range []string{`"disk_available":"n/a"`, `"disk_low":null`, `"status":"degraded"`, `"projection":null`, `"used_bytes":21474836480`} {
+		if !strings.Contains(health, want) {
+			t.Errorf("health missing %s", want)
+		}
+	}
+	metrics := getBody(t, srv, "/metrics")
+	if strings.Contains(metrics, "vedetta_disk_available_bytes ") || strings.Contains(metrics, "vedetta_disk_low ") ||
+		!strings.Contains(metrics, "vedetta_storage_bytes 21474836480\n") {
+		t.Error("expected segment measurements without disk metrics")
+	}
+	if !strings.Contains(getBody(t, srv, "/partials/dashboard-stats"), "n/a</span> stored") ||
+		!strings.Contains(getBody(t, srv, "/partials/system"), "Segments</span><span class=\"val\">1") {
+		t.Error("expected unavailable combined total and a measured segment count")
+	}
+	if err := os.Truncate(filepath.Join(offline, "garage", "clips", "clip.mp4"), 2*gib); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(offline, root); err != nil {
+		t.Fatal(err)
+	}
+	srv.recorder.RefreshStats()
+	if !strings.Contains(getBody(t, srv, "/api/storage"), `"used_bytes":28991029248`) ||
+		!strings.Contains(getBody(t, srv, "/partials/dashboard-stats"), "27 GB</span> stored") ||
+		!strings.Contains(getBody(t, srv, "/metrics"), "vedetta_disk_available_bytes ") {
+		t.Error("expected fresh 27 GiB and disk metrics after reconnect")
+	}
+}
+
+func TestStorageUncreatedSnapshotDirectory(t *testing.T) {
+	srv, _ := newTestServer(t)
+	var out struct {
+		Snapshots struct {
+			DiskAvailable json.RawMessage `json:"disk_available"`
+		} `json:"snapshots"`
+	}
+	if err := json.Unmarshal([]byte(getBody(t, srv, "/api/storage")), &out); err != nil {
+		t.Fatal(err)
+	}
+	if string(out.Snapshots.DiskAvailable) != "null" {
+		t.Errorf("uncreated snapshot directory free space = %s, want null", out.Snapshots.DiskAvailable)
+	}
+}
+
+func TestStorageUnavailableClipUsage(t *testing.T) {
+	srv, db := newTestServer(t)
+	srv.recorder.RegisterCamera("porch", "")
+	root := srv.recorder.Path()
+	if err := os.WriteFile(filepath.Join(root, "porch"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	seedSegment(t, db, "porch", filepath.Join(root, "porch", "a.mp4"), now.Add(-time.Hour), now, 1024)
+	srv.recorder.RefreshStats()
+	health := getBody(t, srv, "/api/health")
+	for _, want := range []string{`"clip_bytes":null`, `"status":"degraded"`, `"used_bytes":1024`, `"projection":{`} {
+		if !strings.Contains(health, want) {
+			t.Errorf("health missing %s during clip failure", want)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "porch")); err != nil {
+		t.Fatal(err)
+	}
+	srv.recorder.RefreshStats()
+	if !strings.Contains(getBody(t, srv, "/api/health"), `"clip_bytes":0`) {
+		t.Error("missing measured zero after recovery")
+	}
+}

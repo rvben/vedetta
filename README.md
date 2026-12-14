@@ -247,6 +247,12 @@ scrape `/metrics` without access to recordings, snapshots, or identities.
   continuous cameras, `checks.recording_video` reports the last video time
   written to disk and flags 30 seconds without progress. A new session gets
   startup time. A stalled recording does not fail the readiness probe.
+- In `/api/health`, `checks.storage.used_bytes` counts indexed segments and
+  `clip_bytes` counts event clips. Each is null when its measurement is
+  unavailable. The dashboard and Settings show the combined total only
+  when both readings are available. If Vedetta cannot verify the recording
+  drive or measure its free space, `disk_available` is `n/a`, `disk_low` is
+  null on both health and readiness, and the retention forecast is unavailable.
 - Recordings marks gaps of at least three seconds between known intervals
   for continuous cameras. Expand the gap list to play from the next frame.
   A gap indicates missing coverage, including intentional stops. Its cause
@@ -264,6 +270,9 @@ scrape `/metrics` without access to recordings, snapshots, or identities.
   rings have no sample. If `vedetta_database_metrics_available` is 0, the
   scrape could not read the counts and omits `vedetta_events`,
   `vedetta_segments` and `vedetta_doorbell_unanswered`.
+  `vedetta_storage_metrics_available` indicates whether the recorder measured
+  segment bytes. The scrape omits `vedetta_disk_available_bytes` and
+  `vedetta_disk_low` when the recording drive could not be measured.
 - `/api/debug/pprof/{heap,allocs,goroutine,threadcreate,profile,trace}` serves
   runtime profiles for `go tool pprof`, except `trace`, which is an execution
   trace for `go tool trace`. `profile` and `trace` record for `?seconds=`

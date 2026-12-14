@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.2](https://github.com/rvben/vedetta/compare/v0.9.1...v0.9.2) - 2026-12-14
+
+### Added
+
+- **activity**: show alerts first and remember parked vehicles and false positives ([2c33713](https://github.com/rvben/vedetta/commit/2c33713b14fd80fcc9f6ab982db28d2302302487))
+
+### Fixed
+
+- **retention**: preserve offline snapshots and batch media checks ([e2e0a5b](https://github.com/rvben/vedetta/commit/e2e0a5b6c3d72a8687635ff2e9f59a182cdb2763))
+- **faces**: make history scans retryable and report interruptions ([072fb49](https://github.com/rvben/vedetta/commit/072fb4901bcf02341ac5b6c79ca78ce29bb86881))
+- **storage**: refresh snapshot totals when drives change and count each path once ([525d4f1](https://github.com/rvben/vedetta/commit/525d4f1b058daf2f0f6b0034f09aa44b827701f5))
+- **snapshots**: avoid repeated offline scans and match face history to indexed events ([124aa6d](https://github.com/rvben/vedetta/commit/124aa6dc860102613f9b4e4bce193bb6840d8424))
+- **storage**: reduce memory use on large libraries and reject invalid totals ([be7c34a](https://github.com/rvben/vedetta/commit/be7c34a429b9167884017df35440af0b7fbadb77))
+- **storage**: protect snapshots when a separate drive disconnects ([1e81f65](https://github.com/rvben/vedetta/commit/1e81f65593f2e36e0e7dedef54fa297e0e196bf6))
+- **storage**: count calendar days in weekly totals and daily charts ([3344de1](https://github.com/rvben/vedetta/commit/3344de1230c5667d652736069ee06fc6a0ae1f4a))
+- **web**: serve clean page URLs and preserve deep links through sign-in ([9cee551](https://github.com/rvben/vedetta/commit/9cee55144f9477911a6ddf2dc19dc2da43973c2e))
+- **storage**: distinguish unreadable media and disconnected drives from empty storage ([338c3cd](https://github.com/rvben/vedetta/commit/338c3cd60fffa11e2bc9b815787b69bf5f9eb7a5))
+- **media**: keep audio with stalled keyframes at the part byte limit ([49c0a04](https://github.com/rvben/vedetta/commit/49c0a04511aa7f4d7539ea98faa73d18934d7396))
+- **storage**: distinguish failed usage reads from empty recordings ([34b5b13](https://github.com/rvben/vedetta/commit/34b5b136f058294515252a45c8e979977ee1da40))
+- **camera**: keep parked bicycles quiet and alert on movement ([d14725b](https://github.com/rvben/vedetta/commit/d14725bea706d9df4a13fd1d9946abbeea030a5d))
+- **metrics**: count retained unanswered doorbell rings across restarts ([936f171](https://github.com/rvben/vedetta/commit/936f171f681214780a52dfee0d160d226020f7ba))
+- **media**: preserve audio and B-picture timing across stalled video headers ([b1a22a9](https://github.com/rvben/vedetta/commit/b1a22a992d93b466c37a5868265a1d8303460a3a))
+- **camera**: let viewers start live video when autoplay is blocked ([77a79d6](https://github.com/rvben/vedetta/commit/77a79d6fab4dcb34cecaa5e330a41f700f03a767))
+- **media**: keep audio with stalled keyframes during recording ([22aeca1](https://github.com/rvben/vedetta/commit/22aeca17b2f2d3b36a7f9cf3ce3c1931c4106ee7))
+- **camera**: save object snapshots from the frame that confirmed the detection ([6d19e66](https://github.com/rvben/vedetta/commit/6d19e66d3bc11b114eece9bf0683ab3ac5a1ae9a))
+- **camera**: keep live frames flowing when snapshot storage stalls ([56593a7](https://github.com/rvben/vedetta/commit/56593a7b3165554577b9cce571407943b6195073))
+- **doorbell**: confirm the first saved answer even after the call ends ([5377028](https://github.com/rvben/vedetta/commit/5377028f5c166cece5dd71339e8457f591664d3c))
+- **recording**: report flushed video and show gaps in continuous coverage ([ae15796](https://github.com/rvben/vedetta/commit/ae157969cd3378897d8b1cd1565eab1fbfcc27dc))
+- **clips**: keep AAC runs and their timing when seeking to a keyframe ([784d960](https://github.com/rvben/vedetta/commit/784d9607d58ebfa2c69c3beaa7d793aff5ebd2b4))
+- **recording**: keep audio with its picture when packet arrival times tie ([58cdfcd](https://github.com/rvben/vedetta/commit/58cdfcde41b36394371d5e44fbd7cf7c9270dcc3))
+
 ## [0.9.1](https://github.com/rvben/vedetta/compare/v0.9.0...v0.9.1) - 2026-12-14
 
 ### Added

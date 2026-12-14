@@ -104,7 +104,7 @@ func (r *Recorder) runCleanupLocked() {
 		eventCutoff = now.Add(-time.Duration(r.config.EventRetain) * 24 * time.Hour)
 	}
 	if root != nil {
-		cleanMediaDir(root, eventCutoff, false, "")
+		cleanMediaDir(root, eventCutoff, false, "", nil)
 	}
 	r.cleanSnapshotDir(root, r.snapshotPath, eventCutoff)
 	r.cleanSnapshotDir(root, r.snapshotFallbackPath, eventCutoff)
@@ -294,12 +294,33 @@ func (r *Recorder) cleanSnapshotDir(recordings *os.Root, dir string, cutoff time
 		return
 	}
 	defer root.Close()
-	cleanMediaDir(root, cutoff, true, skip)
+	// Only user-selected object images outlive the snapshot window.
+	// A failed lookup must not turn every reference into an orphan.
+	var keep map[string]bool
+	if !cutoff.IsZero() {
+		base, err := filepath.Abs(dir)
+		if err != nil {
+			slog.Warn("cannot resolve snapshot directory", "error", err)
+			return
+		}
+		paths, err := r.db.ObjectCropPaths()
+		if err != nil {
+			slog.Warn("cannot check object references during snapshot cleanup", "error", err)
+		} else {
+			keep = make(map[string]bool, len(paths))
+			for _, p := range paths {
+				if rel, ok := recordingRelative(base, p); ok {
+					keep[rel] = true
+				}
+			}
+		}
+	}
+	cleanMediaDir(root, cutoff, true, skip, keep)
 }
 
 // Walk and remove through the same directory handle. An empty cutoff
 // disables age-based expiry but still allows empty directory cleanup.
-func cleanMediaDir(root *os.Root, cutoff time.Time, snapshots bool, skip string) {
+func cleanMediaDir(root *os.Root, cutoff time.Time, snapshots bool, skip string, keep map[string]bool) {
 	var clean func(string)
 	clean = func(dir string) {
 		entries, err := fs.ReadDir(root.FS(), dir)
@@ -319,7 +340,7 @@ func cleanMediaDir(root *os.Root, cutoff time.Time, snapshots bool, skip string)
 				continue
 			}
 			if snapshots {
-				if filepath.Ext(path) != ".jpg" {
+				if filepath.Ext(path) != ".jpg" || keep[path] || (dir == "objects" && keep == nil) {
 					continue
 				}
 			} else if filepath.Ext(path) != ".mp4" || filepath.Base(filepath.Dir(dir)) != "clips" {

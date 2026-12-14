@@ -24,11 +24,21 @@ func (s *Server) ListObjects(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	if objects == nil {
-		objects = []storage.KnownObject{}
+	type item struct {
+		storage.KnownObject
+		CropAvailable bool `json:"crop_available"`
+	}
+	items := make([]item, 0, len(objects))
+	for _, obj := range objects {
+		available, err := s.objectCropAvailable(obj)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		items = append(items, item{KnownObject: obj, CropAvailable: available})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":    objects,
+		"items":    items,
 		"total":    len(objects),
 		"limit":    len(objects),
 		"offset":   0,
@@ -295,17 +305,59 @@ func (s *Server) ListObjectSightings(w http.ResponseWriter, r *http.Request, id 
 		s.serverError(w, r, err)
 		return
 	}
-	if sightings == nil {
-		sightings = []storage.ObjectSighting{}
+	type item struct {
+		storage.ObjectSighting
+		SnapshotAvailable bool `json:"snapshot_available"`
+	}
+	items := make([]item, 0, len(sightings))
+	for _, sg := range sightings {
+		available, err := s.hasSnapshot(sg.EventID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		items = append(items, item{ObjectSighting: sg, SnapshotAvailable: available})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":    sightings,
+		"items":    items,
 		"total":    len(sightings),
 		"limit":    limit,
 		"offset":   0,
 		"has_more": false,
 	})
 }
+
+// Check the same sources as GetObjectCrop without writing files on a list request.
+func (s *Server) objectCropAvailable(obj storage.KnownObject) (bool, error) {
+	if s.eventMediaAvailable(obj.CropPath) {
+		return true, nil
+	}
+	refs, err := s.db.ListObjectReferences(obj.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, ref := range refs {
+		if s.eventMediaAvailable(ref.CropPath) {
+			return true, nil
+		}
+	}
+	if s.objectEmbedder == nil {
+		return false, nil
+	}
+	sightings, err := s.db.ListObjectSightings(obj.ID, cropSightingLimit)
+	if err != nil {
+		return false, err
+	}
+	for _, sg := range sightings {
+		ok, err := s.hasSnapshot(sg.EventID)
+		if err != nil || ok {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+const cropSightingLimit = 20
 
 func (s *Server) GetObjectCrop(w http.ResponseWriter, r *http.Request, id int64, params GetObjectCropParams) {
 	// Serve specific reference crop if ref param is provided
@@ -361,7 +413,7 @@ func (s *Server) GetObjectCrop(w http.ResponseWriter, r *http.Request, id int64,
 // sighting's event snapshot, persists the new path, and returns it. Returns
 // "" if no sighting has a usable snapshot on disk.
 func (s *Server) regenerateObjectCrop(id int64) string {
-	sightings, err := s.db.ListObjectSightings(id, 20)
+	sightings, err := s.db.ListObjectSightings(id, cropSightingLimit)
 	if err != nil || len(sightings) == 0 {
 		return ""
 	}
@@ -399,6 +451,9 @@ func (s *Server) regenerateObjectCrop(id int64) string {
 }
 
 func (s *Server) eventMediaAvailable(path string) bool {
+	if path == "" {
+		return false
+	}
 	file, err := s.openEventMedia(path)
 	if err != nil {
 		return false
@@ -414,11 +469,16 @@ func (s *Server) ListObjectReferences(w http.ResponseWriter, r *http.Request, id
 		s.serverError(w, r, err)
 		return
 	}
-	if refs == nil {
-		refs = []storage.ObjectReference{}
+	type item struct {
+		storage.ObjectReference
+		CropAvailable bool `json:"crop_available"`
+	}
+	items := make([]item, 0, len(refs))
+	for _, ref := range refs {
+		items = append(items, item{ObjectReference: ref, CropAvailable: s.eventMediaAvailable(ref.CropPath)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items":    refs,
+		"items":    items,
 		"total":    len(refs),
 		"limit":    len(refs),
 		"offset":   0,

@@ -175,9 +175,11 @@ drive, put them inside `recording.path` so the same marker protects them.
 
 Face and object recognition can continue without saving new crops while
 the recording drive is unavailable. Existing thumbnails on that drive
-become available again when it returns. Deleting a known object still
-removes it from the index. If its crop is offline, the file can remain on
-the original drive until snapshot retention removes it.
+become available again when it returns. Snapshot cleanup keeps the selected
+thumbnail and reference images for a tracked object while they are linked.
+Face images and event snapshots still follow the media retention window.
+Deleting a known object removes it from the index. If its crop is offline,
+the file can remain on the original drive until snapshot retention removes it.
 
 For a permanent disk replacement, stop Vedetta and back up the index and
 any recoverable footage first. Verify the new mount and restore the footage

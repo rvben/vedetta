@@ -272,7 +272,7 @@
           +   '<header class="object-card-header">'
           +     '<div class="object-thumb" id="thumb-' + obj.id + '" style="background:' + initialsColor(obj.name) + '">'
           +       '<span class="object-thumb-initials" aria-hidden="true">' + escapeHtml(initials(obj.name)) + '</span>'
-          +       '<img alt="" loading="lazy" src="/api/objects/' + obj.id + '/crop" data-initials="' + escapeAttr(initials(obj.name)) + '">'
+          +       (obj.crop_available === false ? '' : '<img alt="" loading="lazy" src="/api/objects/' + obj.id + '/crop" data-initials="' + escapeAttr(initials(obj.name)) + '">')
           +       '<button class="object-thumb-edit" data-action-click="openThumbnailPicker(' + obj.id + ', ' + jsStringArg(obj.name) + ')" '
           +         'aria-label="Change thumbnail" title="Change thumbnail">'
           +         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>'
@@ -397,11 +397,11 @@
         }
         var html = '';
         refs.forEach(function(ref) {
-          var eventURL = ref.event_id ? '/event.html?id=' + encodeURIComponent(ref.event_id) : '';
+          var eventURL = ref.event_id && ref.crop_available !== false ? '/event.html?id=' + encodeURIComponent(ref.event_id) : '';
           var clickAction = eventURL ? ('data-action-click="window.open(' + jsStringArg(eventURL) + ', \'_blank\')"') : '';
           var label = ref.event_id ? 'View source event for reference image' : 'Reference image';
-          html += '<div class="object-ref" '
-            + 'data-bg="/api/objects/' + objectId + '/crop?ref=' + ref.id + '" '
+          html += '<div class="object-ref' + (ref.crop_available === false ? ' thumb-missing' : '') + '" '
+            + (ref.crop_available === false ? '' : 'data-bg="/api/objects/' + objectId + '/crop?ref=' + ref.id + '" ')
             + clickAction
             + (eventURL ? ' role="button" tabindex="0"' : '')
             + ' aria-label="' + label + '"'
@@ -451,7 +451,8 @@
             + 'aria-label="Wrong match — dismiss" title="Wrong match — dismiss">×</button>';
           html += '<a class="object-sighting" href="/event.html?id=' + encodeURIComponent(s.event_id) + '" '
             + 'title="' + escapeAttr(details) + '">'
-            + '<div class="object-sighting-thumb" data-bg="/api/events/' + encodeURIComponent(s.event_id) + '/snapshot?width=480"></div>'
+            + (s.snapshot_available === false ? '<div class="object-sighting-thumb thumb-missing">No image</div>' :
+                '<div class="object-sighting-thumb" data-bg="/api/events/' + encodeURIComponent(s.event_id) + '/snapshot?width=480"></div>')
             + '<span class="object-sighting-sim ' + simClass + '">' + simPct + '%</span>'
             + dismiss
             + '</a>';
@@ -482,9 +483,9 @@
         fetch('/api/objects/' + objectId + '/sightings?limit=24').then(readJSONResponse)
       ]).then(function(results) {
         if (request !== pickerRequest) return;
-        var refs = (results[0] && results[0].items) || [];
+        var refs = ((results[0] && results[0].items) || []).filter(function(ref) { return ref.crop_available !== false; });
         var sightings = (results[1] && results[1].items) || [];
-        var linkedSightings = sightings.filter(function(s) { return !!s.event_id; });
+        var linkedSightings = sightings.filter(function(s) { return !!s.event_id && s.snapshot_available !== false; });
         var html = '';
         if (refs.length) {
           html += '<h3 class="thumb-picker-section">References</h3>'

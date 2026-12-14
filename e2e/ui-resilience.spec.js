@@ -491,3 +491,37 @@ test('health pill keeps reporting degraded while page fragments load fine', asyn
   answerHealth();
   await expect(label).toHaveText('Connected');
 });
+
+test('unavailable recognition images retain controls without requesting missing files', async ({ page }) => {
+  const requests = [];
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/people') return json(route, { items: [
+      { id: 2, name: 'Guest', source_event_id: 'gone', source_snapshot_available: false },
+    ] });
+    if (path === '/api/objects') return json(route, { items: [
+      { id: 7, name: 'Family Bike', label: 'bicycle', crop_available: false, created_at: '2026-08-14T10:00:00Z' },
+    ] });
+    if (path === '/api/objects/7/references') return json(route, { items: [{ id: 8, crop_available: false }] });
+    if (path === '/api/objects/7/sightings') return json(route, { items: [
+      { id: 9, event_id: 'kept', snapshot_available: false, similarity: 0.9, timestamp: '2026-08-14T10:00:00Z' },
+      { id: 10, event_id: 'present', snapshot_available: true, similarity: 0.9, timestamp: '2026-08-14T11:00:00Z' },
+    ] });
+    if (path.includes('/crop') || path.endsWith('detection-crop') || path.endsWith('/snapshot')) {
+      requests.push(path);
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"/>' });
+    }
+    return json(route, { items: [] });
+  });
+  await page.goto('/people.html');
+  await expect(page.locator('#person-thumb-2')).toHaveText('G');
+  await page.goto('/objects.html');
+  await expect(page.locator('#thumb-7 .object-thumb-initials')).toHaveText('FB');
+  await expect(page.locator('.object-ref.thumb-missing .object-ref-delete')).toHaveCount(1);
+  await expect(page.locator('a[href="/event.html?id=kept"]')).toBeVisible();
+  await page.getByRole('button', { name: 'Change thumbnail' }).click();
+  const picker = page.getByRole('dialog', { name: 'Choose thumbnail' });
+  await expect(picker.locator('.thumb-picker-item')).toHaveCount(1);
+  await expect.poll(() => requests.includes('/api/events/present/snapshot')).toBe(true);
+  expect([...new Set(requests)]).toEqual(['/api/events/present/snapshot']);
+});

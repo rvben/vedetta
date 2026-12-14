@@ -24,14 +24,15 @@ func (s *Server) ListPeople(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type personResponse struct {
-		ID              int64     `json:"id"`
-		Name            string    `json:"name"`
-		Ignore          bool      `json:"ignore"`
-		FaceCount       int       `json:"face_count"`
-		AppearanceCount int       `json:"appearance_count"`
-		BestFaceID      int64     `json:"best_face_id,omitempty"`
-		SourceEventID   string    `json:"source_event_id,omitempty"`
-		CreatedAt       time.Time `json:"created_at"`
+		ID                      int64     `json:"id"`
+		Name                    string    `json:"name"`
+		Ignore                  bool      `json:"ignore"`
+		FaceCount               int       `json:"face_count"`
+		AppearanceCount         int       `json:"appearance_count"`
+		BestFaceID              int64     `json:"best_face_id,omitempty"`
+		SourceEventID           string    `json:"source_event_id,omitempty"`
+		SourceSnapshotAvailable bool      `json:"source_snapshot_available"`
+		CreatedAt               time.Time `json:"created_at"`
 	}
 
 	resp := make([]personResponse, 0, len(people))
@@ -52,24 +53,30 @@ func (s *Server) ListPeople(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		// Pick highest-confidence face for thumbnail
+		// A retained embedding can outlive its JPEG. Rank only readable crops.
 		var bestFaceID int64
 		var bestConf float64
 		for _, f := range faces {
-			if f.Confidence > bestConf {
+			if (bestFaceID == 0 || f.Confidence > bestConf) && s.eventMediaAvailable(f.CropPath) {
 				bestConf = f.Confidence
 				bestFaceID = f.ID
 			}
 		}
+		sourceAvailable, err := s.hasSnapshot(p.SourceEventID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
 		resp = append(resp, personResponse{
-			ID:              p.ID,
-			Name:            p.Name,
-			Ignore:          p.Ignore,
-			FaceCount:       len(faces),
-			AppearanceCount: appearanceCount,
-			BestFaceID:      bestFaceID,
-			SourceEventID:   p.SourceEventID,
-			CreatedAt:       p.CreatedAt,
+			SourceSnapshotAvailable: sourceAvailable,
+			ID:                      p.ID,
+			Name:                    p.Name,
+			Ignore:                  p.Ignore,
+			FaceCount:               len(faces),
+			AppearanceCount:         appearanceCount,
+			BestFaceID:              bestFaceID,
+			SourceEventID:           p.SourceEventID,
+			CreatedAt:               p.CreatedAt,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -219,6 +226,35 @@ func (s *Server) MergePeople(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "merged"})
 }
 
+func (s *Server) hasSnapshot(id string) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	ev, err := s.db.GetEventByID(id)
+	if err != nil {
+		return false, err
+	}
+	return ev != nil && ev.SnapshotAvailable && s.eventMediaAvailable(ev.SnapshotPath), nil
+}
+
+func (s *Server) writeFaceList(w http.ResponseWriter, r *http.Request, faces []storage.Face, limit int) {
+	type item struct {
+		storage.Face
+		CropAvailable     bool `json:"crop_available"`
+		SnapshotAvailable bool `json:"snapshot_available"`
+	}
+	items := make([]item, 0, len(faces))
+	for _, f := range faces {
+		available, err := s.hasSnapshot(f.EventID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		items = append(items, item{Face: f, CropAvailable: s.eventMediaAvailable(f.CropPath), SnapshotAvailable: available})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items), "limit": limit, "offset": 0, "has_more": false})
+}
+
 func (s *Server) ListPersonFaces(w http.ResponseWriter, r *http.Request, id int64, params ListPersonFacesParams) {
 	limit := 50
 	if params.Limit != nil && *params.Limit > 0 {
@@ -229,16 +265,7 @@ func (s *Server) ListPersonFaces(w http.ResponseWriter, r *http.Request, id int6
 		s.serverError(w, r, err)
 		return
 	}
-	if faces == nil {
-		faces = []storage.Face{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items":    faces,
-		"total":    len(faces),
-		"limit":    limit,
-		"offset":   0,
-		"has_more": false,
-	})
+	s.writeFaceList(w, r, faces, limit)
 }
 
 func (s *Server) ListPersonEvents(w http.ResponseWriter, r *http.Request, id int64) {
@@ -284,16 +311,7 @@ func (s *Server) ListUnmatchedFaces(w http.ResponseWriter, r *http.Request, para
 		s.serverError(w, r, err)
 		return
 	}
-	if faces == nil {
-		faces = []storage.Face{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items":    faces,
-		"total":    len(faces),
-		"limit":    limit,
-		"offset":   0,
-		"has_more": false,
-	})
+	s.writeFaceList(w, r, faces, limit)
 }
 
 func (s *Server) AssignFace(w http.ResponseWriter, r *http.Request, id int64) {

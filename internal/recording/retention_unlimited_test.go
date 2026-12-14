@@ -232,3 +232,54 @@ func TestRunCleanup_RetainDaysPositiveDeletesOldMotionActivity(t *testing.T) {
 		t.Errorf("retain_days=7 must delete a 100-day-old motion bucket, but %d remain", len(got))
 	}
 }
+
+func TestCleanupProtectsObjectCropsOnlyWhileReferenced(t *testing.T) {
+	rec, db := newTestRecorder(t)
+	t.Chdir(t.TempDir())
+	rec.snapshotPath = "snapshots"
+	rec.config.EventRetain = 1
+	old := time.Now().Add(-48 * time.Hour)
+	write := func(name string) string {
+		p := filepath.Join(rec.snapshotPath, "objects", name+".jpg")
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("image"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	main, ref, orphan := write("main"), write("reference"), write("orphan")
+	id, err := db.SaveKnownObject(storage.KnownObject{Name: "bike", Label: "bicycle", CropPath: main})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refID, err := db.SaveObjectReference(storage.ObjectReference{ObjectID: id, CropPath: ref, Embedding: []byte{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.runCleanupLocked()
+	for _, p := range []string{main, ref} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("cleanup lost a linked crop: %v", err)
+		}
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Errorf("orphan retained: %v", err)
+	}
+	if err := db.DeleteObjectReference(refID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteKnownObject(id); err != nil {
+		t.Fatal(err)
+	}
+	rec.runCleanupLocked()
+	for _, p := range []string{main, ref} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("unlinked crop retained: %v", err)
+		}
+	}
+}

@@ -330,13 +330,14 @@
 
       var html = '';
       people.forEach(function(p) {
+        var hasPreview = p.best_face_id || (p.source_event_id && p.source_snapshot_available !== false);
         var ignoreClass = p.ignore ? ' person-card--ignored' : '';
         var isDupe = p.name && personNameCounts[p.name.toLowerCase()] > 1;
         html += '<div class="person-card' + ignoreClass + '" data-person-id="' + p.id + '" data-person-name="' + escapeAttr(p.name || '') + '">'
           + '<div class="person-card-header">'
           + '<div class="person-thumb-wrap" role="button" tabindex="0" aria-expanded="false" aria-controls="person-faces-' + p.id + '" data-action-click="togglePersonFaces(' + p.id + ')" aria-label="Show faces for ' + escapeAttr(p.name || 'unnamed person') + '">'
-          + '<div class="face-thumb person-thumb' + (!p.best_face_id && !p.source_event_id ? ' person-thumb--empty' : '') + '" id="person-thumb-' + p.id + '">'
-          + (!p.best_face_id && !p.source_event_id ? personThumbFallback(p.name) : '')
+          + '<div class="face-thumb person-thumb' + (!hasPreview ? ' person-thumb--empty' : '') + '" id="person-thumb-' + p.id + '">'
+          + (!hasPreview ? personThumbFallback(p.name) : '')
           + '</div>'
           + '</div>'
           + '<div class="person-info">'
@@ -369,7 +370,7 @@
         if (!thumb) return;
         if (p.best_face_id) {
           thumb.dataset.bg = '/api/faces/' + p.best_face_id + '/crop';
-        } else if (p.source_event_id) {
+        } else if (p.source_event_id && p.source_snapshot_available !== false) {
           thumb.dataset.bg = '/api/events/' + encodeURIComponent(p.source_event_id) + '/detection-crop';
         }
       });
@@ -406,7 +407,7 @@
         fetch('/api/people/' + personId + '/faces?limit=50').then(readJSONResponse).then(function(d) { return d.items || d || []; }),
         fetch('/api/people/' + personId + '/events').then(readJSONResponse).then(function(d) { return d.items || d || []; })
       ]).then(function(results) {
-        var faces = results[0] || [];
+        var faces = (results[0] || []).filter(function(f) { return f.crop_available !== false; });
         var events = results[1] || [];
         var html = '';
 
@@ -423,7 +424,7 @@
           html += '<div class="face-grid">';
           faces.forEach(function(f) {
             var faceTs = dateTimeLabel(f.timestamp);
-            html += '<div class="face-thumb-wrap-link" role="button" tabindex="0" data-action-click="showFaceSnapshot(' + f.id + ',' + jsStringArg(f.event_id || '') + ',' + jsStringArg(f.camera || '') + ')" aria-label="View snapshot for face from ' + escapeAttr(f.camera || 'unknown') + ', ' + escapeAttr(faceTs) + '">'
+            html += '<div class="face-thumb-wrap-link" role="button" tabindex="0" data-action-click="showFaceSnapshot(' + f.id + ',' + jsStringArg(f.snapshot_available === false ? '' : (f.event_id || '')) + ',' + jsStringArg(f.camera || '') + ')" aria-label="View snapshot for face from ' + escapeAttr(f.camera || 'unknown') + ', ' + escapeAttr(faceTs) + '">'
               + '<div class="face-thumb" data-bg="/api/faces/' + f.id + '/crop" title="' + escapeAttr(f.camera || '') + ' - ' + escapeAttr(faceTs) + '"></div>'
               + '</div>';
           });
@@ -564,7 +565,7 @@
     var reviewEvents = [];
 
     function singleFace(face) {
-      return face.event_id && _unmatchedFaces.filter(function(other) {
+      return face.snapshot_available !== false && face.event_id && _unmatchedFaces.filter(function(other) {
         return other.event_id === face.event_id;
       }).length === 1;
     }
@@ -600,8 +601,12 @@
         var html = '';
         _unmatchedFaces.forEach(function(f, i) {
           var faceTime = dateTimeLabel(f.timestamp);
+          if (f.crop_available === false) {
+            html += '<div class="unid-card"><span class="face-thumb-tile thumb-missing"></span><span class="review-context">' + escapeHtml(faceTime) + '</span></div>';
+            return;
+          }
           html += '<div class="unid-card" role="button" tabindex="0" data-action-click="openFaceModal(' + i + ')" aria-label="Identify face from ' + escapeAttr(f.camera || 'unknown camera') + ', ' + escapeAttr(faceTime) + '" title="' + escapeAttr((f.camera || '') + ' - ' + faceTime) + '">'
-            + reviewScene(f.event_id, f.camera, faceTime)
+            + reviewScene(f.snapshot_available === false ? null : f.event_id, f.camera, faceTime)
             + '<div class="face-thumb-tile" data-bg="/api/faces/' + f.id + '/crop"></div>'
             + '</div>';
         });
@@ -623,7 +628,7 @@
       if (!face) return;
       // Event assignment would affect every face in a group shot.
       if (!singleFace(face)) return openAssignModal(face.id);
-      _idModalEvents = _unmatchedFaces.filter(singleFace).map(function(item) { return item.event_id; });
+      _idModalEvents = _unmatchedFaces.filter(function(f) { return f.crop_available !== false && singleFace(f); }).map(function(item) { return item.event_id; });
       _idModalIndex = _idModalEvents.indexOf(face.event_id);
       _idModalSource = 'faces';
       openIdModal();

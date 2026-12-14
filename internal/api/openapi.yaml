@@ -2861,6 +2861,8 @@ components:
       type: object
       required: [id, name, label, created_at]
       properties:
+        crop_available:
+          type: boolean
         id:
           type: integer
           format: int64
@@ -2922,6 +2924,8 @@ components:
       type: object
       required: [id, object_id, created_at]
       properties:
+        crop_available:
+          type: boolean
         id:
           type: integer
           format: int64
@@ -3012,6 +3016,8 @@ components:
       type: object
       required: [id, name, ignore, face_count, appearance_count, created_at]
       properties:
+        source_snapshot_available:
+          type: boolean
         id:
           type: integer
           format: int64
@@ -3078,6 +3084,10 @@ components:
       type: object
       required: [id, event_id, camera, confidence, timestamp, created_at]
       properties:
+        crop_available:
+          type: boolean
+        snapshot_available:
+          type: boolean
         id:
           type: integer
           format: int64
@@ -3847,6 +3857,8 @@ components:
       type: object
       required: [id, event_id, camera, object_id, similarity, timestamp]
       properties:
+        snapshot_available:
+          type: boolean
         id:
           type: integer
           format: int64

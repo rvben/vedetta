@@ -90,6 +90,7 @@ type RecordingConsumer struct {
 	onSegment func(SegmentInfo)
 	segDir    string
 	disk      *DiskSpace
+	playback  *HLSCache
 
 	// onSegmentRemoved retracts the DB row written when a segment file was
 	// created, for the paths that delete the file again.
@@ -219,6 +220,14 @@ func (rc *RecordingConsumer) SetSegmentDirectory(open func() (*os.Root, error)) 
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	rc.openDir = open
+}
+
+// SetPlaybackCache shares completed fragment metadata with playback and
+// timeline previews. Set it before attaching the consumer to its source.
+func (rc *RecordingConsumer) SetPlaybackCache(cache *HLSCache) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	rc.playback = cache
 }
 
 // SetSegmentRemovedHook registers a callback invoked with the path of a segment
@@ -777,6 +786,7 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 		}
 		rc.writerDir = res.dir
 		rc.writer = res.w
+		rc.writer.playback = rc.playback
 		rc.writer.onVideoFlush = func(start, end time.Time) {
 			rc.written.Store(&SegmentInfo{Camera: rc.camera, Path: path, StartTime: start, EndTime: end})
 		}

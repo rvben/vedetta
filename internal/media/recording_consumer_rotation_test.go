@@ -37,6 +37,8 @@ func TestRecordingConsumer_RotationWaitsForAKeyframe(t *testing.T) {
 	const frame = 4500 // 90 kHz ticks, 1/20 s: not the writer's fallback duration
 	stub := newSegmentRecorderStub()
 	rc := NewRecordingConsumer(t.TempDir(), "test-cam", segLen, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), stub.save)
+	var cache HLSCache
+	rc.SetPlaybackCache(&cache)
 
 	sendFrame(t, rc, markedFrame(1, 0*frame, idrSlice, 0xA1))
 	sendFrame(t, rc, markedFrame(2, 1*frame, deltaSlice, 0xA2))
@@ -70,6 +72,8 @@ func TestRecordingConsumer_RotationWaitsForAKeyframe(t *testing.T) {
 	if second == first {
 		t.Fatal("the segment was not rotated at the keyframe after it ran its length")
 	}
+	checkPublishedIndex(t, &cache, first)
+	checkPublishedIndex(t, &cache, second)
 	for _, mark := range []byte{0xA1, 0xA2, 0xA3, 0xA4} {
 		if !segmentHolds(t, first, mark) {
 			t.Errorf("the first segment lacks frame %#x", mark)

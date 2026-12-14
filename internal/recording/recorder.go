@@ -152,6 +152,7 @@ func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []conf
 		snapshotSaver:        snapshotSaver,
 		exportProcess:        media.WriteClip,
 	}
+	r.segments.playback.OpenFile = r.OpenSegment
 	r.storageCache.Store(&storageCache{})
 	r.initSnapshotVolume()
 	// Discard stale exports only on the paired drive.
@@ -161,6 +162,11 @@ func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []conf
 	}
 	r.recompressor = NewRecompressor(cfg.TieredStorage, cameras, r.segments, &r.segmentOpMu)
 	return r
+}
+
+// Playback shares fragment indexes between the recorder and its readers.
+func (r *Recorder) Playback() *media.HLSCache {
+	return &r.segments.playback
 }
 
 // RegisterCamera registers a camera's recording URL for direct-from-stream recording.

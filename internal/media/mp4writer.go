@@ -94,10 +94,12 @@ type cappedPart struct {
 // This produces one moof+mdat per GOP instead of per frame, which is essential
 // for smooth HLS byte-range playback.
 type SegmentWriter struct {
-	mu   sync.Mutex
-	path string
-	dir  *os.Root // borrowed from the recording consumer
-	f    *os.File
+	mu       sync.Mutex
+	path     string
+	dir      *os.Root // borrowed from the recording consumer
+	f        *os.File
+	playback *HLSCache
+	index    *recordingIndex
 
 	videoTrackID int
 	audioTrackID int
@@ -854,7 +856,11 @@ func (sw *SegmentWriter) flushPart(videoCount, audioCount int) error {
 func (sw *SegmentWriter) writePart(tracks []*fmp4.PartTrack) error {
 	part := fmp4.Part{SequenceNumber: sw.seqNum, Tracks: tracks}
 	if err := part.Marshal(sw.f); err != nil {
+		sw.index = nil
 		return fmt.Errorf("marshal fmp4 GOP: %w", err)
+	}
+	if sw.index != nil {
+		sw.indexPart(tracks)
 	}
 	sw.seqNum++
 	return nil
@@ -921,5 +927,13 @@ func (sw *SegmentWriter) writeInit() error {
 		})
 	}
 
-	return init.Marshal(sw.f)
+	if err := init.Marshal(sw.f); err != nil {
+		// A retry can follow a partial header that readers will see first.
+		sw.playback = nil
+		return err
+	}
+	if sw.playback != nil {
+		sw.startIndex(init.Tracks)
+	}
+	return nil
 }

@@ -51,7 +51,8 @@ func HLSPathInUse(path string) bool {
 // HLSCache shares immutable recording indexes between playback and timeline previews.
 // A chunk URL identifies the same fragment across all playlists.
 type HLSCache struct {
-	// OpenFile binds reads to the recorder's verified drive. The zero value uses os.Open.
+	// OpenFile binds concurrent reads to the recorder's verified drive.
+	// The zero value uses os.Open.
 	OpenFile func(string) (*os.File, error)
 
 	mu            sync.Mutex
@@ -85,11 +86,30 @@ func (c *HLSCache) index(f *os.File, info os.FileInfo) (*recordingIndex, error) 
 		return nil, errNoUsableFragments
 	}
 	idx.info = info
+	c.storeIndex(idx)
+	return idx, nil
+}
+
+// Keep one version per file so repeated appends don't evict the other
+// cameras' recordings. Readers retain their immutable snapshots.
+func (c *HLSCache) storeIndex(idx *recordingIndex) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, old := range c.files {
+		if old != nil && os.SameFile(old.info, idx.info) {
+			// A disk scan can finish after the writer patches the final
+			// data offset, even with no visible change to the timestamp.
+			if old.info.ModTime().After(idx.info.ModTime()) ||
+				(old.info.ModTime().Equal(idx.info.ModTime()) &&
+					(old.info.Size() > idx.info.Size() || len(old.fragments) > len(idx.fragments))) {
+				return
+			}
+			c.files[i] = idx
+			return
+		}
+	}
 	c.files[c.next] = idx
 	c.next = (c.next + 1) % len(c.files)
-	c.mu.Unlock()
-	return idx, nil
 }
 
 // The recorder appends to the same file, while recompression replaces it.
@@ -99,6 +119,26 @@ func hlsFileID(info os.FileInfo) string {
 	stat := info.Sys().(*syscall.Stat_t)
 	sum := sha256.Sum256(fmt.Appendf(nil, "%x:%x", stat.Dev, stat.Ino))
 	return fmt.Sprintf("%x", sum[:12])
+}
+
+func (c *HLSCache) playlistIndex(path string) (*recordingIndex, error) {
+	f, info, _, err := c.openHLSFile(path, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	idx, err := c.index(f, info)
+	if err != nil {
+		var fileErr *os.PathError
+		if errors.As(err, &fileErr) {
+			return nil, err
+		}
+		if !errors.Is(err, errNoUsableFragments) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			slog.Warn("Skipping unreadable HLS recording", "path", path, "error", err)
+		}
+		return nil, nil
+	}
+	return idx, nil
 }
 
 // Playlist builds an HLS playlist for one or more fMP4 recordings.
@@ -117,36 +157,39 @@ func (c *HLSCache) Playlist(paths []string, baseURIs []string, fileStarts []time
 	}
 
 	var segments []hlsPlaylistSegment
-	for fileIdx, path := range paths {
-		f, info, _, err := c.openHLSFile(path, nil)
-		if err != nil {
-			return "", err
+	// Scan pairs concurrently, retaining at most two indexes per request.
+	// Consume the results in recording order, including any open errors.
+	for base := 0; base < len(paths); base += 2 {
+		var indexes [2]*recordingIndex
+		var errs [2]error
+		var wg sync.WaitGroup
+		if base+1 < len(paths) {
+			wg.Go(func() { indexes[1], errs[1] = c.playlistIndex(paths[base+1]) })
 		}
-		idx, err := c.index(f, info)
-		f.Close()
-		if err != nil {
-			var fileErr *os.PathError
-			if errors.As(err, &fileErr) {
-				return "", err
+		indexes[0], errs[0] = c.playlistIndex(paths[base])
+		wg.Wait()
+		for i, idx := range indexes {
+			if errs[i] != nil {
+				return "", errs[i]
 			}
-			if !errors.Is(err, errNoUsableFragments) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-				slog.Warn("Skipping unreadable HLS recording", "path", path, "error", err)
+			if idx == nil {
+				continue
 			}
-			continue
-		}
-		first := 0
-		if fileIdx == 0 && start > 0 {
-			first = firstFragmentForStart(idx.fragments, idx.videoID, idx.scales, start)
-		}
-		version := hlsFileID(info) + "-" + strconv.Itoa(len(idx.fragments))
-		for first < len(idx.fragments) {
-			seg, next := idx.chunk(first)
-			if seg.duration > 0 {
-				seg.fileIdx = fileIdx
-				seg.version = version
-				segments = append(segments, seg)
+			fileIdx := base + i
+			first := 0
+			if fileIdx == 0 && start > 0 {
+				first = firstFragmentForStart(idx.fragments, idx.videoID, idx.scales, start)
 			}
-			first = next
+			version := hlsFileID(idx.info) + "-" + strconv.Itoa(len(idx.fragments))
+			for first < len(idx.fragments) {
+				seg, next := idx.chunk(first)
+				if seg.duration > 0 {
+					seg.fileIdx = fileIdx
+					seg.version = version
+					segments = append(segments, seg)
+				}
+				first = next
+			}
 		}
 	}
 

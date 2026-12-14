@@ -2,6 +2,7 @@ package recording
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -86,7 +87,18 @@ func TestSegmentRecorderKeepsLearnedParametersAcrossGap(t *testing.T) {
 	if len(files) != 2 {
 		t.Fatalf("got %d indexed segments, want both sides of the gap", len(files))
 	}
+	// A write-only descriptor permits Stat but fails any attempt to rebuild
+	// the index from disk. Both recordings must already be in the cache.
+	open := func(path string) (*os.File, error) { return os.OpenFile(path, os.O_WRONLY, 0) }
+	rig.sr.playback.OpenFile = open
 	for _, f := range files {
+		if _, err := rig.sr.playback.Playlist([]string{f.Path}, []string{"/file"}, nil, 0); err != nil {
+			t.Fatalf("recorder did not supply the playback index: %v", err)
+		}
+		cold := media.HLSCache{OpenFile: open}
+		if _, err := cold.Playlist([]string{f.Path}, []string{"/file"}, nil, 0); err == nil {
+			t.Fatal("cold cache unexpectedly read a write-only file")
+		}
 		if d, err := media.ProbeDuration(f.Path); err != nil || d <= 0 {
 			t.Errorf("segment %s has duration %s, error %v", f.Path, d, err)
 		}

@@ -84,7 +84,7 @@ type Server struct {
 	rtspServerConfig     config.RTSPServerConfig
 	webrtcConfig         config.WebRTCConfig
 	restartRequired      bool
-	hlsCache             media.HLSCache
+	hlsCache             *media.HLSCache
 	snapshotPath         string
 	ptzClients           map[string]*camera.PTZClient
 	cameraConfigs        []config.CameraConfig
@@ -617,7 +617,7 @@ func (s *Server) reconcileWarmHLS() {
 func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Recorder, hub *rtsp.Hub, faceRecognizer *detect.FaceRecognizer, objectEmbedder *detect.ObjectEmbedder, snapshotPath string, cameraConfigs []config.CameraConfig, ptzClients map[string]*camera.PTZClient, webrtcCfg config.WebRTCConfig) {
 	s.cameras = cameras
 	s.recorder = recorder
-	s.hlsCache.OpenFile = recorder.OpenSegment
+	s.hlsCache = recorder.Playback()
 	s.hub = hub
 	s.webrtcConfig = webrtcCfg
 	s.streams = stream.NewStreamManager(hub, webrtcCfg.ICEServers)

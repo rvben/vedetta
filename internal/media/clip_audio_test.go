@@ -308,7 +308,9 @@ func checkClipStart(t *testing.T, source string, parts fmp4.Parts, video, audio 
 func TestClipAACStallEndsAtByteLimit(t *testing.T) {
 	t.Run("fragmented keyframe", func(t *testing.T) {
 		sw := newAACWriter(t)
+		sw.playback = new(HLSCache)
 		checkExactStall(t, sw, stallFragmentedIDR(t, sw), 3200)
+		checkPublishedIndex(t, sw.playback, sw.path)
 	})
 	t.Run("lost final fragment", func(t *testing.T) {
 		sw := newAACWriter(t)

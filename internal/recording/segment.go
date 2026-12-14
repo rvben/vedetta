@@ -36,6 +36,7 @@ type SegmentRecorder struct {
 	db        *storage.DB
 	hub       *rtsp.Hub
 	disk      *media.DiskSpace
+	playback  media.HLSCache
 	wg        sync.WaitGroup
 	mu        sync.Mutex
 	consumers []*media.RecordingConsumer
@@ -345,6 +346,7 @@ func (sr *SegmentRecorder) recordLoop(ctx context.Context, cameraName, rtspURL, 
 		if rc == nil {
 			return nil, false
 		}
+		rc.SetPlaybackCache(&sr.playback)
 		rc.SetSegmentDirectory(func() (*os.Root, error) {
 			root, err := sr.openVolume()
 			if err != nil {

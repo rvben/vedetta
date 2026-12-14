@@ -92,8 +92,12 @@ func (sw *SegmentWriter) flushAudioSpill() error {
 	var copied int64
 	for _, part := range parts {
 		if err := copyFragmentAdjusted(f, sw.f, part, sw.seqNum, nil); err != nil {
+			sw.index = nil
 			sw.spillErr = fmt.Errorf("write pending audio: %w", err)
 			return sw.spillErr
+		}
+		if sw.index != nil {
+			sw.publishFragment(part)
 		}
 		sw.seqNum++
 		copied = part.mdatOffset + part.mdatSize

@@ -154,5 +154,9 @@ func recordBFrames(t *testing.T, scale int64, joinMidFrame bool) {
 			t.Fatal(err)
 		}
 		check(t, data)
+		cached, err := rig.sr.playback.ReadSegment(path, 0, nil)
+		if err != nil || !bytes.Equal(cached, data) {
+			t.Fatalf("cached segment differs from a fresh scan: %v", err)
+		}
 	})
 }

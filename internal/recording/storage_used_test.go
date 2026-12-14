@@ -39,8 +39,8 @@ func TestStorageStatsUsedBytesMatchesBreakdown(t *testing.T) {
 	r.RefreshStats()
 	stats := r.StorageStats()
 
-	if stats.TotalBytes != 4000 {
-		t.Fatalf("TotalBytes = %d, want the 4000 segment bytes", stats.TotalBytes)
+	if stats.Segments.TotalBytes != 4000 {
+		t.Fatalf("TotalBytes = %d, want the 4000 segment bytes", stats.Segments.TotalBytes)
 	}
 	if stats.ClipBytes != 1000 {
 		t.Errorf("ClipBytes = %d, want 1000", stats.ClipBytes)
@@ -51,7 +51,8 @@ func TestStorageStatsUsedBytesMatchesBreakdown(t *testing.T) {
 	if got := stats.CameraClipBytes["cam-b"]; got != 300 {
 		t.Errorf("CameraClipBytes[cam-b] = %d, want 300", got)
 	}
-	if got := stats.UsedBytes(); got != 5000 {
+	got, ok := stats.UsedBytes()
+	if !ok || got != 5000 {
 		t.Errorf("UsedBytes() = %d, want 5000 (segments plus clips)", got)
 	}
 
@@ -59,8 +60,8 @@ func TestStorageStatsUsedBytesMatchesBreakdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if breakdown.Recording.UsedBytes != stats.UsedBytes() {
+	if breakdown.Recording.UsedBytes != got {
 		t.Errorf("breakdown used = %d, stats used = %d; the pages would disagree",
-			breakdown.Recording.UsedBytes, stats.UsedBytes())
+			breakdown.Recording.UsedBytes, got)
 	}
 }

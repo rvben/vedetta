@@ -542,7 +542,7 @@ func TestTotalSegmentBytes_EmptyDB(t *testing.T) {
 	}
 }
 
-func TestSegmentBytesByCamera(t *testing.T) {
+func TestReadSegmentUsage(t *testing.T) {
 	db := newTestDB(t)
 	ts := time.Now().UTC()
 
@@ -550,15 +550,18 @@ func TestSegmentBytesByCamera(t *testing.T) {
 	mustSaveSegment(t, db, makeSegment("cam1", "/s2.mp4", ts, ts.Add(time.Minute), 2000))
 	mustSaveSegment(t, db, makeSegment("cam2", "/s3.mp4", ts, ts.Add(time.Minute), 5000))
 
-	result, err := db.SegmentBytesByCamera()
+	result, err := db.ReadSegmentUsage()
 	if err != nil {
-		t.Fatalf("SegmentBytesByCamera: %v", err)
+		t.Fatalf("ReadSegmentUsage: %v", err)
 	}
-	if result["cam1"] != 3000 {
-		t.Errorf("cam1 = %d, want 3000", result["cam1"])
+	if result.TotalBytes != 8000 || result.Count != 3 {
+		t.Fatalf("usage = %+v, want 8000 bytes across 3 segments", result)
 	}
-	if result["cam2"] != 5000 {
-		t.Errorf("cam2 = %d, want 5000", result["cam2"])
+	if result.ByCamera["cam1"] != 3000 {
+		t.Errorf("cam1 = %d, want 3000", result.ByCamera["cam1"])
+	}
+	if result.ByCamera["cam2"] != 5000 {
+		t.Errorf("cam2 = %d, want 5000", result.ByCamera["cam2"])
 	}
 }
 

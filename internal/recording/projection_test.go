@@ -35,7 +35,7 @@ func TestProjection_EmptyDB(t *testing.T) {
 	rec, _ := newProjectionRecorder(t, 7)
 
 	proj := rec.computeProjection(&StorageStats{
-		TotalBytes:    0,
+		Segments:      &storage.SegmentUsage{TotalBytes: 0},
 		DiskAvailable: 1000 * 1024 * 1024 * 1024, // 1TB
 	})
 
@@ -72,7 +72,7 @@ func TestProjection_StillFilling_FitsComfortably(t *testing.T) {
 
 	// Oldest segment is 12 hours old — still filling (< 7 days)
 	stats := &StorageStats{
-		TotalBytes:    dailyIngest,
+		Segments:      &storage.SegmentUsage{TotalBytes: dailyIngest},
 		DiskAvailable: 990 * 1024 * 1024 * 1024, // ~990 GB free → ~1 TB total
 	}
 
@@ -114,7 +114,7 @@ func TestProjection_StillFilling_WillNotFit(t *testing.T) {
 	})
 
 	stats := &StorageStats{
-		TotalBytes:    dailyIngest,
+		Segments:      &storage.SegmentUsage{TotalBytes: dailyIngest},
 		DiskAvailable: 400 * 1024 * 1024 * 1024, // 400 GB free → ~500 GB total
 	}
 
@@ -156,7 +156,7 @@ func TestProjection_SteadyStateReached(t *testing.T) {
 	})
 
 	stats := &StorageStats{
-		TotalBytes:    dailyIngest,
+		Segments:      &storage.SegmentUsage{TotalBytes: dailyIngest},
 		DiskAvailable: 990 * 1024 * 1024 * 1024,
 	}
 
@@ -185,7 +185,7 @@ func TestProjection_DiskLow_Critical(t *testing.T) {
 	})
 
 	stats := &StorageStats{
-		TotalBytes:    990 * 1024 * 1024 * 1024,
+		Segments:      &storage.SegmentUsage{TotalBytes: 990 * 1024 * 1024 * 1024},
 		DiskAvailable: 1 * 1024 * 1024, // 1 MB — disk very low
 		DiskLow:       true,
 	}

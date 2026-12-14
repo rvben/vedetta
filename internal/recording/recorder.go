@@ -22,10 +22,9 @@ import (
 
 // StorageStats contains aggregate storage information.
 type StorageStats struct {
-	// TotalBytes and CameraStats count recorded segments only.
-	TotalBytes   int64            `json:"total_bytes"`
-	SegmentCount int              `json:"segment_count"`
-	CameraStats  map[string]int64 `json:"camera_stats"`
+	// Refreshed distinguishes startup from a completed refresh with a failed read.
+	Refreshed bool
+	Segments  *storage.SegmentUsage
 	// ClipBytes and CameraClipBytes count event clips, which live beside the
 	// segments on the recording filesystem.
 	ClipBytes       int64              `json:"clip_bytes"`
@@ -34,13 +33,16 @@ type StorageStats struct {
 	DiskLow         bool               `json:"disk_low"`
 	RecordingPaused bool               `json:"recording_paused"`
 	Recompression   RecompressionStats `json:"recompression"`
-	Projection      StorageProjection  `json:"projection"`
+	Projection      *StorageProjection `json:"projection"`
 }
 
-// UsedBytes is what recordings occupy on disk: segments plus event clips. It
-// is the figure every page shows as storage used.
-func (s StorageStats) UsedBytes() int64 {
-	return s.TotalBytes + s.ClipBytes
+// UsedBytes includes event clips. A failed segment read makes the whole
+// figure unavailable even when the clip directory could be measured.
+func (s StorageStats) UsedBytes() (int64, bool) {
+	if s.Segments == nil {
+		return 0, false
+	}
+	return s.Segments.TotalBytes + s.ClipBytes, true
 }
 
 // RecompressionStats summarises the tiered storage recompression feature.
@@ -308,33 +310,16 @@ func (r *Recorder) StartStatsRefresh(ctx context.Context) {
 
 // RefreshStats queries the database and updates the cached stats.
 func (r *Recorder) RefreshStats() {
-	stats := StorageStats{
-		CameraStats: make(map[string]int64),
+	usage, err := r.db.ReadSegmentUsage()
+	if err != nil {
+		slog.Error("failed to read segment usage", "error", err)
+		// The longer-lived page cache must not mask a failed measurement.
+		r.storeBreakdown(nil)
 	}
+	stats := StorageStats{Refreshed: true, Segments: usage}
 	stats.CameraClipBytes = r.clipBytesByCamera()
 	for _, n := range stats.CameraClipBytes {
 		stats.ClipBytes += n
-	}
-
-	totalBytes, err := r.db.TotalSegmentBytes()
-	if err != nil {
-		slog.Error("failed to query total segment bytes", "error", err)
-	} else {
-		stats.TotalBytes = totalBytes
-	}
-
-	count, err := r.db.CountSegments()
-	if err != nil {
-		slog.Error("failed to query segment count", "error", err)
-	} else {
-		stats.SegmentCount = count
-	}
-
-	byCamera, err := r.db.SegmentBytesByCamera()
-	if err != nil {
-		slog.Error("failed to query segment bytes by camera", "error", err)
-	} else {
-		stats.CameraStats = byCamera
 	}
 
 	stats.DiskAvailable = r.segments.DiskAvailable()
@@ -352,8 +337,11 @@ func (r *Recorder) RefreshStats() {
 // computeProjection builds a StorageProjection from the current stats and
 // recent segment history. Must be called with all stats fields already
 // populated (TotalBytes, DiskAvailable, DiskLow).
-func (r *Recorder) computeProjection(stats *StorageStats) StorageProjection {
-	proj := StorageProjection{
+func (r *Recorder) computeProjection(stats *StorageStats) *StorageProjection {
+	if stats.Segments == nil {
+		return nil
+	}
+	proj := &StorageProjection{
 		RetainDays: r.config.RetainDays,
 		Status:     "ok",
 	}
@@ -367,15 +355,18 @@ func (r *Recorder) computeProjection(stats *StorageStats) StorageProjection {
 	cutoff := time.Now().Add(-24 * time.Hour)
 	recentBytes, err := r.db.SegmentBytesSince(cutoff)
 	if err != nil {
-		slog.Debug("projection: failed to query recent bytes", "error", err)
-		return proj
+		slog.Warn("projection: failed to query recent bytes", "error", err)
+		return nil
 	}
 	proj.DailyIngestBytes = recentBytes
 
 	// Oldest segment age
 	oldest, err := r.db.OldestSegmentTime()
-	if err != nil || oldest.IsZero() {
-		// No segments yet or error — can't project further
+	if err != nil {
+		slog.Warn("projection: failed to query oldest segment", "error", err)
+		return nil
+	}
+	if oldest.IsZero() {
 		return proj
 	}
 	proj.OldestSegmentDays = time.Since(oldest).Hours() / 24.0
@@ -383,7 +374,7 @@ func (r *Recorder) computeProjection(stats *StorageStats) StorageProjection {
 	// Steady state: daily ingest × retain days
 	proj.SteadyStateBytes = recentBytes * int64(r.config.RetainDays)
 
-	totalDisk := int64(stats.DiskAvailable) + stats.TotalBytes
+	totalDisk := int64(stats.DiskAvailable) + stats.Segments.TotalBytes
 	if totalDisk <= 0 {
 		return proj
 	}
@@ -396,7 +387,7 @@ func (r *Recorder) computeProjection(stats *StorageStats) StorageProjection {
 	// Days until full (linear): only meaningful while still filling
 	stillFilling := proj.OldestSegmentDays < float64(r.config.RetainDays)
 	if stillFilling && recentBytes > 0 {
-		remaining := safeCapacity - stats.TotalBytes
+		remaining := safeCapacity - stats.Segments.TotalBytes
 		days := float64(remaining) / float64(recentBytes)
 		proj.DaysUntilFull = &days
 	}

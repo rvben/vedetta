@@ -194,6 +194,7 @@ func TestStorageBreakdown_SameFilesystemDetection(t *testing.T) {
 	}
 	r := &Recorder{
 		config:       cfg,
+		db:           openTestStorageDB(t),
 		snapshotPath: tmp, // same FS as cfg.Path (both under tmp)
 		cameraURLs:   map[string]string{},
 	}

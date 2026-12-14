@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -22,13 +23,18 @@ const gib = int64(1) << 30
 // for front_door and a 1 GiB clip for garage, which has no segments.
 func newStorageFigureServer(t *testing.T) *Server {
 	t.Helper()
-	db, err := storage.New(":memory:")
+	return storageFigureServer(t, ":memory:")
+}
+
+func storageFigureServer(t *testing.T, path string) *Server {
+	t.Helper()
+	db, err := storage.New(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	root := t.TempDir()
-	rec := recording.New(config.RecordingConfig{Path: root}, config.EventConfig{RetainDays: 90}, nil, db, nil, "", "", nil)
+	rec := recording.New(config.RecordingConfig{Path: root, RetainDays: 1}, config.EventConfig{RetainDays: 90}, nil, db, nil, "", "", nil)
 	rec.RegisterCamera("front_door", "rtsp://192.0.2.10/main")
 	rec.RegisterCamera("garage", "rtsp://192.0.2.11/main")
 
@@ -112,5 +118,136 @@ func TestSystemPartialStorageRowsIncludeClips(t *testing.T) {
 	}
 	if front > garage {
 		t.Errorf("rows are not ordered largest first")
+	}
+}
+
+func storageFailureFixture(t *testing.T) (*Server, *sql.DB) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "storage.db")
+	srv := storageFigureServer(t, path)
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return srv, conn
+}
+
+func TestStorageRefreshFailureAndRecovery(t *testing.T) {
+	srv, conn := storageFailureFixture(t)
+	checkTotals := func() {
+		t.Helper()
+		metrics := getBody(t, srv, "/metrics")
+		if !strings.Contains(metrics, "vedetta_storage_metrics_available 1\n") ||
+			!strings.Contains(metrics, "vedetta_storage_bytes 21474836480\n") ||
+			!strings.Contains(getBody(t, srv, "/partials/dashboard-stats"), "26 GB</span> stored") ||
+			!strings.Contains(getBody(t, srv, "/api/storage"), `"used_bytes":27917287424`) {
+			t.Fatal("expected 20 GiB of segments and 26 GiB including clips")
+		}
+	}
+	checkTotals()
+	// A count still succeeds while the size query fails.
+	if _, err := conn.Exec("ALTER TABLE segments RENAME COLUMN size_bytes TO missing_size"); err != nil {
+		t.Fatal(err)
+	}
+	srv.recorder.RefreshStats()
+	w := httptest.NewRecorder()
+	srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/storage", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("warm storage cache masked a failed refresh with HTTP %d", w.Code)
+	}
+	metrics := getBody(t, srv, "/metrics")
+	if strings.Contains(metrics, "vedetta_storage_bytes ") ||
+		!strings.Contains(metrics, "vedetta_storage_metrics_available 0\n") ||
+		!strings.Contains(metrics, "vedetta_segments 1\n") ||
+		!strings.Contains(metrics, "vedetta_disk_available_bytes ") {
+		t.Error("expected unavailable storage bytes with independent counts and disk metrics intact")
+	}
+	for path, want := range map[string][]string{
+		"/api/health":               {`"used_bytes":null`, `"used":"n/a"`, `"status":"degraded"`, `"projection":null`},
+		"/api/system":               {`"storage_bytes":null`, `"storage":"n/a"`},
+		"/partials/dashboard-stats": {`<span class="stat-value">n/a</span> stored`},
+		"/partials/system":          {`Total</span><span class="val">n/a`, `Segments</span><span class="val">n/a`},
+	} {
+		body := getBody(t, srv, path)
+		for _, field := range want {
+			if !strings.Contains(body, field) {
+				t.Errorf("%s missing %s", path, field)
+			}
+		}
+		if strings.Contains(body, "storage-bar-fill") {
+			t.Errorf("%s shows incomplete camera totals", path)
+		}
+	}
+	if _, err := conn.Exec("ALTER TABLE segments RENAME COLUMN missing_size TO size_bytes"); err != nil {
+		t.Fatal(err)
+	}
+	srv.recorder.RefreshStats()
+	checkTotals()
+}
+
+func TestStorageBreakdownRejectsPartialReads(t *testing.T) {
+	for _, tc := range []struct{ name, fail, recover string }{
+		{"segments", "ALTER TABLE segments RENAME COLUMN path TO missing_path", "ALTER TABLE segments RENAME COLUMN missing_path TO path"},
+		{"snapshots", "ALTER TABLE events RENAME COLUMN snapshot_path TO missing_path", "ALTER TABLE events RENAME COLUMN missing_path TO snapshot_path"},
+		// Each row can be read separately, but the daily SUM overflows.
+		{"daily", `UPDATE segments SET size_bytes = 9223372036854775807;
+			INSERT INTO segments (camera, path, start_time, end_time, size_bytes)
+			SELECT camera, 'extra.mp4', start_time, end_time, 1 FROM segments`,
+			"DELETE FROM segments WHERE path = 'extra.mp4'; UPDATE segments SET size_bytes = 21474836480"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, conn := storageFailureFixture(t)
+			if _, err := conn.Exec(tc.fail); err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/storage", nil))
+			if w.Code != http.StatusInternalServerError {
+				t.Errorf("partial storage response returned HTTP %d", w.Code)
+			}
+			if _, err := conn.Exec(tc.recover); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(getBody(t, srv, "/api/storage"), `"used_bytes":27917287424`) {
+				t.Error("did not recover the complete 26 GiB immediately after the failed read")
+			}
+		})
+	}
+}
+
+func TestStorageProjectionReadFailure(t *testing.T) {
+	srv, conn := storageFailureFixture(t)
+	if !strings.Contains(getBody(t, srv, "/api/health"), `"daily_ingest_bytes":21474836480`) {
+		t.Fatal("expected a projection before the history read failed")
+	}
+	for _, query := range []string{
+		"ALTER TABLE segments RENAME COLUMN start_time TO missing_time",
+		"ALTER TABLE segments RENAME COLUMN missing_time TO start_time; UPDATE segments SET start_time = 'bad timestamp'",
+	} {
+		if _, err := conn.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+		srv.recorder.RefreshStats()
+		health := getBody(t, srv, "/api/health")
+		if !strings.Contains(health, `"status":"degraded"`) || !strings.Contains(health, `"projection":null`) || !strings.Contains(health, `"used_bytes":21474836480`) {
+			t.Errorf("expected measured usage without a projection after %s", query)
+		}
+	}
+}
+
+func TestStorageEmptyAfterFirstRefresh(t *testing.T) {
+	srv, _ := newTestServer(t)
+	if !strings.Contains(getBody(t, srv, "/api/system"), `"storage_bytes":null`) ||
+		!strings.Contains(getBody(t, srv, "/api/health"), `"disk_available":"n/a"`) ||
+		strings.Contains(getBody(t, srv, "/metrics"), "vedetta_disk_available_bytes ") {
+		t.Error("startup reported a measurement")
+	}
+	srv.recorder.RefreshStats()
+	metrics := getBody(t, srv, "/metrics")
+	if !strings.Contains(metrics, "vedetta_storage_metrics_available 1\n") ||
+		!strings.Contains(metrics, "vedetta_storage_bytes 0\n") ||
+		!strings.Contains(getBody(t, srv, "/api/system"), `"storage_bytes":0`) {
+		t.Error("expected measured zero usage")
 	}
 }

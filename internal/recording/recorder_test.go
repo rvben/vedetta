@@ -371,15 +371,22 @@ func TestCameraURL_NotRegistered(t *testing.T) {
 func TestStorageStats_EmptyDB(t *testing.T) {
 	rec, _ := newTestRecorder(t)
 
+	if _, ok := rec.StorageStats().UsedBytes(); ok {
+		t.Fatal("storage reported before first refresh")
+	}
+	rec.RefreshStats()
 	stats := rec.StorageStats()
-	if stats.TotalBytes != 0 {
-		t.Errorf("TotalBytes = %d, want 0", stats.TotalBytes)
+	if used, ok := stats.UsedBytes(); !ok || used != 0 {
+		t.Fatalf("empty database usage = %d, available = %v", used, ok)
 	}
-	if stats.SegmentCount != 0 {
-		t.Errorf("SegmentCount = %d, want 0", stats.SegmentCount)
+	if stats.Segments.TotalBytes != 0 {
+		t.Errorf("TotalBytes = %d, want 0", stats.Segments.TotalBytes)
 	}
-	if len(stats.CameraStats) != 0 {
-		t.Errorf("CameraStats should be empty, got %v", stats.CameraStats)
+	if stats.Segments.Count != 0 {
+		t.Errorf("SegmentCount = %d, want 0", stats.Segments.Count)
+	}
+	if len(stats.Segments.ByCamera) != 0 {
+		t.Errorf("CameraStats should be empty, got %v", stats.Segments.ByCamera)
 	}
 }
 
@@ -404,17 +411,17 @@ func TestStorageStats_WithSegments(t *testing.T) {
 
 	rec.RefreshStats()
 	stats := rec.StorageStats()
-	if stats.TotalBytes != 8000 {
-		t.Errorf("TotalBytes = %d, want 8000", stats.TotalBytes)
+	if stats.Segments.TotalBytes != 8000 {
+		t.Errorf("TotalBytes = %d, want 8000", stats.Segments.TotalBytes)
 	}
-	if stats.SegmentCount != 2 {
-		t.Errorf("SegmentCount = %d, want 2", stats.SegmentCount)
+	if stats.Segments.Count != 2 {
+		t.Errorf("SegmentCount = %d, want 2", stats.Segments.Count)
 	}
-	if stats.CameraStats["cam1"] != 5000 {
-		t.Errorf("cam1 bytes = %d, want 5000", stats.CameraStats["cam1"])
+	if stats.Segments.ByCamera["cam1"] != 5000 {
+		t.Errorf("cam1 bytes = %d, want 5000", stats.Segments.ByCamera["cam1"])
 	}
-	if stats.CameraStats["cam2"] != 3000 {
-		t.Errorf("cam2 bytes = %d, want 3000", stats.CameraStats["cam2"])
+	if stats.Segments.ByCamera["cam2"] != 3000 {
+		t.Errorf("cam2 bytes = %d, want 3000", stats.Segments.ByCamera["cam2"])
 	}
 }
 

@@ -84,6 +84,32 @@ test('storage replaces a failed first load with a recoverable state', async ({ p
   await expect(page.locator('#summary')).toContainText('1.0 GB');
   await expect(error).toHaveCount(0);
 
+  storageFails = true;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const stale = page.getByRole('status').filter({ hasText: 'Showing the last successful storage reading.' });
+  await expect(stale).toBeVisible();
+  await expect(page.locator('#summary')).toContainText('1.0 GB');
+  storageFails = false;
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(stale).toBeHidden();
+
+  // Delay an older failure until a newer request has already succeeded.
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let started;
+  const pending = new Promise(resolve => { started = resolve; });
+  await page.route('**/api/storage', async route => {
+    started();
+    await held;
+    return json(route, { error: 'temporarily unavailable' }, 500);
+  }, { times: 1 });
+  const older = page.evaluate(() => window.loadSummary());
+  await pending;
+  await page.evaluate(() => window.loadSummary());
+  release();
+  await older;
+  await expect(stale).toBeHidden();
+
   const auditError = page.getByRole('alert').filter({ hasText: 'Could not load recent activity.' });
   await auditError.getByRole('button', { name: 'Try again' }).click();
   await expect(auditError.getByRole('button', { name: 'Try again' })).toBeEnabled();
@@ -463,7 +489,7 @@ test('recordings coverage bar spans the day when the first segment began before 
 test('health pill keeps reporting degraded while page fragments load fine', async ({ page }) => {
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/health') return json(route, { status: 'degraded', checks: { mqtt: 'disconnected' } });
+    if (path === '/api/health') return json(route, { status: 'degraded', checks: { mqtt: 'disconnected', storage: { used_bytes: null } } });
     return json(route, {});
   });
   await page.route('**/partials/**', route => route.fulfill({ status: 200, contentType: 'text/html', body: '<div class="stat-card">ok</div>' }));
@@ -471,6 +497,8 @@ test('health pill keeps reporting degraded while page fragments load fine', asyn
   await page.goto('/index.html');
   const label = page.locator('#conn-label');
   await expect(label).toHaveText('Degraded');
+  await page.locator('.conn-status').first().click();
+  await expect(page.locator('#health-detail-popover')).toContainText('Storage usage is unavailable.');
   // A fragment request that succeeds marks the link healthy 300 ms later; it
   // must not relabel the degraded system as connected.
   const fragment = page.waitForResponse(response => new URL(response.url()).pathname === '/partials/dashboard-stats');

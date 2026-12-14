@@ -2582,6 +2582,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StorageBreakdown'
+        '500':
+          description: The storage breakdown could not be read in full.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/storage/delete:
     post:
@@ -3542,8 +3548,9 @@ components:
       required: [used_bytes, used, disk_available, disk_low, recording_paused, recompression]
       properties:
         used_bytes:
-          type: integer
+          type: [integer, "null"]
           format: int64
+          description: Recorded segment bytes, or null when the latest measurement is unavailable.
         used:
           type: string
         disk_available:
@@ -3552,6 +3559,9 @@ components:
           type: boolean
         recording_paused:
           type: boolean
+        projection:
+          type: [object, "null"]
+          description: Retention forecast, or null when usage or history is unavailable.
         recompression:
           $ref: "#/components/schemas/RecompressionStats"
 
@@ -3962,8 +3972,9 @@ components:
           type: integer
           description: Count of on-demand cameras resting between events.
         storage_bytes:
-          type: integer
+          type: [integer, "null"]
           format: int64
+          description: Recorded segment bytes, or null when the latest measurement is unavailable.
         storage:
           type: string
 
@@ -4235,7 +4246,7 @@ components:
         snapshots: { $ref: '#/components/schemas/FilesystemStats' }
         recording_paused: { type: boolean }
         recompression: { $ref: '#/components/schemas/RecompressionStats' }
-        projection: { type: object }
+        projection: { type: [object, "null"] }
         cameras:
           type: array
           items: { $ref: '#/components/schemas/CameraBreakdown' }

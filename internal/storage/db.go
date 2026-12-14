@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -859,24 +860,41 @@ func (d *DB) TotalSegmentBytes() (int64, error) {
 	return d.TotalStorageBytes()
 }
 
-// SegmentBytesByCamera returns total bytes grouped by camera name.
-func (d *DB) SegmentBytesByCamera() (map[string]int64, error) {
-	rows, err := d.db.Query("SELECT camera, SUM(size_bytes) FROM segments GROUP BY camera")
+// SegmentUsage describes a single snapshot of all recorded segments.
+type SegmentUsage struct {
+	TotalBytes int64
+	Count      int
+	ByCamera   map[string]int64
+}
+
+// ReadSegmentUsage groups the count and size in one statement so concurrent
+// recording and retention cannot make the camera rows disagree with the total.
+func (d *DB) ReadSegmentUsage() (*SegmentUsage, error) {
+	rows, err := d.db.Query("SELECT camera, SUM(size_bytes), COUNT(*), COUNT(size_bytes) FROM segments GROUP BY camera")
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	defer rows.Close()
 
-	result := make(map[string]int64)
+	usage := &SegmentUsage{ByCamera: make(map[string]int64)}
 	for rows.Next() {
 		var cam string
-		var total sql.NullInt64
-		if err := rows.Scan(&cam, &total); err != nil {
+		var size int64
+		var count, sized int
+		if err := rows.Scan(&cam, &size, &count, &sized); err != nil {
 			return nil, err
 		}
-		result[cam] = total.Int64
+		if count != sized || size < 0 || size > math.MaxInt64-usage.TotalBytes {
+			return nil, fmt.Errorf("invalid segment sizes for camera %q", cam)
+		}
+		usage.ByCamera[cam] = size
+		usage.TotalBytes += size
+		usage.Count += count
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return usage, nil
 }
 
 // GetSegmentsEndingBefore returns all segments whose end_time is before the

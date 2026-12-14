@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -83,8 +84,7 @@ var activityFuncs = template.FuncMap{
 	},
 }
 
-// statUnavailable is what a dashboard figure shows when the query behind it
-// failed. A count that could not be read is not a count of zero.
+// statUnavailable marks a missing measurement on the dashboard and in Settings.
 const statUnavailable = "n/a"
 
 // cameraTileState names the one state a camera is shown in. The order is the
@@ -188,7 +188,10 @@ func (s *Server) handleDashboardStatsPartial(w http.ResponseWriter, _ *http.Requ
 	} else {
 		slog.Error("dashboard stats: events today", "error", err)
 	}
-	stats := s.recorder.StorageStats()
+	stored := statUnavailable
+	if used, ok := s.recorder.StorageStats().UsedBytes(); ok {
+		stored = formatBytes(used)
+	}
 
 	type dashData struct {
 		CameraCount int
@@ -207,7 +210,7 @@ func (s *Server) handleDashboardStatsPartial(w http.ResponseWriter, _ *http.Requ
 		Offline:     states["offline"],
 		Stopped:     states["stopped"],
 		EventsToday: eventsToday,
-		Storage:     formatBytes(stats.UsedBytes()),
+		Storage:     stored,
 	}
 
 	w.Header().Set("Content-Type", "text/html")
@@ -613,41 +616,17 @@ func cameraStatusRows(statuses []camera.CameraStatus) []cameraStatusRow {
 	return rows
 }
 
-func (s *Server) handleSystemPartial(w http.ResponseWriter, _ *http.Request) {
-	statuses := s.cameraStatuses()
-	onlineCount := 0
-	for _, st := range statuses {
-		if st.Online {
-			onlineCount++
-		}
-	}
+type storageEntry struct {
+	Camera  string
+	Bytes   int64
+	Display string
+	Percent float64
+}
 
-	openH264 := openH264StatusInfo()
-	decoderName := "native Go"
-	if openH264.Available {
-		decoderName = "native Go + OpenH264"
-	}
-
-	uptime := time.Since(startTime)
-	uptimeStr := formatDuration(uptime)
-
-	stats := s.recorder.StorageStats()
-	totalBytes := stats.UsedBytes()
-
-	type storageEntry struct {
-		Camera  string
-		Bytes   int64
-		Display string
-		Percent float64
-	}
-
-	// A camera's share is its segments plus its clips, so the rows add up to
-	// the total above them. A camera can hold clips without any segments.
-	perCamera := make(map[string]int64, len(stats.CameraStats))
-	for cam, bytes := range stats.CameraStats {
-		perCamera[cam] += bytes
-	}
-	for cam, bytes := range stats.CameraClipBytes {
+func storageRows(segments, clips map[string]int64, totalBytes int64) []storageEntry {
+	// Include cameras that have clips but no segments.
+	perCamera := maps.Clone(segments)
+	for cam, bytes := range clips {
 		if bytes > 0 {
 			perCamera[cam] += bytes
 		}
@@ -672,6 +651,36 @@ func (s *Server) handleSystemPartial(w http.ResponseWriter, _ *http.Request) {
 		}
 		return storageEntries[i].Camera < storageEntries[j].Camera
 	})
+	return storageEntries
+}
+
+func (s *Server) handleSystemPartial(w http.ResponseWriter, _ *http.Request) {
+	statuses := s.cameraStatuses()
+	onlineCount := 0
+	for _, st := range statuses {
+		if st.Online {
+			onlineCount++
+		}
+	}
+
+	openH264 := openH264StatusInfo()
+	decoderName := "native Go"
+	if openH264.Available {
+		decoderName = "native Go + OpenH264"
+	}
+
+	uptime := time.Since(startTime)
+	uptimeStr := formatDuration(uptime)
+
+	stats := s.recorder.StorageStats()
+	totalStr, segCount := statUnavailable, statUnavailable
+
+	var storageEntries []storageEntry
+	if totalBytes, ok := stats.UsedBytes(); ok {
+		totalStr = formatBytes(totalBytes)
+		segCount = strconv.Itoa(stats.Segments.Count)
+		storageEntries = storageRows(stats.Segments.ByCamera, stats.CameraClipBytes, totalBytes)
+	}
 
 	type sysData struct {
 		Version             string
@@ -681,9 +690,8 @@ func (s *Server) handleSystemPartial(w http.ResponseWriter, _ *http.Request) {
 		CameraCount         int
 		OnlineCount         int
 		CameraRows          []cameraStatusRow
-		TotalBytes          int64
 		TotalStr            string
-		SegCount            int
+		SegCount            string
 		Storage             []storageEntry
 		UpdateAvailable     bool
 		UpdateVersion       string
@@ -701,9 +709,8 @@ func (s *Server) handleSystemPartial(w http.ResponseWriter, _ *http.Request) {
 		CameraCount:         len(statuses),
 		OnlineCount:         onlineCount,
 		CameraRows:          cameraStatusRows(statuses),
-		TotalBytes:          totalBytes,
-		TotalStr:            formatBytes(totalBytes),
-		SegCount:            stats.SegmentCount,
+		TotalStr:            totalStr,
+		SegCount:            segCount,
 		Storage:             storageEntries,
 		OpenH264:            openH264,
 		OpenH264UI:          describeOpenH264Status(openH264),

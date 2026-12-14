@@ -64,7 +64,7 @@ type StorageBreakdown struct {
 	Snapshots       FilesystemStats    `json:"snapshots"`
 	RecordingPaused bool               `json:"recording_paused"`
 	Recompression   RecompressionStats `json:"recompression"`
-	Projection      any                `json:"projection"`
+	Projection      *StorageProjection `json:"projection"`
 	Cameras         []CameraBreakdown  `json:"cameras"`
 }
 
@@ -118,12 +118,10 @@ const breakdownTTL = 30 * time.Second
 // by GET /api/storage. The cache TTL is 30s.
 func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 	if v := r.cachedBreakdown(); v != nil {
-		// Recompression state is cheap to read and changes independently of
-		// the 30s breakdown cache. Refresh it on every read (over a shallow
-		// copy, leaving the cached value untouched) so the storage page
-		// reflects an in-flight pass immediately after triggering one.
+		// The recorder refreshes these independently of the page cache.
 		fresh := *v
 		fresh.Recompression = r.recompressionStats()
+		fresh.Projection = r.StorageStats().Projection
 		return &fresh, nil
 	}
 
@@ -143,16 +141,23 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 	out.Snapshots.SameFilesystem = sameFilesystem(r.config.Path, r.snapshotPath)
 
 	for _, cam := range r.cameraNames() {
-		cb := r.cameraBreakdown(cam, openByCamera[cam])
+		cb, err := r.cameraBreakdown(cam, openByCamera[cam])
+		if err != nil {
+			return nil, fmt.Errorf("storage breakdown for %q: %w", cam, err)
+		}
 		out.Cameras = append(out.Cameras, cb)
 		out.Recording.SegmentBytes += cb.SegmentBytes
 		out.Recording.ClipBytes += cb.ClipBytes
 	}
 	out.Recording.UsedBytes = out.Recording.SegmentBytes + out.Recording.ClipBytes
-	out.Snapshots.UsedBytes = r.totalSnapshotBytes()
+	snapshotBytes, err := r.totalSnapshotBytes()
+	if err != nil {
+		return nil, fmt.Errorf("snapshot usage: %w", err)
+	}
+	out.Snapshots.UsedBytes = snapshotBytes
 	out.RecordingPaused = r.recordingPaused()
 	out.Recompression = r.recompressionStats()
-	out.Projection = r.projection()
+	out.Projection = r.StorageStats().Projection
 
 	r.storeBreakdown(out)
 	return out, nil
@@ -197,32 +202,22 @@ func (r *Recorder) recordingPaused() bool {
 	return r.segments.AnyPaused()
 }
 
-func (r *Recorder) projection() any {
-	if r.segments == nil {
-		return nil
-	}
-	stats := r.StorageStats()
-	return r.computeProjection(&stats)
-}
-
 // cameraBreakdown computes one row, including a stat of the currently
 // open segment (if any) so the live segment isn't reported as 0 bytes.
-func (r *Recorder) cameraBreakdown(camera, openPath string) CameraBreakdown {
+func (r *Recorder) cameraBreakdown(camera, openPath string) (CameraBreakdown, error) {
 	cb := CameraBreakdown{
 		Name:                camera,
 		EffectiveRetainDays: r.effectiveRetainDays(camera),
 	}
-	if r.db != nil {
-		farPast := time.Unix(0, 0)
-		farFuture := time.Now().AddDate(100, 0, 0)
-		if segs, err := r.db.SegmentsByCameraInRange(camera, farPast, farFuture); err == nil {
-			for _, s := range segs {
-				cb.SegmentBytes += s.SizeBytes
-				if cb.OldestSegment == nil || s.StartTime.Before(*cb.OldestSegment) {
-					ts := s.StartTime
-					cb.OldestSegment = &ts
-				}
-			}
+	segs, err := r.db.SegmentsByCameraInRange(camera, time.Unix(0, 0), time.Now().AddDate(100, 0, 0))
+	if err != nil {
+		return CameraBreakdown{}, fmt.Errorf("read segments: %w", err)
+	}
+	for _, s := range segs {
+		cb.SegmentBytes += s.SizeBytes
+		if cb.OldestSegment == nil || s.StartTime.Before(*cb.OldestSegment) {
+			ts := s.StartTime
+			cb.OldestSegment = &ts
 		}
 	}
 	if openPath != "" {
@@ -231,7 +226,14 @@ func (r *Recorder) cameraBreakdown(camera, openPath string) CameraBreakdown {
 		}
 	}
 	cb.ClipBytes = r.clipBytesByCamera()[camera]
-	cb.PerDay = r.perDayBytes(camera, 30)
+	rows, err := r.db.PerDayCameraSegmentBytes(camera, 30)
+	if err != nil {
+		return CameraBreakdown{}, fmt.Errorf("read daily usage: %w", err)
+	}
+	cb.PerDay = make([]DayBytes, 0, len(rows))
+	for _, row := range rows {
+		cb.PerDay = append(cb.PerDay, DayBytes(row))
+	}
 	cutoff := len(cb.PerDay) - 7
 	if cutoff < 0 {
 		cutoff = 0
@@ -239,7 +241,7 @@ func (r *Recorder) cameraBreakdown(camera, openPath string) CameraBreakdown {
 	for _, d := range cb.PerDay[cutoff:] {
 		cb.Last7dBytes += d.Bytes
 	}
-	return cb
+	return cb, nil
 }
 
 // clipBytesCache holds the per-camera clip sizes. Sizing clips means walking
@@ -281,28 +283,10 @@ func (r *Recorder) clipBytesByCamera() map[string]int64 {
 	return out
 }
 
-func (r *Recorder) perDayBytes(camera string, days int) []DayBytes {
-	if r.db == nil {
-		return nil
-	}
-	rows, err := r.db.PerDayCameraSegmentBytes(camera, days)
-	if err != nil {
-		return nil
-	}
-	out := make([]DayBytes, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, DayBytes(row))
-	}
-	return out
-}
-
-func (r *Recorder) totalSnapshotBytes() int64 {
-	if r.db == nil {
-		return 0
-	}
+func (r *Recorder) totalSnapshotBytes() (int64, error) {
 	paths, err := r.db.AllSnapshotPaths()
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	var sum int64
 	for _, p := range paths {
@@ -310,7 +294,7 @@ func (r *Recorder) totalSnapshotBytes() int64 {
 			sum += fi.Size()
 		}
 	}
-	return sum
+	return sum, nil
 }
 
 func statfsAvailable(root string) int64 {

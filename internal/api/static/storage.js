@@ -41,7 +41,10 @@ function renderLoadingSkeleton() {
   body.innerHTML = rows;
 }
 
+// A manual refresh can finish before an earlier poll.
+let summaryRequest = 0;
 async function loadSummary() {
+  const request = ++summaryRequest;
   var body = $("#camera-table-body");
   var firstLoad = !body.dataset.loaded;
   if (firstLoad) renderLoadingSkeleton();
@@ -52,6 +55,7 @@ async function loadSummary() {
     if (!r.ok) throw new Error("HTTP " + r.status);
     data = await r.json();
   } catch {
+    if (request !== summaryRequest) return false;
     // Keep previously rendered data during a transient refresh failure. On
     // the first load, replace the permanent skeleton with a recoverable state.
     if (firstLoad) {
@@ -61,11 +65,15 @@ async function loadSummary() {
         message: "The storage summary could not be retrieved. Other system pages remain available.",
         retry: loadSummary,
       });
+    } else {
+      $("#storage-stale").hidden = false;
     }
     return false;
   }
 
+  if (request !== summaryRequest) return false;
   body.dataset.loaded = "1";
+  $("#storage-stale").hidden = true;
   $("#recording-paused-banner").hidden = !data.recording_paused;
 
   renderSummaryCards(data);

@@ -72,6 +72,13 @@ func recordingState(end, now time.Time, starting bool) string {
 	}
 }
 
+func segmentUsage(stats recording.StorageStats) (*int64, string) {
+	if stats.Segments == nil {
+		return nil, statUnavailable
+	}
+	return &stats.Segments.TotalBytes, formatBytes(stats.Segments.TotalBytes)
+}
+
 func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 	status := "ok"
 
@@ -108,14 +115,17 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 	// Storage check — from background-refreshed cache, never blocks
 	storageStats := s.recorder.StorageStats()
 
-	if storageStats.DiskLow || storageStats.RecordingPaused {
+	usedBytes, used := segmentUsage(storageStats)
+	diskAvailable := statUnavailable
+	if storageStats.Refreshed {
+		diskAvailable = formatBytes(int64(storageStats.DiskAvailable))
+	}
+	if storageStats.DiskLow || storageStats.RecordingPaused || (storageStats.Refreshed && storageStats.Projection == nil) {
 		status = "degraded"
 	}
 	// Storage projection can also trip degraded state before disk_low fires —
 	// for example when the config's steady-state exceeds disk capacity.
-	if storageStats.Projection.Status == "insufficient" ||
-		storageStats.Projection.Status == "critical" ||
-		storageStats.Projection.Status == "warning" {
+	if p := storageStats.Projection; p != nil && (p.Status == "insufficient" || p.Status == "critical" || p.Status == "warning") {
 		status = "degraded"
 	}
 
@@ -177,9 +187,9 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 			"cameras":                cameraCounts(statuses),
 			"recording_video":        video,
 			"storage": map[string]any{
-				"used_bytes":       storageStats.TotalBytes,
-				"used":             formatBytes(storageStats.TotalBytes),
-				"disk_available":   formatBytes(int64(storageStats.DiskAvailable)),
+				"used_bytes":       usedBytes,
+				"used":             used,
+				"disk_available":   diskAvailable,
 				"disk_low":         storageStats.DiskLow,
 				"recording_paused": storageStats.RecordingPaused,
 				"recompression": map[string]any{
@@ -314,8 +324,13 @@ func (s *Server) GetMetrics(w http.ResponseWriter, r *http.Request) {
 		writePromScalar(&b, "gauge", "vedetta_events", "Current number of event rows (decreases as retention prunes).", counts.Events)
 		writePromScalar(&b, "gauge", "vedetta_segments", "Current number of segment rows (decreases as retention prunes).", counts.Segments)
 	}
-	writePromScalar(&b, "gauge", "vedetta_storage_bytes", "Total bytes used by recorded segments.", storageStats.TotalBytes)
-	writePromScalar(&b, "gauge", "vedetta_disk_available_bytes", "Bytes available on the recording disk.", int64(storageStats.DiskAvailable))
+	writePromScalar(&b, "gauge", "vedetta_storage_metrics_available", "Whether the latest storage refresh measured segment bytes.", int64(boolMetric(storageStats.Segments != nil)))
+	if storageStats.Segments != nil {
+		writePromScalar(&b, "gauge", "vedetta_storage_bytes", "Total bytes used by recorded segments.", storageStats.Segments.TotalBytes)
+	}
+	if storageStats.Refreshed {
+		writePromScalar(&b, "gauge", "vedetta_disk_available_bytes", "Bytes available on the recording disk.", int64(storageStats.DiskAvailable))
+	}
 	writePromScalar(&b, "gauge", "vedetta_recording_paused", "Whether any recording is paused (1) or not (0).", int64(boolMetric(storageStats.RecordingPaused)))
 	writePromScalar(&b, "gauge", "vedetta_disk_low", "Whether disk space is below the low-water threshold (1) or not (0).", int64(boolMetric(storageStats.DiskLow)))
 
@@ -467,7 +482,7 @@ func (s *Server) GetSystem(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 
-	stats := s.recorder.StorageStats()
+	usedBytes, used := segmentUsage(s.recorder.StorageStats())
 	openH264 := openH264StatusInfo()
 	openH264Resp := openH264StatusResponseFor(openH264)
 	decoder := "native Go"
@@ -482,8 +497,8 @@ func (s *Server) GetSystem(w http.ResponseWriter, _ *http.Request) {
 		"cameras":       len(statuses),
 		"online":        onlineCount,
 		"sleeping":      sleepingCount,
-		"storage_bytes": stats.TotalBytes,
-		"storage":       formatBytes(stats.TotalBytes),
+		"storage_bytes": usedBytes,
+		"storage":       used,
 		"codecs": map[string]any{
 			"openh264": openH264Resp,
 		},

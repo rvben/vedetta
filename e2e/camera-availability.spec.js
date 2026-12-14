@@ -299,10 +299,12 @@ test('a moving WebRTC picture stays live past the startup deadlines', async ({ p
   const video = page.locator('#live-video');
   await expect.poll(() => video.evaluate(v => v.currentTime), { timeout: 10000 }).toBeGreaterThan(0.25);
   await expect(page.locator('#stream-connecting')).toBeHidden();
-  // Yield to the real decoder between clock jumps. A single 20-second
-  // jump would also simulate 20 seconds without a frame callback.
+  // WebKit's media clock can advance without a new picture. Wait for
+  // presentation before each jump so two jumps cannot mimic a stall.
   for (let i = 0; i < 5; i++) {
-    const position = await video.evaluate(v => v.currentTime);
+    const position = await video.evaluate(v => new Promise(resolve => {
+      v.requestVideoFrameCallback(() => resolve(v.currentTime));
+    }));
     await page.clock.fastForward(4000);
     await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(position + 0.25);
   }

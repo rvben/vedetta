@@ -145,17 +145,17 @@ func (d *H264AccessUnitDecoder) BufferedAfterLoss() bool {
 }
 
 func (d *H264AccessUnitDecoder) filterPicture(au [][]byte) ([][]byte, bool) {
-	if d.damaged {
-		return nil, true
-	}
-	if !d.waitRandomAccess || len(au) == 0 {
+	if !d.damaged && (!d.waitRandomAccess || len(au) == 0) {
 		return au, false
 	}
-	// A camera can announce new parameters separately from the next
-	// random-access picture. Keep complete sets across discarded pictures
-	// without retaining borrowed packet buffers or publishing inter slices.
+	// Complete parameter NALs can precede a broken slice at the same
+	// timestamp. Keep them through recovery without retaining the packet
+	// buffers or publishing any part of the damaged picture.
 	sps, pps, _ := h264au.TrackParameterSets(au, nil, nil)
-	if !canResumePrediction(au) {
+	if d.damaged || !canResumePrediction(au) {
+		if !d.waitRandomAccess && d.loss != referenceLoss {
+			return nil, true
+		}
 		if sps != nil {
 			d.recoverySPS = bytes.Clone(sps)
 		}

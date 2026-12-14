@@ -12,23 +12,34 @@ import (
 )
 
 func TestMSEReferenceLossKeepsParameterChanges(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		checkMSEParameterRecovery(t, interrupted)
+	}
+}
+
+func checkMSEParameterRecovery(t *testing.T, interrupted bool) {
 	mc := newMSEConsumer("sample", &rtsp.TrackInfo{Codec: "H264", SPS: seiTestSPS, PPS: seiTestPPS}, nil)
-	for i, payload := range [][]byte{
-		seiTestIDR,
-		{0x5c, 0x81, 1},
-		seiTestP,
-	} {
-		mc.OnVideoRTP(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(i), Timestamp: uint32(i * 9000)}, Payload: payload})
+	var seq uint16
+	send := func(ts uint32, payload []byte) {
+		seq++
+		mc.OnVideoRTP(&rtp.Packet{Header: rtp.Header{SequenceNumber: seq, Timestamp: ts}, Payload: payload})
 	}
+	send(0, seiTestIDR)
+	if !interrupted {
+		send(9000, []byte{0x5c, 0x81, 1})
+		send(18000, seiTestP)
+	}
+	send(27000, lossTestSPS)
 	old := mc.initSegment
-	enc := seiTestEncoder(t)
-	for i, au := range [][][]byte{{lossTestSPS, lossTestPPS}, {seiTestIDR}, {seiTestP}} {
-		for _, pkt := range encodeAU(t, enc, au, uint32(27000+i*9000)) {
-			mc.OnVideoRTP(pkt)
-		}
+	send(27000, lossTestPPS)
+	if interrupted {
+		send(27000, []byte{0x7c, 0x85, 0x88})
+		send(36000, seiTestP)
 	}
+	send(45000, seiTestIDR)
+	send(54000, seiTestP)
 	if len(old) == 0 || bytes.Equal(old, mc.initSegment) || !bytes.Contains(mc.initSegment, lossTestSPS) || !bytes.Contains(mc.initSegment, lossTestPPS) {
-		t.Fatal("resumed video lacks updated SPS/PPS in the init segment")
+		t.Fatalf("resumed video lacks updated SPS/PPS in the init segment (interrupted IDR %v)", interrupted)
 	}
 }
 

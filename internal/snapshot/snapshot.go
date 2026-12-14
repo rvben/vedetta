@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
@@ -288,6 +289,19 @@ func SaveSnapshot(img *image.RGBA, path string, quality int) error {
 // SaveSnapshotAt publishes a JPEG relative to an open directory.
 // With a nil root the path is resolved as in SaveSnapshot.
 func SaveSnapshotAt(root *os.Root, img *image.RGBA, path string, quality int) error {
+	return saveSnapshot(root, img, path, quality, time.Time{})
+}
+
+// SaveCachedSnapshot preserves the frame time in the JPEG's mtime so a
+// camera starting from its disk cache can report when it last saw a frame.
+func SaveCachedSnapshot(img *image.RGBA, path string, quality int, captured time.Time) error {
+	if captured.IsZero() {
+		return errors.New("missing snapshot capture time")
+	}
+	return saveSnapshot(nil, img, path, quality, captured)
+}
+
+func saveSnapshot(root *os.Root, img *image.RGBA, path string, quality int, captured time.Time) error {
 	mkdir, open := os.MkdirAll, os.OpenRoot
 	if root != nil {
 		mkdir, open = root.MkdirAll, root.OpenRoot
@@ -338,6 +352,11 @@ func SaveSnapshotAt(root *os.Root, img *image.RGBA, path string, quality int) er
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("close file: %w", err)
+	}
+	if !captured.IsZero() {
+		if err := dir.Chtimes(tmpPath, captured, captured); err != nil {
+			return fmt.Errorf("set snapshot capture time: %w", err)
+		}
 	}
 	if err := dir.Rename(tmpPath, base); err != nil {
 		return fmt.Errorf("replace file: %w", err)

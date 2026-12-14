@@ -235,6 +235,8 @@ type Camera struct {
 	lastMotion       time.Time
 	lastFrameTime    time.Time
 	lastSnapshotSave time.Time
+	snapshotPending  bool
+	writeCache       func(*image.RGBA, string, int, time.Time) error
 	// cachedSnapshotTime is the mtime of the snapshot loaded from disk at
 	// startup. It dates the last-known frame for a camera that has not yet
 	// decoded a live frame this session (e.g. just after a restart) so the UI
@@ -576,14 +578,16 @@ func (c *Camera) loadCachedSnapshot() {
 	}
 }
 
-// saveCachedSnapshot writes the current frame to disk (throttled to every 30s).
+// saveCachedSnapshot gives one writer a private copy of the current frame.
+// A stalled volume can block open indefinitely. Keep processing live frames
+// without queuing images or starting another writer while that call is stuck.
 func (c *Camera) saveCachedSnapshot() {
 	path := c.snapshotPath()
 	if path == "" {
 		return
 	}
 	c.mu.Lock()
-	if time.Since(c.lastSnapshotSave) < 30*time.Second {
+	if c.snapshotPending || time.Since(c.lastSnapshotSave) < 30*time.Second {
 		c.mu.Unlock()
 		return
 	}
@@ -593,28 +597,33 @@ func (c *Camera) saveCachedSnapshot() {
 		return
 	}
 	img := rawToRGBA(rgb, c.frameW, c.frameH)
+	c.snapshotPending = true
+	captured := c.lastFrameTime
 	c.mu.Unlock()
 
-	// The shared writer replaces the file by rename, so a reader holding this
-	// path sees the previous capture or the new one and never a half-encoded
-	// frame. Report a failed write and leave the throttle alone: advancing it
-	// would suppress the next capture for a full interval, so a transient error
-	// would silently freeze the snapshot instead of costing one frame.
-	if err := snapshot.SaveSnapshot(img, path, 80); err != nil {
-		slog.Warn("failed to save cached snapshot", "camera", c.config.Name, "path", path, "error", err)
-		return
-	}
-
-	c.mu.Lock()
-	c.lastSnapshotSave = time.Now()
-	c.mu.Unlock()
+	go func() {
+		write := c.writeCache
+		if write == nil {
+			write = snapshot.SaveCachedSnapshot
+		}
+		err := write(img, path, 80, captured)
+		c.mu.Lock()
+		c.snapshotPending = false
+		// Throttle only successful captures. A transient failure can retry
+		// on the next frame. A long stall uses up the throttle interval.
+		if err == nil {
+			c.lastSnapshotSave = captured
+		}
+		c.mu.Unlock()
+		if err != nil {
+			slog.Warn("failed to save cached snapshot", "camera", c.config.Name, "path", path, "error", err)
+		}
+	}()
 }
 
-// Start begins reading frames from the RTSP stream via the Hub.
-// Start begins frame processing for the camera. It returns a channel that is
-// closed once every goroutine it started has returned, so a caller that
-// cancels ctx can wait for the camera to have actually stopped instead of
-// assuming it has.
+// Start returns a channel closed when frame processing and the stream
+// consumers have stopped. The camera's single cache writer can outlive a
+// stream restart so cancellation never waits on the recordings volume.
 func (c *Camera) Start(ctx context.Context) <-chan struct{} {
 	slog.Info("starting camera", "name", c.config.Name, "url", rtsp.SanitizeURL(c.config.URL))
 

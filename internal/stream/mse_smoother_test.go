@@ -1,10 +1,108 @@
 package stream
 
 import (
+	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
+	"github.com/pion/rtp"
+
+	"github.com/rvben/vedetta/internal/rtsp"
 )
+
+func TestMSEReferenceLossKeepsParameterChanges(t *testing.T) {
+	mc := newMSEConsumer("sample", &rtsp.TrackInfo{Codec: "H264", SPS: seiTestSPS, PPS: seiTestPPS}, nil)
+	for i, payload := range [][]byte{
+		seiTestIDR,
+		{0x5c, 0x81, 1},
+		seiTestP,
+	} {
+		mc.OnVideoRTP(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(i), Timestamp: uint32(i * 9000)}, Payload: payload})
+	}
+	old := mc.initSegment
+	enc := seiTestEncoder(t)
+	for i, au := range [][][]byte{{lossTestSPS, lossTestPPS}, {seiTestIDR}, {seiTestP}} {
+		for _, pkt := range encodeAU(t, enc, au, uint32(27000+i*9000)) {
+			mc.OnVideoRTP(pkt)
+		}
+	}
+	if len(old) == 0 || bytes.Equal(old, mc.initSegment) || !bytes.Contains(mc.initSegment, lossTestSPS) || !bytes.Contains(mc.initSegment, lossTestPPS) {
+		t.Fatal("resumed video lacks updated SPS/PPS in the init segment")
+	}
+}
+
+// x264 at 10 fps with no B-frames.
+var (
+	lossTestSPS = []byte{0x67, 0x64, 0, 0x0b, 0xac, 0xb4, 0x0a, 0x0c, 0xd8, 8, 0x80, 0, 0, 3, 0, 0x80, 0, 0, 0x0a, 7, 0x8a, 0x15, 0x50}
+	lossTestPPS = []byte{0x68, 0xef, 0x0f, 0x2c, 0x8b}
+)
+
+func TestMSEReferenceLossPreservesGap(t *testing.T) {
+	t.Run("lost slice", func(t *testing.T) { checkMSEGap(t, false) })
+	t.Run("interrupted fragment before IDR", func(t *testing.T) { checkMSEGap(t, true) })
+}
+
+func checkMSEGap(t *testing.T, fragment bool) {
+	// The batch spans two good pictures before the loss, so smoothing
+	// would hide the gap.
+	mc := newMSEConsumer("sample", &rtsp.TrackInfo{
+		Codec: "H264",
+		SPS:   lossTestSPS,
+		PPS:   lossTestPPS,
+	}, nil)
+	client := newMSEClient(nil, nil)
+	mc.addClient(client)
+	var seq uint16
+	send := func(frame int, payload []byte) {
+		seq++
+		mc.OnVideoRTP(&rtp.Packet{Header: rtp.Header{SequenceNumber: seq, Timestamp: uint32(frame * 9000)}, Payload: payload})
+	}
+	// Two extra pictures release the decoder and timer holdbacks.
+	var want []int64
+	for i := range 26 {
+		if i < 24 && (i < 10 || i >= 20 || (fragment && i > 10)) {
+			want = append(want, int64(i)*9000)
+		}
+		switch {
+		case fragment && i == 10:
+			send(i, []byte{0x5c, 0x81, 1})
+			seq++
+			send(i, []byte{0x5c, 0x41, 2})
+		case i == 10:
+			send(i, seiTestIDR)
+			seq++ // missing middle slice
+			send(i, seiTestIDR)
+		case i%10 == 0 || (fragment && i == 11):
+			send(i, seiTestIDR)
+		default:
+			send(i, seiTestP)
+		}
+	}
+	mc.flushVideoLocked()
+	if len(client.ch) < 2 {
+		t.Fatal("expected init and media fragments")
+	}
+	<-client.ch // init
+	var got []int64
+	for len(client.ch) != 0 {
+		var parts fmp4.Parts
+		if err := parts.Unmarshal(<-client.ch); err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range parts {
+			track := part.Tracks[0]
+			dts := int64(track.BaseTime)
+			for _, sample := range track.Samples {
+				got = append(got, dts+int64(sample.PTSOffset))
+				dts += int64(sample.Duration)
+			}
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("presentation times %v, want %v", got, want)
+	}
+}
 
 // mkSamples builds n B-frame-free samples; their pre-smoothing durations are
 // irrelevant because the smoother overwrites them.

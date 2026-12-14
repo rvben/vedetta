@@ -9,7 +9,7 @@
 // fixed once, and a viewer watching live sees the same bitstream that the
 // recorder wrote to disk.
 //
-// Every function returns the input unchanged, sharing its backing array, when
+// Each transformation returns the input unchanged, sharing its backing array, when
 // there is nothing to normalize, and allocates a new outer slice otherwise. The
 // caller's access unit is never mutated: it is borrowed from an RTP
 // depacketizer whose buffer other consumers are reading concurrently.
@@ -18,6 +18,7 @@ package h264au
 import (
 	"bytes"
 
+	"github.com/bluenviron/mediacommon/v2/pkg/bits"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 )
 
@@ -78,4 +79,38 @@ func TrackParameterSets(au [][]byte, sps, pps []byte) (newSPS, newPPS []byte, sp
 
 func isType(nalu []byte, want h264.NALUType) bool {
 	return len(nalu) > 0 && h264.NALUType(nalu[0]&0x1F) == want
+}
+
+// IsIntraSlice reports whether a slice NAL unit is an I slice.
+func IsIntraSlice(slice []byte) bool {
+	ids, ok := ReadGolombs(slice, 0, 2)
+	return ok && (ids[1] == 2 || ids[1] == 7)
+}
+
+// golombPrefix is how much of a NAL unit ReadGolombs looks at. Three Exp-Golomb
+// values of 32 bits each take at most 195 bits, and emulation prevention adds
+// at most a byte for every two.
+const golombPrefix = 40
+
+// ReadGolombs reads n consecutive Exp-Golomb values (n at most 3) starting bit
+// bits into the payload of a NAL unit. It reports false when the unit ends
+// first.
+func ReadGolombs(nalu []byte, bit, n int) (values [3]uint32, ok bool) {
+	if len(nalu) < 2 || bit < 0 || n < 1 || n > len(values) {
+		return values, false
+	}
+	payload := h264.EmulationPreventionRemove(nalu[1:min(len(nalu), 1+golombPrefix)])
+	for i := range n {
+		// ReadGolombUnsigned checks for the exact end of the payload only: a
+		// start beyond it reads out of bounds.
+		if len(payload)*8 <= bit {
+			return values, false
+		}
+		v, err := bits.ReadGolombUnsigned(payload, &bit)
+		if err != nil {
+			return values, false
+		}
+		values[i] = v
+	}
+	return values, true
 }

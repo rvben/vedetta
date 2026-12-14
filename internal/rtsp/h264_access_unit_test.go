@@ -3,6 +3,7 @@ package rtsp
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
@@ -207,5 +208,61 @@ func TestH264AccessUnitDecoderUnfinishedLastSlice(t *testing.T) {
 	}
 	if au, _, err := dec.Flush(); err != nil || len(au) != 0 {
 		t.Fatalf("flushed incomplete picture: %x, %v", au, err)
+	}
+}
+
+func TestH264AccessUnitDecoderReferenceLoss(t *testing.T) {
+	interrupted := [][]byte{{0x5c, 0x81, 1}}
+	predicted := []byte{0x41, 0x9a, 0x84, 3}
+	recovery := []byte{24, 0, 5, 6, 6, 1, 0x84, 0x80}
+	for _, tc := range []struct {
+		name   string
+		lost   [][]byte
+		next   []byte
+		resume bool
+	}{
+		{"interrupted first fragment", interrupted, predicted, false},
+		{"SEI alone", interrupted, recovery, false},
+		{"missing first fragment", [][]byte{{0x5c, 0x41, 1}}, predicted, false},
+		{"after delimiter", [][]byte{{9, 0xf0}, {0x5c, 0x41, 1}}, predicted, false},
+		{"aggregated reference", [][]byte{{0x78, 0, 2, 0x67, 1, 0, 2, 0x41, 1}, {9, 0xf0}}, predicted, false},
+		{"aggregated disposable", [][]byte{{0x78, 0, 2, 0x67, 1, 0, 2, 1, 1}, {9, 0xf0}}, predicted, true},
+		{"disposable fragment", [][]byte{{0x1c, 0x81, 1}}, predicted, true},
+		{"inter recovery point", interrupted, append(recovery, 0, 4, 0x41, 0x9a, 0x84, 3), false},
+		{"intra recovery point", interrupted, append(recovery, 0, 4, 0x41, 0x88, 0x84, 3), true},
+		{"mixed recovery point", interrupted, append(recovery, 0, 4, 0x41, 0x88, 0x84, 3, 0, 4, 0x41, 0x9a, 0x84, 4), false},
+		{"IDR", interrupted, []byte{0x65, 2}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newAccessUnitTestDecoder(t)
+			var got []uint32
+			send := func(seq uint16, ts uint32, payload []byte) {
+				t.Helper()
+				au, timestamp, err := d.Decode(&rtp.Packet{Header: rtp.Header{SequenceNumber: seq, Timestamp: ts}, Payload: payload})
+				if err == nil && len(au) > 0 {
+					got = append(got, timestamp)
+				}
+			}
+			send(1, 0, []byte{0x65, 1})
+			for i, payload := range tc.lost {
+				send(uint16(2+i*2), 3000, payload)
+			}
+			send(5, 6000, tc.next)
+			send(6, 9000, []byte{0x41, 2})
+			au, ts, err := d.Flush()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(au) > 0 {
+				got = append(got, ts)
+			}
+			want := []uint32{0}
+			if tc.resume {
+				want = append(want, 6000, 9000)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("got timestamps %v, want %v", got, want)
+			}
+		})
 	}
 }

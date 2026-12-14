@@ -779,20 +779,13 @@ func h264RandomAccessFlags(pkt *rtp.Packet) (hasSPS, hasIDR bool) {
 	case 7:
 		return true, false
 	case 24: // STAP-A: inspect every aggregated NAL, not just the first.
-		offset := 1
-		for offset+2 <= len(pkt.Payload) {
-			size := int(pkt.Payload[offset])<<8 | int(pkt.Payload[offset+1])
-			offset += 2
-			if size < 1 || offset+size > len(pkt.Payload) {
-				return hasSPS, hasIDR
-			}
-			switch pkt.Payload[offset] & 0x1f {
+		for nal := range stapANALUs(pkt.Payload) {
+			switch nal[0] & 0x1f {
 			case 5:
 				hasIDR = true
 			case 7:
 				hasSPS = true
 			}
-			offset += size
 		}
 		return hasSPS, hasIDR
 	case 28: // FU-A: only the first fragment starts a random-access NAL.

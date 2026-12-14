@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
-	"github.com/bluenviron/mediacommon/v2/pkg/bits"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtp"
 
+	"github.com/rvben/vedetta/internal/h264au"
 	"github.com/rvben/vedetta/internal/rtsp"
 )
 
@@ -288,7 +288,7 @@ func (sc *SnapshotConsumer) OnVideoRTP(pkt *rtp.Packet) {
 			if slice == nil {
 				slice = nalu
 			}
-			intra = intra && isIntraSlice(nalu)
+			intra = intra && h264au.IsIntraSlice(nalu)
 		}
 		size += 4 + len(nalu)
 	}
@@ -346,12 +346,6 @@ func (sc *SnapshotConsumer) OnVideoRTP(pkt *rtp.Packet) {
 	sc.mu.Unlock()
 }
 
-// isIntraSlice reports whether a slice NAL unit is an I slice.
-func isIntraSlice(slice []byte) bool {
-	ids, ok := readGolombs(slice, 0, 2)
-	return ok && ids[1]%5 == 2
-}
-
 // keyUnit is a random-access unit as an Annex B stream.
 type keyUnit struct {
 	data []byte
@@ -394,7 +388,7 @@ func (sc *SnapshotConsumer) rememberParameterSet(nalu []byte) (id uint32, ok boo
 // of a parameter set NAL unit. It reports false when the unit is too short or
 // the ID exceeds limit.
 func parameterSetID(nalu []byte, bit int, limit uint32) (uint32, bool) {
-	ids, ok := readGolombs(nalu, bit, 1)
+	ids, ok := h264au.ReadGolombs(nalu, bit, 1)
 	if !ok || ids[0] > limit {
 		return 0, false
 	}
@@ -404,7 +398,7 @@ func parameterSetID(nalu []byte, bit int, limit uint32) (uint32, bool) {
 // ppsSequenceID returns the seq_parameter_set_id a PPS refers to, the field
 // after its own ID.
 func ppsSequenceID(pps []byte) (uint32, bool) {
-	ids, ok := readGolombs(pps, 0, 2)
+	ids, ok := h264au.ReadGolombs(pps, 0, 2)
 	if !ok || ids[1] > maxSPSID {
 		return 0, false
 	}
@@ -414,39 +408,11 @@ func ppsSequenceID(pps []byte) (uint32, bool) {
 // sliceParameterSetID returns the pic_parameter_set_id of a slice NAL unit,
 // the field after first_mb_in_slice and slice_type.
 func sliceParameterSetID(slice []byte) (uint32, bool) {
-	ids, ok := readGolombs(slice, 0, 3)
+	ids, ok := h264au.ReadGolombs(slice, 0, 3)
 	if !ok || ids[2] > maxPPSID {
 		return 0, false
 	}
 	return ids[2], true
-}
-
-// golombPrefix is how much of a NAL unit readGolombs looks at. Three Exp-Golomb
-// values of 32 bits each take at most 195 bits, and emulation prevention adds
-// at most a byte for every two.
-const golombPrefix = 40
-
-// readGolombs reads n consecutive Exp-Golomb values (n at most 3) starting bit
-// bits into the payload of a NAL unit. It reports false when the unit ends
-// first.
-func readGolombs(nalu []byte, bit, n int) (values [3]uint32, ok bool) {
-	if len(nalu) < 2 {
-		return values, false
-	}
-	payload := h264.EmulationPreventionRemove(nalu[1:min(len(nalu), 1+golombPrefix)])
-	for i := range n {
-		// ReadGolombUnsigned checks for the exact end of the payload only: a
-		// start beyond it reads out of bounds.
-		if len(payload)*8 <= bit {
-			return values, false
-		}
-		v, err := bits.ReadGolombUnsigned(payload, &bit)
-		if err != nil {
-			return values, false
-		}
-		values[i] = v
-	}
-	return values, true
 }
 
 // OnAudioRTP is a no-op.

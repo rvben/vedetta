@@ -329,7 +329,7 @@ func TestSegmentWriter_MissingSliceBetweenReferences(t *testing.T) {
 			send(2, 9000, []byte{0x41, 0xe0, 0x84})
 			if name == "lost after delimiter" {
 				send(3, 3000, []byte{9, 0xf0})
-				send(5, 3000, []byte{0x7c, 0x41, 0x10})
+				send(5, 3000, []byte{0x1c, 0x41, 0x10}) // FU-A tail of the non-reference B slice
 			} else {
 				send(3, 3000, b)
 				send(5, 3000, b)
@@ -384,5 +384,41 @@ func TestSegmentWriter_RepeatedSliceLossSplitsAtGap(t *testing.T) {
 	}
 	if d, err := sw.Close(); err != nil || d != 100*time.Millisecond {
 		t.Fatalf("segment before the gap lasted %v, want one intact picture: %v", d, err)
+	}
+}
+
+func TestSegmentWriter_ReferenceLoss(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lost byte
+		want []int64
+	}{
+		{"prediction", 0x41, []int64{0, 36000, 45000}},
+		{"keyframe", 0x65, []int64{0, 36000, 45000}},
+		{"disposable", 0x01, []int64{0, 18000, 27000, 36000, 45000}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := newTestVideoWriter(t, "recovery.mp4")
+			for _, p := range []*rtp.Packet{
+				h264TestPacket(1, 0, idrSlice),
+				h264TestPacket(2, 9000, tc.lost),
+				h264TestPacket(4, 9000, tc.lost),
+				h264TestPacket(5, 18000, deltaSlice),
+				h264TestPacket(6, 27000, deltaSlice),
+				h264TestPacket(7, 36000, idrSlice),
+				h264TestPacket(8, 45000, deltaSlice),
+			} {
+				if err := sw.WriteVideo(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := sw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got, end := videoPresentationTimes(t, sw.path)
+			if !slices.Equal(got, tc.want) || end != 54000 {
+				t.Fatalf("presentation %v, end %d, want %v ending at 54000", got, end, tc.want)
+			}
+		})
 	}
 }

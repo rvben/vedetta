@@ -1,15 +1,20 @@
 package rtsp
 
 import (
+	"bytes"
 	"errors"
+	"iter"
+	"slices"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtp"
+
+	"github.com/rvben/vedetta/internal/h264au"
 )
 
-// ErrIncompleteH264AccessUnit replaces a buffered picture at the next
-// complete NAL. The returned timestamp identifies the skipped picture.
+// ErrIncompleteH264AccessUnit identifies a damaged picture or one that
+// may depend on a lost reference. Its timestamp still advances the clock.
 var ErrIncompleteH264AccessUnit = errors.New("incomplete H264 access unit")
 
 // H264AccessUnitDecoder assembles H.264 access units by RTP timestamp instead
@@ -35,7 +40,23 @@ type H264AccessUnitDecoder struct {
 	nextSequence    uint16
 	fragmentOpen    bool
 	discarding      bool
+	packetReference bool
+
+	// Reference loss takes effect after the older buffered picture, even
+	// when the lost picture never delivers a single complete NAL.
+	loss                     pictureLoss
+	waitRandomAccess         bool
+	bufferedAfterLoss        bool
+	recoverySPS, recoveryPPS []byte
 }
+
+type pictureLoss uint8
+
+const (
+	noLoss pictureLoss = iota
+	nonReferenceLoss
+	referenceLoss
+)
 
 // NewH264AccessUnitDecoder wraps a configured RTP/H.264 decoder.
 func NewH264AccessUnitDecoder(decoder *rtph264.Decoder) *H264AccessUnitDecoder {
@@ -58,15 +79,26 @@ func (d *H264AccessUnitDecoder) Decode(pkt *rtp.Packet) ([][]byte, uint32, error
 		if d.fragmentOpen {
 			d.discardPicture()
 		}
+		if d.discarding {
+			if d.packetReference {
+				d.loss = referenceLoss
+			} else if d.loss == noLoss {
+				d.loss = nonReferenceLoss
+			}
+		}
 		d.havePacket = true
 		d.packetTimestamp = pkt.Timestamp
 		d.discarding = false
+		d.packetReference = hasReferenceSlice(pkt.Payload)
 		if continuation {
 			d.discardPicture()
 			return nil, 0, rtph264.ErrNonStartingPacketAndNoPrevious
 		}
-	} else if pkt.SequenceNumber != d.nextSequence || d.fragmentOpen != continuation {
-		d.discardPicture()
+	} else {
+		d.packetReference = d.packetReference || hasReferenceSlice(pkt.Payload)
+		if pkt.SequenceNumber != d.nextSequence || d.fragmentOpen != continuation {
+			d.discardPicture()
+		}
 	}
 	if d.discarding {
 		return nil, 0, rtph264.ErrMorePacketsNeeded
@@ -90,11 +122,80 @@ func (d *H264AccessUnitDecoder) Decode(pkt *rtp.Packet) ([][]byte, uint32, error
 	accessUnitTimestamp := d.currentTimestamp
 	d.currentTimestamp = pkt.Timestamp
 	d.haveTimestamp = true
-	if d.damaged {
-		d.damaged = false
+	au, skip := d.filterPicture(au)
+	d.damaged = false
+	if d.loss == referenceLoss {
+		d.waitRandomAccess = true
+	}
+	if pkt.Timestamp != accessUnitTimestamp || d.loss != noLoss {
+		d.bufferedAfterLoss = skip || d.loss != noLoss
+	}
+	d.loss = noLoss
+	if skip {
 		return nil, accessUnitTimestamp, ErrIncompleteH264AccessUnit
 	}
 	return au, accessUnitTimestamp, err
+}
+
+// BufferedAfterLoss reports whether the picture waiting in the decoder
+// follows skipped footage. A lost first fragment can leave no buffered
+// picture to report through ErrIncompleteH264AccessUnit.
+func (d *H264AccessUnitDecoder) BufferedAfterLoss() bool {
+	return d.bufferedAfterLoss
+}
+
+func (d *H264AccessUnitDecoder) filterPicture(au [][]byte) ([][]byte, bool) {
+	if d.damaged {
+		return nil, true
+	}
+	if !d.waitRandomAccess || len(au) == 0 {
+		return au, false
+	}
+	// A camera can announce new parameters separately from the next
+	// random-access picture. Keep complete sets across discarded pictures
+	// without retaining borrowed packet buffers or publishing inter slices.
+	sps, pps, _ := h264au.TrackParameterSets(au, nil, nil)
+	if !canResumePrediction(au) {
+		if sps != nil {
+			d.recoverySPS = bytes.Clone(sps)
+		}
+		if pps != nil {
+			d.recoveryPPS = bytes.Clone(pps)
+		}
+		return nil, true
+	}
+	d.waitRandomAccess = false
+	// Insert after the delimiter, keeping SPS before PPS. Clip the
+	// borrowed slice so insertion always uses a private backing array.
+	pos := 0
+	if h264.NALUType(au[0][0]&31) == h264.NALUTypeAccessUnitDelimiter {
+		pos++
+	}
+	if sps == nil && d.recoverySPS != nil {
+		au = slices.Insert(slices.Clip(au), pos, d.recoverySPS)
+	}
+	if pps == nil && d.recoveryPPS != nil {
+		for pos < len(au) && h264.NALUType(au[pos][0]&31) == h264.NALUTypeSPS {
+			pos++
+		}
+		au = slices.Insert(slices.Clip(au), pos, d.recoveryPPS)
+	}
+	d.recoverySPS, d.recoveryPPS = nil, nil
+	return au, false
+}
+
+// A recovery-point SEI alone cannot repair missing references. For an
+// open GOP, every slice in the recovery picture must be intra-coded.
+func canResumePrediction(au [][]byte) bool {
+	if !h264.IsRandomAccess(au) {
+		return false
+	}
+	for _, nal := range au {
+		if h264.NALUType(nal[0]&31) == h264.NALUTypeNonIDR && !h264au.IsIntraSlice(nal) {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *H264AccessUnitDecoder) discardPicture() {
@@ -102,6 +203,48 @@ func (d *H264AccessUnitDecoder) discardPicture() {
 	d.fragmentOpen = false
 	if d.haveTimestamp && d.currentTimestamp == d.packetTimestamp {
 		d.damaged = true
+	}
+}
+
+// nal_ref_idc on a parameter set or an aggregation header does not tell
+// us whether later pictures can depend on the slices in this packet.
+func hasReferenceSlice(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	header := payload[0]
+	switch h264.NALUType(header & 31) {
+	case h264.NALUTypeSTAPA:
+		for nal := range stapANALUs(payload) {
+			if referenceSlice(nal[0]) {
+				return true
+			}
+		}
+		return false
+	case h264.NALUTypeFUA:
+		if len(payload) < 2 {
+			return false
+		}
+		header = header&0x60 | payload[1]&31
+	}
+	return referenceSlice(header)
+}
+
+func referenceSlice(header byte) bool {
+	typ := h264.NALUType(header & 31)
+	return typ == h264.NALUTypeIDR || (typ >= h264.NALUTypeNonIDR && typ <= h264.NALUTypeDataPartitionC && header&0x60 != 0)
+}
+
+func stapANALUs(payload []byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		for rest := payload[1:]; len(rest) >= 2; {
+			size := int(rest[0])<<8 | int(rest[1])
+			rest = rest[2:]
+			if size == 0 || size > len(rest) || !yield(rest[:size]) {
+				return
+			}
+			rest = rest[size:]
+		}
 	}
 }
 
@@ -138,5 +281,9 @@ func (d *H264AccessUnitDecoder) Flush() ([][]byte, uint32, error) {
 		Payload: []byte{0x09, 0xf0},
 	}
 	au, err := decoder.Decode(pkt)
+	au, skip := d.filterPicture(au)
+	if skip {
+		return nil, 0, nil
+	}
 	return au, d.currentTimestamp, err
 }

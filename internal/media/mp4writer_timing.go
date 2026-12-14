@@ -5,6 +5,8 @@ import (
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
+
+	"github.com/rvben/vedetta/internal/h264au"
 )
 
 // videoTiming returns the duration of the completed picture and the
@@ -106,7 +108,7 @@ func classifySlice(nal []byte) sliceKind {
 		return sliceOther
 	case h264.NALUTypeNonIDR:
 		// first_mb_in_slice, slice_type (1 and 6 both denote B).
-		if fields, ok := readGolombs(nal, 0, 2); ok && (fields[1] == 1 || fields[1] == 6) {
+		if fields, ok := h264au.ReadGolombs(nal, 0, 2); ok && (fields[1] == 1 || fields[1] == 6) {
 			return sliceB
 		}
 		return sliceOther

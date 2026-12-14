@@ -195,14 +195,11 @@ type mseConsumer struct {
 	hasFirstVideo bool
 	videoReady    bool
 
-	// Video batching. The duration of sample N can only be known when
-	// sample N+1 arrives (duration = PTS[N+1] - PTS[N]), so the most
-	// recent sample is held "in flight" until the next packet arrives.
-	// Once finalized, samples accumulate in pendingVideo until ~250ms
-	// worth has been collected, then they're emitted as a single
-	// fMP4 fragment.
+	// The timer holds the newest sample until the next DTS establishes
+	// its duration. Batch finalized samples up to videoBatchTicks.
 	pendingVideo      []*fmp4.Sample
 	pendingVideoTicks uint32
+	pendingVideoLoss  bool
 
 	// vtimer turns the decode-order AU stream into fMP4 samples with
 	// DTS-based durations and PTS-DTS composition offsets so B-frame
@@ -269,6 +266,7 @@ func (mc *mseConsumer) OnVideoRTP(pkt *rtp.Packet) {
 		return
 	}
 
+	afterLoss := mc.h264Decoder.BufferedAfterLoss()
 	au, rtpTimestamp, err := mc.h264Decoder.Decode(pkt)
 	if err != nil {
 		return
@@ -303,6 +301,7 @@ func (mc *mseConsumer) OnVideoRTP(pkt *rtp.Packet) {
 			mc.hasFirstVideo = false
 			mc.pendingVideo = nil
 			mc.pendingVideoTicks = 0
+			mc.pendingVideoLoss = false
 			if mc.vtimer != nil {
 				mc.vtimer.reset()
 				// videoSPS/videoPPS were just updated from the in-band
@@ -346,6 +345,7 @@ func (mc *mseConsumer) OnVideoRTP(pkt *rtp.Packet) {
 	if haveFinalized {
 		mc.pendingVideo = append(mc.pendingVideo, finalized)
 		mc.pendingVideoTicks += durTicks
+		mc.pendingVideoLoss = mc.pendingVideoLoss || afterLoss
 	}
 
 	if mc.pendingVideoTicks >= videoBatchTicks {
@@ -380,7 +380,9 @@ func (mc *mseConsumer) flushVideoLocked() {
 		}
 	}
 	stampedTicks := mc.pendingVideoTicks
-	if len(mc.pendingVideo) >= 2 && !hasCompositionOffset {
+	// A loss gap belongs to the last good picture. Smoothing it would
+	// also shift later fragments by teaching the smoother a false cadence.
+	if len(mc.pendingVideo) >= 2 && !hasCompositionOffset && !mc.pendingVideoLoss {
 		stampedTicks = mc.vsmoother.smooth(mc.pendingVideo, mc.pendingVideoTicks)
 	}
 
@@ -448,6 +450,7 @@ func (mc *mseConsumer) flushVideoLocked() {
 
 	mc.pendingVideo = nil
 	mc.pendingVideoTicks = 0
+	mc.pendingVideoLoss = false
 
 	for _, c := range mc.clients {
 		c.send(data)

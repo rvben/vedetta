@@ -1381,14 +1381,22 @@ function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiv
     }
   }
 
+  function resumeWatch() {
+    // Movement before the pause cannot prove the picture advanced after it.
+    if (lastMediaTime !== null && Number.isFinite(video.currentTime)) {
+      lastMediaTime = video.currentTime;
+    }
+    resetDeadline();
+  }
+
   if (video.requestVideoFrameCallback) frameID = video.requestVideoFrameCallback(frame);
   else {
     video.addEventListener('loadeddata', legacyFrame);
     video.addEventListener('playing', legacyFrame);
     video.addEventListener('timeupdate', legacyFrame);
   }
-  document.addEventListener('visibilitychange', resetDeadline);
-  video.addEventListener('play', resetDeadline);
+  document.addEventListener('visibilitychange', resumeWatch);
+  video.addEventListener('play', resumeWatch);
   return function() {
     stopped = true;
     clearTimeout(timer);
@@ -1396,8 +1404,8 @@ function watchLiveVideo(video, { onFirstFrame, onStall, onStartupTimeout, receiv
     video.removeEventListener('loadeddata', legacyFrame);
     video.removeEventListener('playing', legacyFrame);
     video.removeEventListener('timeupdate', legacyFrame);
-    document.removeEventListener('visibilitychange', resetDeadline);
-    video.removeEventListener('play', resetDeadline);
+    document.removeEventListener('visibilitychange', resumeWatch);
+    video.removeEventListener('play', resumeWatch);
   };
 }
 

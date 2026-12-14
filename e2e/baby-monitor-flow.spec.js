@@ -134,7 +134,9 @@ test('HLS without frame telemetry checks the clock and tolerates a pause', async
   await page.clock.fastForward(9000);
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
   await video.evaluate(v => {
-    Object.defineProperty(v, 'currentTime', { value: v.currentTime });
+    // The picture can advance after the last clock sample but before pause.
+    // Leave that progress unreported, then freeze through the entire resume.
+    Object.defineProperty(v, 'currentTime', { value: v.currentTime + 0.5 });
     v.paused = true;
   });
   await page.clock.fastForward(10000);

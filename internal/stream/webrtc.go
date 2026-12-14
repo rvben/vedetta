@@ -1065,11 +1065,15 @@ func (sm *StreamManager) HandleOffer(cameraName, rtspURL string, offer webrtc.Se
 		sm.removeConsumerIfEmpty(rtspURL, consumer)
 	}
 
-	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
-		slog.Info("WebRTC ICE state changed", "camera", cameraName, "state", state.String())
-		if state == webrtc.ICEConnectionStateConnected || state == webrtc.ICEConnectionStateCompleted {
+	// ICE can connect before DTLS has established the media keys. Sending
+	// the cached keyframe in that interval loses it before it reaches the viewer.
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if state == webrtc.PeerConnectionStateConnected {
 			activateOnce.Do(func() { peer.activateTransport(source) })
 		}
+	})
+	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+		slog.Info("WebRTC ICE state changed", "camera", cameraName, "state", state.String())
 		if state == webrtc.ICEConnectionStateFailed || state == webrtc.ICEConnectionStateDisconnected || state == webrtc.ICEConnectionStateClosed {
 			if peer.statsCancel != nil {
 				peer.statsCancel()

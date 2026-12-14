@@ -1503,6 +1503,7 @@ function startMSE() {
         try {
           sourceBuffer = mediaSource.addSourceBuffer(codecStr);
           sourceBuffer.mode = 'segments';
+          var positioned = false;
 
           sourceBuffer.addEventListener('updateend', function() {
             if (ws !== mseWebSocket) return;
@@ -1514,6 +1515,14 @@ function startMSE() {
             if (!sourceBuffer.updating && sourceBuffer.buffered.length > 0) {
               var end = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
               var start = sourceBuffer.buffered.start(0);
+              // A new stream may start with a cached keyframe and the frames
+              // since it. Seek once, leaving a small cushion for the next batch.
+              if (!positioned && !userPaused && !videoScrubbing) {
+                positioned = true;
+                if (end - video.currentTime > 0.45 || start > video.currentTime) {
+                  video.currentTime = Math.max(start, end - 0.2);
+                }
+              }
               if (end - start > 15) {
                 sourceBuffer.remove(start, end - 10);
               }

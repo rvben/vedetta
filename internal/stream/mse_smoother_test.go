@@ -242,3 +242,93 @@ func TestDurationSmootherFirstFragmentMatchesMean(t *testing.T) {
 		}
 	}
 }
+
+func TestMSEStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frames int
+		skip   int
+		replay bool
+	}{
+		{"warm", 12, -1, true},
+		{"in-band parameters", 12, -1, true},
+		{"packet loss", 12, 4, false},
+		{"old keyframe", 40, -1, false},
+		{"cold", 0, -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, src, url := mseRig(t)
+			src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", SPS: lossTestSPS, PPS: lossTestPPS})
+			src.SetAudioTrack(&rtsp.TrackInfo{Codec: "AAC", ClockRate: 16000, ChannelCount: 1})
+			send := func(i int, data []byte) {
+				src.SimulateVideoRTPForTest(&rtp.Packet{Header: rtp.Header{
+					SequenceNumber: uint16(65530 + i), Timestamp: uint32(9000*i - 45000),
+				}, Payload: data})
+			}
+			if tc.name == "in-band parameters" {
+				src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", SPS: seiTestSPS, PPS: seiTestPPS})
+				for i, data := range [][]byte{lossTestSPS, lossTestPPS} {
+					src.SimulateVideoRTPForTest(&rtp.Packet{Header: rtp.Header{
+						SequenceNumber: uint16(65528 + i), Timestamp: ^uint32(44999),
+					}, Payload: data})
+				}
+			}
+			for i := range tc.frames {
+				if i == 0 {
+					send(i, seiTestIDR)
+				} else if i != tc.skip {
+					send(i, seiTestP)
+				}
+			}
+			mc := m.getOrCreateConsumer("sample", url)
+			client := newMSEClient(nil, nil)
+			mc.addClient(client)
+			send(tc.frames, seiTestP)
+			if !tc.replay {
+				if mc.hasFirstVideo || len(client.ch) > 1 {
+					t.Fatal("sent video from an incomplete or old GOP")
+				}
+				send(tc.frames+1, seiTestIDR)
+				for i := 2; i < 7; i++ {
+					send(tc.frames+i, seiTestP)
+				}
+				if len(client.ch) < 2 {
+					t.Fatal("failed to resume at the next keyframe")
+				}
+				return
+			}
+			if len(client.ch) != 2 {
+				t.Fatalf("expected init and one cached fragment before next IDR, got %d messages", len(client.ch))
+			}
+			if init := <-client.ch; !bytes.Contains(init, lossTestSPS) {
+				t.Fatal("missing cached parameter set")
+			}
+			var parts fmp4.Parts
+			if err := parts.Unmarshal(<-client.ch); err != nil {
+				t.Fatal(err)
+			}
+			track := parts[0].Tracks[0]
+			// The decoder and timer each hold one picture.
+			if track.BaseTime != 0 || len(track.Samples) != tc.frames-1 || track.Samples[0].IsNonSyncSample {
+				t.Fatalf("unexpected start or duplicate packet, got %d samples at %d", len(track.Samples), track.BaseTime)
+			}
+			// AAC starts at the time of the live packet, after 1.2s of video.
+			for i := range 2 {
+				src.SimulateAudioRTPForTest(&rtp.Packet{
+					Header:  rtp.Header{SequenceNumber: uint16(i), Timestamp: uint32(i * 1024), Marker: true},
+					Payload: []byte{0, 16, 0, 8, 1},
+				})
+			}
+			if len(client.ch) != 1 {
+				t.Fatal("expected a batch of live audio")
+			}
+			var audio fmp4.Parts
+			if err := audio.Unmarshal(<-client.ch); err != nil {
+				t.Fatal(err)
+			}
+			if got := audio[0].Tracks[0].BaseTime; got != 19200 {
+				t.Fatalf("first AAC timestamp %d, want 19200", got)
+			}
+		})
+	}
+}

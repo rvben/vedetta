@@ -443,3 +443,42 @@ test('connecting loads one still behind the video while waiting for the first pi
     return stack.indexOf(img) >= 0 && stack.indexOf(img) < stack.indexOf(document.querySelector('#live-video'));
   })).toBe(true);
 });
+
+test('MSE starts near the live edge once and preserves a later pause', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Requires the MSE live path');
+  await mockCameraPage(page, { online: true, sleeping: false });
+  await page.addInitScript(() => {
+    MediaSource.prototype.addSourceBuffer = () => {
+      const buffer = new EventTarget();
+      buffer.buffered = { length: 0 };
+      window.testBuffer = buffer;
+      return buffer;
+    };
+  });
+  await page.routeWebSocket('**/api/cameras/test/mse/ws', ws => {
+    ws.send('video/mp4; codecs="avc1.64000c"');
+  });
+  await page.goto('/camera.html?name=test');
+  await page.waitForFunction(() => window.testBuffer);
+  const positions = await page.evaluate(() => {
+    const video = document.getElementById('live-video');
+    Object.defineProperty(video, 'currentTime', { value: 0, writable: true });
+    const buffer = window.testBuffer;
+    buffer.dispatchEvent(new Event('updateend')); // init segment
+    // Pause before a live audio track has joined the buffered video.
+    togglePause();
+    buffer.buffered = { length: 1, start: () => 1.5, end: () => 2 };
+    buffer.dispatchEvent(new Event('updateend'));
+    if (video.currentTime !== 0) throw new Error('moved during pause');
+    togglePause();
+    buffer.dispatchEvent(new Event('updateend'));
+    const first = video.currentTime;
+    video.pause();
+    buffer.buffered.end = () => 5;
+    buffer.dispatchEvent(new Event('updateend'));
+    return [first, video.currentTime];
+  });
+  expect(positions[0]).toBeGreaterThan(1.5);
+  expect(positions[0]).toBeLessThan(2);
+  expect(positions[1]).toBe(positions[0]);
+});

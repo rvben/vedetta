@@ -1486,3 +1486,67 @@ func TestStreamManagerClientCounts(t *testing.T) {
 		t.Fatalf("ClientCounts() = %v, want front=2 back=1", got)
 	}
 }
+
+// No second IDR arrives. A real receiver must get the cached keyframe even
+// when ICE connectivity precedes completion of the DTLS handshake.
+func TestHandleOfferDeliversCachedKeyframe(t *testing.T) {
+	const url = "rtsp://camera.invalid/stream"
+	hub := rtsp.NewHub(t.Context())
+	defer hub.Close()
+	src := rtsp.NewSource(url)
+	hub.SetSourceForTest(url, src)
+	src.SetVideoTrack(h264Params())
+	src.SimulateVideoRTPForTest(idrPacket(10, 1000))
+	src.SimulateVideoRTPForTest(pPacket(11, 4000))
+	src.SimulateVideoRTPForTest(pPacket(12, 7000))
+	sm := NewStreamManager(hub, nil)
+	defer sm.Close()
+	client, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	got := make(chan struct{}, 1)
+	client.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		for {
+			pkt, _, err := track.ReadRTP()
+			if err != nil {
+				return
+			}
+			if len(pkt.Payload) > 0 && pkt.Payload[0]&31 == 5 {
+				got <- struct{}{}
+				return
+			}
+		}
+	})
+	if _, err := client.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := client.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gather := webrtc.GatheringCompletePromise(client)
+	if err := client.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-gather:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ICE gathering timed out")
+	}
+	answer, err := sm.HandleOffer("test-cam", url, *client.LocalDescription())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetRemoteDescription(*answer); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("cached IDR missing, peer state %s", client.ConnectionState())
+	}
+}

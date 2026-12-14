@@ -182,8 +182,9 @@ type mseConsumer struct {
 	aacConfig      *mpeg4audio.AudioSpecificConfig
 	audioTimeScale uint32
 
-	h264Decoder *rtsp.H264AccessUnitDecoder
-	aacDecoder  *rtpmpeg4audio.Decoder
+	startupSource *rtsp.Source // owned by the serial video callback
+	h264Decoder   *rtsp.H264AccessUnitDecoder
+	aacDecoder    *rtpmpeg4audio.Decoder
 
 	// Cached init segment — regenerated when SPS/PPS changes.
 	initSegment []byte
@@ -266,6 +267,55 @@ func (mc *mseConsumer) OnVideoRTP(pkt *rtp.Packet) {
 		return
 	}
 
+	if src := mc.startupSource; src != nil {
+		mc.mu.Lock()
+		ready := len(mc.clients) > 0
+		mc.mu.Unlock()
+		if !ready {
+			return
+		}
+		mc.startupSource = nil
+		if mc.primeVideo(src.LatestVideoGOP(), pkt) {
+			return
+		}
+	}
+	mc.decodeVideo(pkt, false)
+}
+
+// The source caches each packet before fan-out. Replay the GOP through
+// the current packet as a single fragment. A gap or a clock reset
+// means we must wait for a fresh keyframe.
+func (mc *mseConsumer) primeVideo(gop []*rtp.Packet, current *rtp.Packet) bool {
+	if len(gop) < 2 {
+		return false
+	}
+	tip := gop[len(gop)-1]
+	ticks := current.Timestamp - gop[0].Timestamp
+	if tip.SequenceNumber != current.SequenceNumber || tip.Timestamp != current.Timestamp || ticks > 3*90000 {
+		return false
+	}
+	for i, p := range gop {
+		if p.SSRC != current.SSRC || p.SequenceNumber != gop[0].SequenceNumber+uint16(i) {
+			return false
+		}
+	}
+	// Audio starts live. Place its first sample on the same timeline
+	// as the end of the video prefix.
+	mc.mu.Lock()
+	if mc.hasAudio {
+		mc.audioDTS = uint64(ticks) * uint64(mc.audioTimeScale) / 90000
+	}
+	mc.mu.Unlock()
+	for _, p := range gop {
+		mc.decodeVideo(p, true)
+	}
+	mc.mu.Lock()
+	mc.flushVideoLocked()
+	mc.mu.Unlock()
+	return true
+}
+
+func (mc *mseConsumer) decodeVideo(pkt *rtp.Packet, priming bool) {
 	afterLoss := mc.h264Decoder.BufferedAfterLoss()
 	au, rtpTimestamp, err := mc.h264Decoder.Decode(pkt)
 	if err != nil {
@@ -296,7 +346,10 @@ func (mc *mseConsumer) OnVideoRTP(pkt *rtp.Packet) {
 
 		if spsChanged {
 			mc.videoDTS = 0
-			mc.audioDTS = 0
+			// In-band parameters at startup leave the live audio offset intact.
+			if !priming {
+				mc.audioDTS = 0
+			}
 			mc.seqNum = 0
 			mc.hasFirstVideo = false
 			mc.pendingVideo = nil
@@ -348,7 +401,7 @@ func (mc *mseConsumer) OnVideoRTP(pkt *rtp.Packet) {
 		mc.pendingVideoLoss = mc.pendingVideoLoss || afterLoss
 	}
 
-	if mc.pendingVideoTicks >= videoBatchTicks {
+	if !priming && mc.pendingVideoTicks >= videoBatchTicks {
 		mc.flushVideoLocked()
 	}
 }
@@ -474,8 +527,8 @@ func (mc *mseConsumer) OnAudioRTP(pkt *rtp.Packet) {
 		return
 	}
 
-	// 250ms in audio-track ticks. AAC frames are 1024 PCM samples each, so
-	// at 44.1kHz a single frame is ~23ms — batching ~11 frames per fragment.
+	// AAC frames have 1024 PCM samples each. Convert the target batch
+	// duration to ticks at the camera audio rate.
 	audioBatchTicks := uint32(uint64(mc.audioTimeScale) * audioBatchMs / 1000)
 
 	for _, au := range aus {
@@ -699,6 +752,7 @@ func (m *MSEManager) getOrCreateConsumer(cameraName, rtspURL string) *mseConsume
 	video, audio := source.Tracks()
 	mc := newMSEConsumer(cameraName, video, audio)
 	m.consumers[rtspURL] = mc
+	mc.startupSource = source
 	mc.attachToSource(source, mc)
 
 	return mc

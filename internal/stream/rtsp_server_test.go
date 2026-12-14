@@ -5,9 +5,42 @@ import (
 	"testing"
 
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/pion/rtp"
 
 	"github.com/rvben/vedetta/internal/rtsp"
 )
+
+func TestRTSPRepublishedTimestamps(t *testing.T) {
+	out := &recordingStreamWriter{}
+	c := newServerConsumer(out, &description.Media{
+		Type:    description.MediaTypeVideo,
+		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1}},
+	}, nil)
+	large := make([]byte, 4000)
+	large[0] = 0x65
+	want := []uint32{^uint32(1499), 4500, 1500}
+	for i, ts := range append(want, 7500) {
+		payload := seiTestP
+		if i == 0 {
+			payload = large
+		}
+		c.OnVideoRTP(&rtp.Packet{Header: rtp.Header{Timestamp: ts, SequenceNumber: uint16(i)}, Payload: payload})
+	}
+	frame := 0
+	for _, pkt := range out.packets {
+		if frame >= len(want) || pkt.Timestamp != want[frame] {
+			t.Fatalf("frame %d got timestamp %d, want frame times %v", frame, pkt.Timestamp, want)
+		}
+		if pkt.Marker {
+			frame++
+		}
+	}
+	if frame != len(want) || len(out.packets) <= frame {
+		t.Fatalf("expected fragmented IDR and two more frames, got %d frames in %d packets", frame, len(out.packets))
+	}
+}
 
 func TestParseStreamKey(t *testing.T) {
 	tests := []struct {

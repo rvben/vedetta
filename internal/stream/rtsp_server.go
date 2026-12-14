@@ -97,7 +97,7 @@ func (c *rtspServerConsumer) OnVideoRTP(pkt *rtp.Packet) {
 	}
 
 	// Depacketize H264 RTP into access units.
-	au, _, err := c.rtpDecoder.Decode(pkt)
+	au, timestamp, err := c.rtpDecoder.Decode(pkt)
 	if err != nil {
 		return
 	}
@@ -133,6 +133,9 @@ func (c *rtspServerConsumer) OnVideoRTP(pkt *rtp.Packet) {
 	}
 
 	for _, outPkt := range pkts {
+		// Encode supplies sequence numbers. All fragments share the
+		// buffered picture's timestamp, including across RTP wrap.
+		outPkt.Timestamp = timestamp
 		// Through writeRTP so a panic inside gortsplib is contained here. The
 		// RTSP source recovers consumer panics too, but by detaching the
 		// consumer, which would silence the republished stream permanently.

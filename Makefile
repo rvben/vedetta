@@ -1,4 +1,4 @@
-.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser test-race bench coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy release-patch release-minor release-major
+.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser test-race bench coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy release-patch release-minor release-major
 
 BINARY := vedetta
 BUILD_DIR := ./build
@@ -19,13 +19,18 @@ LDFLAGS := -ldflags="-X main.Version=$(VERSION)"
 CODESIGN_IDENTITY ?= UNSET
 CODESIGN_IDENTIFIER ?= UNSET
 DEPLOY_HOST ?= UNSET
-GOLANGCI_LINT_VERSION := v2.15.0
-GOVULNCHECK_VERSION := v1.7.0
-OAPI_CODEGEN_VERSION := v2.9.0
+# Use the builder's patch level for native builds and standalone go installs.
+# The go directive sets the minimum, and upd tracks the Docker image tag.
+export GOTOOLCHAIN ?= go$(shell awk -F '[:-]' '/^FROM golang:/ {print $$2; exit}' Dockerfile)
+DEPS_BIN := $(abspath $(BUILD_DIR)/dependency-tools/bin)
+UV_VERSION := 0.13.15# upd: pypi uv
+GOLANGCI_LINT_VERSION := v2.16.0# upd: go github.com/golangci/golangci-lint/v2
+GOVULNCHECK_VERSION := v1.11.0# upd: go golang.org/x/vuln
+OAPI_CODEGEN_VERSION := v2.9.0# upd: go github.com/oapi-codegen/oapi-codegen/v2
 OAPI_CODEGEN := go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VERSION) --config oapi-codegen.yaml openapi.yaml
 PYTHON_VERSION := 3.15
 COREML_PYTHON_VERSION := 3.14
-ONNXRUNTIME_VERSION := 1.32.0
+ONNXRUNTIME_VERSION := 1.32.0# upd: pypi onnxruntime
 COREML_ONNX_MODEL ?= internal/detect/models/yolov8n.onnx
 
 build:
@@ -220,6 +225,18 @@ check-generated:
 # newly disclosed CVE would redden an unchanged tree and, because the release
 # job needs this target, silently block publication.
 check: lint vet test-js test-audio-bench test-race
+
+# Validate the proposed pins in an isolated tool directory. The updater
+# rejects changes to its proposal, so use read-only module and codegen checks.
+check-deps:
+	go mod verify
+	go mod tidy -diff
+	npm ci --ignore-scripts --no-audit --no-fund
+	python3 -m venv $(BUILD_DIR)/dependency-tools
+	$(DEPS_BIN)/python -m pip install --disable-pip-version-check uv==$(UV_VERSION)
+	$(DEPS_BIN)/uv pip compile --python-version 3.12 --only-binary=:all: tools/audiobench/requirements.txt >/dev/null
+	GOBIN="$(DEPS_BIN)" $(MAKE) lint-install vulncheck-install
+	PATH="$(DEPS_BIN):$$PATH" $(MAKE) check-generated check
 
 docker-build:
 	docker build --build-arg VERSION=$(VERSION) -t $(DOCKER_IMAGE):$(VERSION) -t $(DOCKER_IMAGE):latest .

@@ -20,6 +20,7 @@ Requirements:
 
 - Go version declared by `go.mod`
 - Node.js 22 or newer for browser-side tests
+- uv for the Python audio tests
 - Optional: Docker for image and hardware-build checks
 - Optional: ONNX Runtime C API for `make build-capi`
 
@@ -27,16 +28,29 @@ Useful commands:
 
 ```sh
 make build          # build ./build/vedetta
-make test           # JavaScript unit tests + Go tests
+make test           # JavaScript, Python and Go tests
 make test-race      # race-enabled Go suite
 make test-browser   # Playwright browser suite
 make lint           # golangci-lint
-make check          # lint + JavaScript + race-enabled Go tests
+make check          # lint, vet, JavaScript, Python and race-enabled Go tests
 ```
 
 Tests that require a real camera, codec library, model, or accelerator must
 skip clearly when the dependency is absent. New behavior should have a
 deterministic unit or integration test wherever practical.
+
+## Dependency updates
+
+Every Monday, `upd` checks Go modules, GitHub Actions, Docker images, npm,
+Python requirements and annotated tool versions in the Makefile. Routine
+updates wait seven days. Security fixes skip that delay. Breaking or
+unclassified changes need review before merging.
+
+To check the latest releases locally, run `upd update --min-age 0 --lock .`.
+Add `--apply` to update the files. Run `make check-deps` in a clean checkout
+with Python 3 and venv support. It reinstalls npm dependencies, checks module
+and generated files, resolves the audio requirements and runs `make check`
+using the proposed tool versions.
 
 ## Pull requests
 

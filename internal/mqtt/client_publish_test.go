@@ -82,6 +82,7 @@ func (f *fakePaho) SubscribeMultiple(map[string]byte, pahomqtt.MessageHandler) p
 }
 func (f *fakePaho) Unsubscribe(...string) pahomqtt.Token     { return &fakeToken{} }
 func (f *fakePaho) AddRoute(string, pahomqtt.MessageHandler) {}
+func (f *fakePaho) DeleteRoute(string)                       {}
 func (f *fakePaho) OptionsReader() pahomqtt.ClientOptionsReader {
 	return pahomqtt.ClientOptionsReader{}
 }

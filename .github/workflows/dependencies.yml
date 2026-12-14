@@ -13,21 +13,27 @@ permissions:
 
 jobs:
   update:
-    uses: rvben/upd/.github/workflows/dependency-health.yml@b183939ff7dc62539afb00b3c555ffbfe3c5d58b # v0.18.2
+    uses: rvben/upd/.github/workflows/dependency-health.yml@9d4076e10086c6ffc40c46ec7cccaee4c015154e # v0.18.10
     with:
-      langs: go,actions
+      langs: go,actions,node,python,docker,annotated
       lock: true
       min-age: 7d
-      max-bump: minor
-      prepare-command: GOTOOLCHAIN="go$(awk '$1=="go"{print $2}' go.mod)" make lint-install && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      validation-command: make check
+      # upd withholds auto-merge for breaking or unclassified updates.
+      max-bump: major
+      validation-command: make check-deps
       fail-on-blocked: false
       branch: deps/upd
       commit-message: "chore(deps): weekly dependency update"
       auto-merge: true
       merge-method: squash
       allowed-paths: >-
-        .github/workflows/*.yaml
-        .github/workflows/*.yml
+        .github/workflows/ci.yml
+        .github/workflows/dependencies.yml
+        Dockerfile
+        Dockerfile.hwaccel
+        Makefile
         go.mod
         go.sum
+        package.json
+        package-lock.json
+        tools/audiobench/requirements.txt

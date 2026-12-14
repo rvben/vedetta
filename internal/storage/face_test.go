@@ -341,3 +341,44 @@ func TestDeleteFacesOlderThan_RemovesFacesLinkedToExpiredEvents(t *testing.T) {
 		t.Fatalf("remaining face event_id = %v, want %q", remainingEventID, freshEvent.ID)
 	}
 }
+
+func TestFaceTransactionConcurrentWriter(t *testing.T) {
+	db := newTestDB(t)
+	event := makeEvent("pair", "porch", "person", 0.9, time.Now())
+	event.SnapshotPath = "porch/pair.jpg"
+	mustSaveEvent(t, db, event)
+	snap := FaceBackfillSnapshot{EventID: event.ID, Camera: event.CameraName, Path: event.SnapshotPath}
+	ctx := t.Context()
+	writer, err := db.Raw().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.ExecContext(ctx, "CREATE TABLE concurrent_writes (n INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	const insert = "INSERT INTO concurrent_writes VALUES (1)"
+	err = db.BackfillSnapshot(ctx, snap, func(store FaceStore) error {
+		if _, err := store.ListPeople(); err != nil {
+			return err
+		}
+		// A second connection must wait until the face has committed.
+		if _, err := writer.ExecContext(ctx, insert); err == nil {
+			t.Error("unrelated write invalidated the active face query")
+		}
+		_, err := store.SaveFace(Face{EventID: event.ID, Camera: "porch", Timestamp: time.Now(), Embedding: makeEmbedding(1)})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.ExecContext(ctx, insert); err != nil {
+		t.Fatal(err)
+	}
+	if faces, err := db.ListUnmatchedFaces(10); err != nil || len(faces) != 1 {
+		t.Fatalf("want one committed face, got %d, error %v", len(faces), err)
+	}
+}

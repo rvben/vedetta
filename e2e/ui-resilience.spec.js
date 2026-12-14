@@ -176,9 +176,10 @@ test('face history reads split progress lines and rejects incomplete results', a
   await page.goto('/people');
   await page.evaluate(() => {
     const fetch = window.fetch;
-    const first = '{"scanned":20,"faces":0,"new_people":0,"matched":0,"skipped":0}\n';
-    const last = '{"scanned":21,"faces":1,"new_people":1,"matched":0,"skipped":0}\n';
-    const runs = [[first + last.slice(0, 15), last.slice(15)], [first + last.slice(0, 15)], []];
+    const first = '{"scanned":20,"faces":0,"new_people":0,"matched":0,"skipped":0,"unreadable":0,"done":false}\n';
+    const last = '{"scanned":21,"faces":1,"new_people":1,"matched":0,"skipped":0,"unreadable":1,"done":true}\n';
+    const failed = '{"error":"Could not save face results. Try again.","done":false}\n';
+    const runs = [[first + last.slice(0, 15), last.slice(15)], [first + last.slice(0, 15)], [], [first], [first, failed]];
     window.fetch = (url, options) => {
       if (url !== '/api/faces/backfill') return fetch(url, options);
       return Promise.resolve(new Response(new ReadableStream({
@@ -195,11 +196,15 @@ test('face history reads split progress lines and rejects incomplete results', a
   await expect(status).toContainText('21 snapshots scanned');
   await expect(status).toContainText('1 face found');
   await expect(status).toContainText('1 new person');
-  for (let i = 0; i < 2; i++) {
+  await expect(status).toContainText('Could not read 1 snapshot.');
+  for (let i = 0; i < 3; i++) {
     await button.click();
     await expect(button).toBeEnabled();
     await expect(status).toContainText('Could not read the scan results');
   }
+  await button.click();
+  await expect(button).toBeEnabled();
+  await expect(status).toHaveText('Could not save face results. Try again.');
 });
 
 test('people detail reports nested failures and retries in place', async ({ page }) => {

@@ -30,12 +30,50 @@ type Face struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
+// FaceStore runs face queries on a connection pool or a single transaction.
+type FaceStore struct {
+	db sqlExecutor
+}
+
+// BackfillSnapshot commits the faces and identity changes for one snapshot
+// together. Any saved face marks its whole event as processed on the next scan.
+func (d *DB) BackfillSnapshot(ctx context.Context, snap FaceBackfillSnapshot, apply func(FaceStore) error) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Reserve SQLite's writer before reading people. A concurrent commit
+	// otherwise prevents upgrading the read transaction (SQLITE_BUSY_SNAPSHOT).
+	if _, err := tx.ExecContext(ctx, "UPDATE faces SET id = id WHERE 0"); err != nil {
+		return err
+	}
+	// Retention can remove an event while the detector is running.
+	var current bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM events WHERE id = ? AND camera = ? AND snapshot_path = ?
+	)`, snap.EventID, snap.Camera, snap.Path).Scan(&current); err != nil {
+		return err
+	}
+	if !current {
+		return nil
+	}
+	if err := apply(FaceStore{tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SavePerson creates a new person record and returns the assigned ID.
 func (d *DB) SavePerson(name string, ignore bool, centroid []byte) (int64, error) {
 	return d.SavePersonWithEvent(name, ignore, centroid, "")
 }
 
 func (d *DB) SavePersonWithEvent(name string, ignore bool, centroid []byte, sourceEventID string) (int64, error) {
+	return FaceStore{d.db}.SavePersonWithEvent(name, ignore, centroid, sourceEventID)
+}
+
+func (d FaceStore) SavePersonWithEvent(name string, ignore bool, centroid []byte, sourceEventID string) (int64, error) {
 	result, err := d.db.Exec(
 		"INSERT INTO people (name, ignore, centroid, source_event_id) VALUES (?, ?, ?, ?)",
 		name, ignore, centroid, nullString(sourceEventID),
@@ -48,6 +86,10 @@ func (d *DB) SavePersonWithEvent(name string, ignore bool, centroid []byte, sour
 
 // GetPerson returns a person by ID, or nil if not found.
 func (d *DB) GetPerson(id int64) (*Person, error) {
+	return FaceStore{d.db}.GetPerson(id)
+}
+
+func (d FaceStore) GetPerson(id int64) (*Person, error) {
 	row := d.db.QueryRow(
 		"SELECT id, name, ignore, centroid, source_event_id, created_at FROM people WHERE id = ?", id)
 
@@ -69,6 +111,10 @@ func (d *DB) GetPerson(id int64) (*Person, error) {
 
 // ListPeople returns all people ordered by name.
 func (d *DB) ListPeople() ([]Person, error) {
+	return FaceStore{d.db}.ListPeople()
+}
+
+func (d FaceStore) ListPeople() ([]Person, error) {
 	rows, err := d.db.Query(
 		"SELECT id, name, ignore, centroid, source_event_id, created_at FROM people ORDER BY name")
 	if err != nil {
@@ -94,6 +140,10 @@ func (d *DB) ListPeople() ([]Person, error) {
 
 // UpdatePersonCentroid updates the centroid embedding for a person.
 func (d *DB) UpdatePersonCentroid(id int64, centroid []byte) error {
+	return FaceStore{d.db}.UpdatePersonCentroid(id, centroid)
+}
+
+func (d FaceStore) UpdatePersonCentroid(id int64, centroid []byte) error {
 	_, err := d.db.Exec("UPDATE people SET centroid = ? WHERE id = ?", centroid, id)
 	return err
 }
@@ -106,6 +156,10 @@ func (d *DB) UpdatePersonName(id int64, name string) error {
 
 // SaveFace inserts a face record and returns the assigned ID.
 func (d *DB) SaveFace(face Face) (int64, error) {
+	return FaceStore{d.db}.SaveFace(face)
+}
+
+func (d FaceStore) SaveFace(face Face) (int64, error) {
 	result, err := d.db.Exec(`
 		INSERT INTO faces (event_id, camera, person_id, embedding, crop_path, confidence, similarity, timestamp)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -143,6 +197,10 @@ func (d *DB) ListFacesByPerson(personID int64, limit int) ([]Face, error) {
 
 // ListUnmatchedFaces returns faces without a person assignment.
 func (d *DB) ListUnmatchedFaces(limit int) ([]Face, error) {
+	return FaceStore{d.db}.ListUnmatchedFaces(limit)
+}
+
+func (d FaceStore) ListUnmatchedFaces(limit int) ([]Face, error) {
 	query := `
 		SELECT id, event_id, camera, person_id, embedding, crop_path, confidence, similarity, timestamp, created_at
 		FROM faces WHERE person_id IS NULL
@@ -165,6 +223,10 @@ func (d *DB) ListUnmatchedFaces(limit int) ([]Face, error) {
 
 // UpdateFacePerson assigns a face to a person with the given similarity score.
 func (d *DB) UpdateFacePerson(faceID, personID int64, similarity float64) error {
+	return FaceStore{d.db}.UpdateFacePerson(faceID, personID, similarity)
+}
+
+func (d FaceStore) UpdateFacePerson(faceID, personID int64, similarity float64) error {
 	_, err := d.db.Exec(
 		"UPDATE faces SET person_id = ?, similarity = ? WHERE id = ?",
 		personID, similarity, faceID,
@@ -227,9 +289,10 @@ type FaceBackfillSnapshot struct {
 	Path    string
 }
 
-// FaceBackfillSnapshots reads snapshot identities and prior face work in
-// one statement. Close the cursor before inference starts writing faces.
-func (d *DB) FaceBackfillSnapshots(ctx context.Context) ([]FaceBackfillSnapshot, int, error) {
+// WalkFaceBackfillSnapshots visits pending snapshots in camera order and
+// counts events with saved faces. The visitor can discard expired references
+// immediately. Run inference and writes only after the cursor closes.
+func (d *DB) WalkFaceBackfillSnapshots(ctx context.Context, visit func(FaceBackfillSnapshot) error) (int, error) {
 	rows, err := d.db.QueryContext(ctx, `
 		SELECT id, camera, snapshot_path,
 		       id IN (SELECT event_id FROM faces WHERE event_id IS NOT NULL)
@@ -237,24 +300,25 @@ func (d *DB) FaceBackfillSnapshots(ctx context.Context) ([]FaceBackfillSnapshot,
 		WHERE snapshot_path != ''
 		ORDER BY camera, snapshot_path`)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	defer rows.Close()
-	var snapshots []FaceBackfillSnapshot
 	var skipped int
 	for rows.Next() {
 		var snap FaceBackfillSnapshot
 		var processed bool
 		if err := rows.Scan(&snap.EventID, &snap.Camera, &snap.Path, &processed); err != nil {
-			return nil, 0, err
+			return 0, err
 		}
 		if processed {
 			skipped++
 			continue
 		}
-		snapshots = append(snapshots, snap)
+		if err := visit(snap); err != nil {
+			return 0, err
+		}
 	}
-	return snapshots, skipped, rows.Err()
+	return skipped, rows.Err()
 }
 
 // FaceEventIDs returns the distinct event IDs that already have face records.

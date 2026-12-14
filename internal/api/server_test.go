@@ -20,7 +20,7 @@ import (
 
 // newTestServer creates a Server backed by an in-memory SQLite database
 // and an empty camera manager (no real cameras).
-func newTestServer(t *testing.T) (*Server, *storage.DB) {
+func newTestServer(t testing.TB) (*Server, *storage.DB) {
 	t.Helper()
 
 	db, err := storage.New(":memory:")

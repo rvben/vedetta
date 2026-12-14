@@ -641,7 +641,7 @@ func (s *Server) AssignPersonToEvent(w http.ResponseWriter, r *http.Request, id 
 				sim := 1.0
 				face.Similarity = &sim
 				s.db.SaveFace(face)
-				s.updatePersonCentroid(req.PersonID, results[0].Embedding)
+				_ = updatePersonCentroid(s.db, req.PersonID, results[0].Embedding)
 			}
 		}
 	}
@@ -705,35 +705,20 @@ func scaleSnapshot(img *image.RGBA, box [4]int, width int) (*image.RGBA, [4]int)
 	return dst, scaled
 }
 
-// matchFaceToPerson finds the best matching person for a face embedding.
-func (s *Server) matchFaceToPerson(embedding []float32) (int64, float64) {
-	if s.faceRecognizer == nil {
-		return 0, 0
-	}
-	people, err := s.db.ListPeople()
-	if err != nil {
-		return 0, 0
-	}
-
-	candidates := make([]reid.Candidate, len(people))
-	for i, p := range people {
-		candidates[i] = reid.Candidate{
-			ID:       p.ID,
-			Centroid: detect.BytesToFloat32(p.Centroid),
-			Ignore:   p.Ignore,
-		}
-	}
-	return reid.BestMatch(embedding, candidates, s.faceRecognizer.MatchThreshold())
-}
-
 // updatePersonCentroid updates a person's centroid with a running average.
-func (s *Server) updatePersonCentroid(personID int64, newEmbedding []float32) {
-	p, err := s.db.GetPerson(personID)
-	if err != nil || p == nil {
-		return
+func updatePersonCentroid(store interface {
+	GetPerson(int64) (*storage.Person, error)
+	UpdatePersonCentroid(int64, []byte) error
+}, personID int64, newEmbedding []float32) error {
+	p, err := store.GetPerson(personID)
+	if err != nil {
+		return err
+	}
+	if p == nil {
+		return fmt.Errorf("person %d no longer exists", personID)
 	}
 
 	old := detect.BytesToFloat32(p.Centroid)
 	merged := reid.BlendCentroid(old, newEmbedding, reid.PersonCentroidUpdateWeight)
-	_ = s.db.UpdatePersonCentroid(personID, detect.Float32ToBytes(merged))
+	return store.UpdatePersonCentroid(personID, detect.Float32ToBytes(merged))
 }

@@ -1603,7 +1603,13 @@ paths:
       tags: [faces]
       responses:
         "200":
-          description: Backfill progress as newline-delimited JSON
+          description: |
+            Each JSON line reports scanned, faces, matched, new_people, skipped,
+            unreadable and done. Counts include only committed results. Unreadable
+            counts files that could not be opened or decoded after discovery.
+            Only done=true confirms completion. An error string or a stream
+            ending before completion means the scan stopped. Retrying skips
+            events that already have saved faces.
           content:
             application/x-ndjson:
               schema:

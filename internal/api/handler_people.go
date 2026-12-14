@@ -399,52 +399,62 @@ func (s *Server) backfillSnapshots(ctx context.Context) ([]storage.FaceBackfillS
 	if err != nil {
 		return nil, 0, err
 	}
-	candidates, skipped, err := s.db.FaceBackfillSnapshots(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-
+	var snapshots []storage.FaceBackfillSnapshot
 	dirs := make(map[string]bool)
-	snapshots := candidates[:0]
-	for _, snap := range candidates {
+	skipped, err := s.db.WalkFaceBackfillSnapshots(ctx, func(snap storage.FaceBackfillSnapshot) error {
 		if err := ctx.Err(); err != nil {
-			return nil, 0, err
+			return err
 		}
 		if !fs.ValidPath(snap.Camera) || snap.Camera == "." || filepath.Base(snap.Camera) != snap.Camera || !strings.HasSuffix(snap.Path, ".jpg") {
-			continue
+			return nil
 		}
 		path, err := filepath.Abs(snap.Path)
 		if err != nil {
-			return nil, 0, err
+			return err
 		}
 		name := filepath.Join(snap.Camera, filepath.Base(path))
 		if path != filepath.Join(base, name) {
-			continue
+			return nil
 		}
 		// Check only directories with pending work. Let the filesystem
 		// resolve camera name case and exclude symlinked directories.
 		if _, checked := dirs[snap.Camera]; !checked {
 			info, err := root.Lstat(snap.Camera)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return nil, 0, err
+				return err
 			}
 			dirs[snap.Camera] = err == nil && info.IsDir()
 		}
 		if !dirs[snap.Camera] {
-			continue
+			return nil
 		}
 		info, err := root.Lstat(name)
 		if errors.Is(err, fs.ErrNotExist) {
-			continue
+			return nil
 		}
 		if err != nil {
-			return nil, 0, err
+			return err
 		}
 		if info.Mode().IsRegular() {
 			snapshots = append(snapshots, snap)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
 	}
 	return snapshots, skipped, nil
+}
+
+type backfillProgress struct {
+	Scanned    int    `json:"scanned"`
+	Faces      int    `json:"faces"`
+	Matched    int    `json:"matched"`
+	NewPeople  int    `json:"new_people"`
+	Skipped    int    `json:"skipped"`
+	Unreadable int    `json:"unreadable"`
+	Done       bool   `json:"done"`
+	Error      string `json:"error,omitempty"`
 }
 
 func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
@@ -468,101 +478,119 @@ func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Stream progress as JSON lines
 	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.WriteHeader(http.StatusOK)
-	flusher, canFlush := w.(http.Flusher)
-
-	var totalScanned, totalFaces, totalNewPeople, totalMatched int
+	encoder := json.NewEncoder(w)
+	progress := backfillProgress{Skipped: skipped}
+	send := func() bool {
+		if err := encoder.Encode(progress); err != nil {
+			return false
+		}
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		return true
+	}
 
 	for _, snap := range snapshots {
-		select {
-		case <-r.Context().Done():
-			slog.Info("face backfill cancelled by client", "scanned", totalScanned)
+		if r.Context().Err() != nil {
 			return
-		default:
 		}
 
 		rgba, err := s.loadSnapshotImage(snap.Path)
 		if err != nil {
+			progress.Unreadable++
 			continue
 		}
 		bounds := rgba.Bounds()
 		fullBox := [4]int{bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Max.Y}
 
 		results := s.faceRecognizer.DetectAndEmbed(rgba, fullBox)
-		totalScanned++
-
 		if len(results) > 0 {
-			slog.Info("backfill: faces detected", "snapshot", snap.EventID, "count", len(results))
+			next := progress
+			err := s.db.BackfillSnapshot(r.Context(), snap, func(store storage.FaceStore) error {
+				return next.saveFaces(store, snap, results, s.faceRecognizer.MatchThreshold())
+			})
+			if err != nil {
+				slog.Error("face backfill failed", "event", snap.EventID, "error", err)
+				progress.Error = "Could not save face results. Try again."
+				send()
+				return
+			}
+			progress = next
 		}
-
-		for _, result := range results {
-			personID, similarity := s.matchFaceToPerson(result.Embedding)
-
-			face := storage.Face{
-				EventID:    snap.EventID,
-				Camera:     snap.Camera,
-				Embedding:  detect.Float32ToBytes(result.Embedding),
-				CropPath:   result.CropPath,
-				Confidence: float64(result.Confidence),
-				Timestamp:  time.Now(),
-			}
-			if personID > 0 {
-				face.PersonID = &personID
-				face.Similarity = &similarity
-			}
-
-			faceID, saveErr := s.db.SaveFace(face)
-			if saveErr != nil {
-				slog.Error("backfill: failed to save face", "error", saveErr)
-				continue
-			}
-
-			totalFaces++
-
-			if personID > 0 {
-				s.updatePersonCentroid(personID, result.Embedding)
-				totalMatched++
-			} else {
-				if s.clusterUnmatchedFace(faceID, result.Embedding) {
-					totalNewPeople++
-				}
-			}
-		}
-
-		// Stream progress every 20 snapshots
-		if totalScanned%20 == 0 && canFlush {
-			progress := map[string]int{
-				"scanned":    totalScanned,
-				"faces":      totalFaces,
-				"matched":    totalMatched,
-				"new_people": totalNewPeople,
-				"skipped":    skipped,
-			}
-			json.NewEncoder(w).Encode(progress)
-			flusher.Flush()
+		progress.Scanned++
+		if progress.Scanned%20 == 0 && !send() {
+			return
 		}
 	}
 
-	// Final result
-	result := map[string]int{
-		"scanned":    totalScanned,
-		"faces":      totalFaces,
-		"matched":    totalMatched,
-		"new_people": totalNewPeople,
-		"skipped":    skipped,
-	}
-	json.NewEncoder(w).Encode(result)
-	if canFlush {
-		flusher.Flush()
-	}
+	progress.Done = true
+	send()
 }
 
-func (s *Server) clusterUnmatchedFace(newFaceID int64, embedding []float32) bool {
-	unmatched, err := s.db.ListUnmatchedFaces(200)
+func (p *backfillProgress) saveFaces(store storage.FaceStore, snap storage.FaceBackfillSnapshot, results []detect.FaceResult, threshold float64) error {
+	for _, result := range results {
+		personID, similarity, err := matchFaceToPerson(store, result.Embedding, threshold)
+		if err != nil {
+			return err
+		}
+		face := storage.Face{
+			EventID: snap.EventID, Camera: snap.Camera,
+			Embedding: detect.Float32ToBytes(result.Embedding),
+			CropPath:  result.CropPath, Confidence: float64(result.Confidence),
+			Timestamp: time.Now(),
+		}
+		if personID > 0 {
+			face.PersonID = &personID
+			face.Similarity = &similarity
+		}
+
+		faceID, err := store.SaveFace(face)
+		if err != nil {
+			return err
+		}
+		p.Faces++
+		if personID > 0 {
+			if err := updatePersonCentroid(store, personID, result.Embedding); err != nil {
+				return err
+			}
+			p.Matched++
+		} else {
+			created, err := clusterUnmatchedFace(store, faceID, result.Embedding)
+			if err != nil {
+				return err
+			}
+			if created {
+				p.NewPeople++
+			}
+		}
+	}
+	return nil
+}
+
+// matchFaceToPerson finds the best matching person for a face embedding.
+func matchFaceToPerson(store storage.FaceStore, embedding []float32, threshold float64) (int64, float64, error) {
+	people, err := store.ListPeople()
+	if err != nil {
+		return 0, 0, err
+	}
+
+	candidates := make([]reid.Candidate, len(people))
+	for i, p := range people {
+		candidates[i] = reid.Candidate{
+			ID:       p.ID,
+			Centroid: detect.BytesToFloat32(p.Centroid),
+			Ignore:   p.Ignore,
+		}
+	}
+	id, similarity := reid.BestMatch(embedding, candidates, threshold)
+	return id, similarity, nil
+}
+
+func clusterUnmatchedFace(store storage.FaceStore, newFaceID int64, embedding []float32) (bool, error) {
+	unmatched, err := store.ListUnmatchedFaces(200)
 	if err != nil || len(unmatched) == 0 {
-		return false
+		return false, err
 	}
 
 	candidates := make([]reid.Candidate, 0, len(unmatched)-1)
@@ -579,7 +607,7 @@ func (s *Server) clusterUnmatchedFace(newFaceID int64, embedding []float32) bool
 
 	bestID, bestSim := reid.BestMatch(embedding, candidates, reid.FaceClusterThreshold)
 	if bestID == 0 {
-		return false
+		return false, nil
 	}
 	var bestFace *storage.Face
 	for i := range unmatched {
@@ -589,15 +617,19 @@ func (s *Server) clusterUnmatchedFace(newFaceID int64, embedding []float32) bool
 		}
 	}
 	if bestFace == nil {
-		return false
+		return false, nil
 	}
 
 	centroid := reid.AverageNormalized(embedding, detect.BytesToFloat32(bestFace.Embedding))
-	personID, err := s.db.SavePerson("", false, detect.Float32ToBytes(centroid))
+	personID, err := store.SavePersonWithEvent("", false, detect.Float32ToBytes(centroid), "")
 	if err != nil {
-		return false
+		return false, err
 	}
-	_ = s.db.UpdateFacePerson(bestFace.ID, personID, bestSim)
-	_ = s.db.UpdateFacePerson(newFaceID, personID, 1.0)
-	return true
+	if err := store.UpdateFacePerson(bestFace.ID, personID, bestSim); err != nil {
+		return false, err
+	}
+	if err := store.UpdateFacePerson(newFaceID, personID, 1.0); err != nil {
+		return false, err
+	}
+	return true, nil
 }

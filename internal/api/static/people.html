@@ -1052,8 +1052,14 @@
           pending = chunk.done ? '' : lines.pop();
           for (var line of lines) {
             if (!line.trim()) continue;
+            if (last && last.done === true) throw new Error('Unexpected data after completion');
             last = JSON.parse(line);
-            for (var key of ['scanned', 'faces', 'new_people', 'matched']) {
+            if (typeof last.error === 'string' && last.error) {
+              status.textContent = last.error;
+              await reader.cancel();
+              return;
+            }
+            for (var key of ['scanned', 'faces', 'new_people', 'matched', 'unreadable']) {
               if (!Number.isSafeInteger(last[key]) || last[key] < 0) throw new Error('Invalid scan count');
             }
             status.textContent = 'Scanned ' + last.scanned + (last.scanned === 1 ? ' snapshot, ' : ' snapshots, ') +
@@ -1061,18 +1067,24 @@
           }
           if (chunk.done) break;
         }
-        if (!last) throw new Error('Missing scan results');
+        if (!last || last.done !== true) throw new Error('Missing scan results');
         status.textContent = last.faces + (last.faces === 1 ? ' face' : ' faces') + ' found, ' +
           last.new_people + (last.new_people === 1 ? ' new person' : ' new people') + ', ' +
           last.matched + ' matched (' + last.scanned + (last.scanned === 1 ? ' snapshot' : ' snapshots') + ' scanned)';
-        loadPeople();
-        loadUnmatched();
+        if (last.unreadable > 0) {
+          status.textContent += '. Could not read ' + last.unreadable + (last.unreadable === 1 ? ' snapshot.' : ' snapshots.');
+        }
       } catch (e) {
         if (reader) reader.cancel().catch(function() {});
         status.textContent = 'Could not read the scan results. Try again.';
       } finally {
         btn.disabled = false;
         btn.innerHTML = label;
+        // Earlier snapshots may have committed even if the scan stopped.
+        if (reader) {
+          loadPeople();
+          loadUnmatched();
+        }
       }
     }
 

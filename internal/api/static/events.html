@@ -37,7 +37,7 @@
     </a>
     <div class="topnav-links">
       <a href="/" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="topnav-link active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="topnav-link active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -56,12 +56,11 @@
         <h1>Activity</h1>
         <p class="events-summary" id="events-summary" aria-live="polite">Reviewing recorded activity…</p>
       </div>
-    </div>
-
     <nav class="section-nav" aria-label="Events views">
       <a class="section-nav-link" href="/events.html" aria-current="page">Activity</a>
       <a class="section-nav-link" href="/doorbell.html">Doorbell</a>
     </nav>
+    </div>
 
     <div class="events-toolbar">
       <div class="events-toolbar-primary">
@@ -141,6 +140,10 @@
           <h2 id="events-object-label">Recognized as</h2>
           <div class="chip-bar" id="object-chips" role="toolbar" aria-label="Recognized identities"></div>
         </section>
+        <div class="section-line">
+          <button type="button" class="btn btn-ghost" data-action-click="clearAllEventFilters()">Reset filters</button>
+          <button type="button" class="btn btn-primary" id="apply-filters" data-action-click="toggleEventsFilters()">Show results</button>
+        </div>
       </div>
     </div>
 
@@ -165,7 +168,7 @@
   <nav class="bottom-tabs" role="navigation" aria-label="Mobile navigation">
     <div class="bottom-tabs-inner">
       <a href="/" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="bottom-tab active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="bottom-tab active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -404,7 +407,7 @@
     function groupEventCardsByDay() {
       var gallery = document.getElementById('events-gallery');
       if (!gallery) return;
-      gallery.querySelectorAll(':scope > .event-date-heading').forEach(function(heading) { heading.remove(); });
+      gallery.querySelectorAll(':scope > .event-date-heading, :scope > .day-strip').forEach(function(heading) { heading.remove(); });
 
       var previousKey = '';
       gallery.querySelectorAll(':scope > .event-card').forEach(function(card) {
@@ -420,6 +423,39 @@
           previousKey = key;
         }
       });
+    }
+
+    function addTimeStrip() {
+      var gallery = document.getElementById('events-gallery');
+      var heading = gallery.querySelector('.event-date-heading');
+      if (!heading) return;
+      var cards = Array.from(gallery.querySelectorAll('.event-card')).filter(function(card) {
+        return eventDayKey(new Date(card.dataset.eventTime)) === heading.dataset.eventDay;
+      });
+      if (cards.length < 2) return;
+      var times = cards.map(function(card) { return Date.parse(card.dataset.eventTime); });
+      var start = Math.floor(Math.min(...times) / 1800000) * 1800000;
+      var end = (Math.floor(Math.max(...times) / 1800000) + 1) * 1800000;
+      var strip = document.createElement('div');
+      strip.className = 'day-strip';
+      var from = document.createElement('span');
+      var to = document.createElement('span');
+      from.textContent = clockLabel(new Date(start));
+      to.textContent = clockLabel(new Date(end));
+      strip.append(from, 'Loaded activity · ' + cards.length, to);
+      var last = -Infinity;
+      cards.forEach(function(card, index) {
+        var pos = 100 * (times[index] - start) / (end - start);
+        if (Math.abs(pos - last) < 2) return;
+        last = pos;
+        var marker = document.createElement('a');
+        marker.href = card.href;
+        marker.title = clockLabel(new Date(times[index])) + ' · ' + card.innerText.trim();
+        marker.setAttribute('aria-label', marker.title);
+        marker.style.left = pos + '%';
+        strip.append(marker);
+      });
+      heading.after(strip);
     }
 
     // Cards sit under a day heading, so the wall-clock time is the useful
@@ -452,6 +488,7 @@
       groupEventCardsByDay();
       showEventClockTimes();
       decorateEventLinks();
+      addTimeStrip();
     }
 
     function showFilteredEmptyState() {
@@ -464,12 +501,24 @@
         + '<p>Try a broader time range or remove one of the filters.</p>'
         + '<button class="btn btn-sm btn-primary" data-action-click="clearAllEventFilters()">Reset filters</button>'
         + '</div>';
+      var search = document.getElementById('event-search');
+      if (search.value.trim()) {
+        gallery.querySelector('h2').textContent = 'No matches for “' + search.value.trim() + '”';
+        var clear = document.createElement('button');
+        clear.className = 'btn btn-primary';
+        clear.textContent = 'Clear search';
+        clear.onclick = function() { search.value = ''; reloadEvents(); search.focus(); };
+        gallery.querySelector('button').replaceWith(clear);
+      }
     }
 
     document.body.addEventListener('htmx:afterSwap', function(e) {
       var xhr = e.detail && e.detail.xhr;
       if (!xhr || xhr.responseURL.indexOf('/partials/activities-gallery') === -1 && xhr.responseURL.indexOf('/partials/events-gallery') === -1) return;
       var total = xhr ? parseInt(xhr.getResponseHeader('X-Total-Count') || '', 10) : NaN;
+      var apply = document.getElementById('apply-filters');
+      apply.disabled = false;
+      apply.textContent = Number.isFinite(total) ? 'Show ' + total + (total === 1 ? ' result' : ' results') : 'Show results';
       if (!isFinite(total)) total = document.querySelectorAll('#events-gallery .event-card').length;
       updateEventsSummary(total);
       showFilteredEmptyState();

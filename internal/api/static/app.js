@@ -829,6 +829,18 @@ function showCameraIdleState(name, state, data) {
   if (title) title.textContent = titleCopy;
 
   var lastSeen = cameraStateLastSeen(data);
+  var frameTime = cameraStateLastSeen(data && {last_seen: data.last_seen, last_frame: data.last_frame});
+  var stamp = el('frame-stamp');
+  if (stamp) {
+    stamp.textContent = frameTime ? 'Last snapshot · ' + dateTimeLabel(frameTime) : 'Snapshot time unavailable';
+    var stateLabel = el('camera-state');
+    if (stateLabel) {
+      stateLabel.textContent = humanizeName(state);
+      stateLabel.dataset.state = state;
+      stateLabel.hidden = false;
+    }
+    viewport.classList.toggle('undated', !frameTime);
+  }
   if (lastSeen && state !== 'unavailable') {
     copy += ' Last seen ' + formatCameraStateTime(lastSeen) + '.';
   }
@@ -873,6 +885,7 @@ function hideLiveOffline() {
   if (offlineEl) offlineEl.classList.add('hidden');
   var viewport = el('live-viewport');
   if (viewport) viewport.classList.remove('live-snapshot-fallback', 'has-camera-state');
+  if (el('camera-state')) el('camera-state').hidden = true;
 }
 
 function clearCameraAvailabilityWatch() {
@@ -3534,6 +3547,9 @@ function setView(mode) {
 
   if (!cameraGrid || !birdseyeGrid) return;
 
+  el('recent-activity').hidden = mode === 'birdseye';
+  document.querySelector('.dash-heading h1').textContent = mode === 'birdseye' ? 'Birdseye' : 'Cameras';
+  document.querySelector('.dashboard-density-control').hidden = mode === 'birdseye';
   if (mode === 'birdseye') {
     cameraGrid.style.display = 'none';
     birdseyeGrid.style.display = '';
@@ -3573,8 +3589,10 @@ function refreshBirdseye() {
     .then(function(data) {
       var grid = el('birdseye-grid');
       if (!grid) return;
-
-      var cameraList = (data && data.items) || [];
+      if (!data || !Array.isArray(data.items)) throw new Error('No camera status');
+      var cameraList = data.items;
+      var empty = grid.querySelector('.empty-state');
+      if (empty) empty.remove();
       if (cameraList.length === 0) {
         grid.innerHTML = '<div class="empty-state"><p>No cameras configured</p></div>';
         return;
@@ -3589,33 +3607,46 @@ function refreshBirdseye() {
           cell.id = cellId;
           cell.className = 'birdseye-cell';
           cell.setAttribute('role', 'listitem');
-          cell.onclick = function() {
-            location.href = '/camera.html?name=' + encodeURIComponent(cam.name);
-          };
+          var link = document.createElement('a');
+          link.href = '/camera.html?name=' + encodeURIComponent(cam.name);
+          cell.appendChild(link);
+          var stamp = document.createElement('span');
+          stamp.className = 'birdseye-state';
+          link.appendChild(stamp);
 
           var img = document.createElement('img');
           img.alt = cam.name + ' camera feed';
           var birdseyeKey = 'birdseye:' + cam.name;
           img.addEventListener('load', function() {
             noteImageLoadSuccess(birdseyeKey);
+            img.hidden = false;
+            stamp.textContent = img.dataset.caption;
           });
           img.addEventListener('error', function() {
             noteImageLoadFailure(birdseyeKey, img.src);
+            img.hidden = true;
+            stamp.textContent = 'Snapshot unavailable';
           });
-          cell.appendChild(img);
+          link.appendChild(img);
 
           var label = document.createElement('div');
           label.className = 'birdseye-label';
-          label.textContent = cam.name;
-          cell.appendChild(label);
+          label.textContent = humanizeName(cam.name);
+          link.appendChild(label);
 
           grid.appendChild(cell);
         }
 
-        // Update snapshot with cache-busting timestamp
+        // The caption belongs to this snapshot request. A later poll can
+        // finish before the image it would otherwise relabel.
         var img = cell.querySelector('img');
-        if (img) {
+        if (img && (!img.src || img.complete)) {
           var newSrc = '/api/cameras/' + encodeURIComponent(cam.name) + '/snapshot?t=' + Date.now();
+          var state = cameraBadgeState(cam);
+          var seen = cam.last_seen && new Date(cam.last_seen);
+          var when = seen && seen.getTime() > 0 ? dateTimeLabel(seen) : 'Time unavailable';
+          cell.dataset.state = state;
+          img.dataset.caption = (state === 'live' ? 'Snapshot' : humanizeName(state)) + ' · ' + when;
           img.src = newSrc;
         }
       });
@@ -3629,6 +3660,9 @@ function refreshBirdseye() {
       });
     })
     .catch(function(err) {
+      document.querySelectorAll('.birdseye-state').forEach(function(stamp) {
+        stamp.textContent = 'Refresh failed';
+      });
       console.error('Birdseye refresh error:', err);
     });
 }
@@ -3661,7 +3695,7 @@ function cleanupPlaybackHls() {
 
 // Native players load the video themselves. Read the small playlist in
 // parallel because getStartDate alone cannot locate gaps between files.
-async function loadNativePlaybackClock(url, video) {
+async function loadNativePlaybackClock(url, onMap) {
   var request = new AbortController();
   nativePlaybackRequest = request;
   try {
@@ -3669,9 +3703,7 @@ async function loadNativePlaybackClock(url, video) {
     if (!response.ok) return;
     var playlist = await response.text();
     if (request.signal.aborted) return;
-    playbackSeekMap = PBS.nativeFragmentMap(playlist);
-    updateVideoProgress();
-    updatePlayheadForPlayback(video.currentTime);
+    onMap(PBS.nativeFragmentMap(playlist));
   } catch (err) {
     if (!request.signal.aborted) console.warn('Recording clock unavailable', err);
   } finally {
@@ -3846,7 +3878,11 @@ function startPlayback(timestamp, opts) {
     });
   } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
     // Safari/iOS: native HLS (hls.js not needed)
-    if (PBS) loadNativePlaybackClock(url, video);
+    if (PBS) loadNativePlaybackClock(url, function(map) {
+      playbackSeekMap = map;
+      updateVideoProgress();
+      updatePlayheadForPlayback(video.currentTime);
+    });
     video.src = url;
     video.autoplay = true;
     video.onerror = function() {
@@ -4197,8 +4233,25 @@ function renderRecordingsSummary(data, date) {
       '</span>' +
     '</div>';
 
-  // Camera cards
-  cardsContainer.innerHTML = '';
+  // The local day can contain 23 or 25 hours. Use elapsed time for both
+  // drawing and seeking so repeated wall times resolve to distinct instants.
+  var midnight = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  var tomorrow = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+  var daySeconds = (tomorrow - midnight) / 1000;
+  function instant(seconds) {
+    return new Date(midnight.getTime() + Math.min(daySeconds - 1, seconds) * 1000);
+  }
+  var ruler = document.createElement('div');
+  ruler.className = 'rec-coverage-labels';
+  [0, 6, 12, 18, 24].forEach(function(hour) {
+    var tick = document.createElement('span');
+    tick.textContent = String(hour).padStart(2, '0') + ':00';
+    var time = new Date(midnight);
+    time.setHours(hour);
+    tick.style.left = (time - midnight) / (tomorrow - midnight) * 100 + '%';
+    ruler.append(tick);
+  });
+  cardsContainer.replaceChildren(ruler);
   cameras.forEach(function(cam) {
     var card = document.createElement('div');
     card.className = 'rec-camera-card';
@@ -4211,22 +4264,18 @@ function renderRecordingsSummary(data, date) {
       '<span class="rec-camera-size">' + formatBytes(cam.total_bytes) + '</span>';
     card.appendChild(header);
 
-    // Coverage bar (24h)
     var barWrap = document.createElement('div');
     barWrap.className = 'rec-coverage-bar';
-
-    // Segments are placed relative to the selected day, so one that began
-    // before midnight starts at 00:00 instead of at its own clock time.
     var blocks = TimelineWindow.dayCoverageBlocks(cam.segments.map(function(seg) {
       return {
-        start: TimelineWindow.wallSecondsFromDay(new Date(seg.start_time), date),
-        end: TimelineWindow.wallSecondsFromDay(new Date(seg.end_time), date)
+        start: (Date.parse(seg.start_time) - midnight) / 1000,
+        end: (Date.parse(seg.end_time) - midnight) / 1000
       };
-    }));
+    }), daySeconds, 0);
 
     blocks.forEach(function(block) {
-      var startPct = block.start / 86400 * 100;
-      var widthPct = (block.end - block.start) / 86400 * 100;
+      var startPct = block.start / daySeconds * 100;
+      var widthPct = (block.end - block.start) / daySeconds * 100;
       if (widthPct < 0.2) widthPct = 0.2;
       var div = document.createElement('div');
       div.className = 'rec-coverage-fill';
@@ -4243,14 +4292,7 @@ function renderRecordingsSummary(data, date) {
       var rect = barWrap.getBoundingClientRect();
       var clientX = e.clientX !== undefined ? e.clientX : rect.left + rect.width / 2;
       var pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      var totalSec = pct * 86400;
-      var h = Math.floor(totalSec / 3600);
-      var m = Math.floor((totalSec % 3600) / 60);
-      var s = Math.floor(totalSec % 60);
-      // h/m/s are local hour/minute/second on the timeline. Build a Date and
-      // serialize via toISOString() so the link carries true UTC.
-      var d = new Date(date);
-      d.setHours(h, m, s, 0);
+      var d = instant(pct * daySeconds);
       location.href = '/camera.html?name=' + encodeURIComponent(cam.name) + '&t=' + encodeURIComponent(d.toISOString());
     }
 
@@ -4276,10 +4318,10 @@ function renderRecordingsSummary(data, date) {
       var pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
       cursor.style.left = (pct * 100) + '%';
       cursor.style.display = '';
-      var totalSec = pct * 86400;
-      var h = Math.floor(totalSec / 3600);
-      var m = Math.floor((totalSec % 3600) / 60);
-      var timeStr = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+      var totalSec = pct * daySeconds;
+      var timeStr = instant(totalSec).toLocaleTimeString([], {
+        hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
+      });
       // Check whether the cursor position falls inside a recorded block.
       var covered = blocks.some(function(b) { return totalSec >= b.start && totalSec <= b.end; });
       if (covered) {
@@ -4296,12 +4338,6 @@ function renderRecordingsSummary(data, date) {
     });
 
     card.appendChild(barWrap);
-
-    // Time labels
-    var labels = document.createElement('div');
-    labels.className = 'rec-coverage-labels';
-    labels.innerHTML = '<span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>24</span>';
-    card.appendChild(labels);
 
     // Sum covered duration from the merged blocks already computed for the
     // coverage bar - the API does not expose a pre-computed duration field.
@@ -4372,9 +4408,10 @@ function renderRecordingsSummary(data, date) {
       actionsSpan.appendChild(playBtn);
       actionsSpan.appendChild(camLink);
 
-      row.appendChild(timeSpan);
-      row.appendChild(durSpan);
-      row.appendChild(sizeSpan);
+      var range = document.createElement('div');
+      range.className = 'rec-range';
+      range.append(timeSpan, durSpan, ' · ', sizeSpan);
+      row.appendChild(range);
       row.appendChild(actionsSpan);
       segList.appendChild(row);
     });
@@ -4386,7 +4423,7 @@ function renderRecordingsSummary(data, date) {
       toggle.setAttribute('aria-expanded', nowOpen ? 'true' : 'false');
     };
 
-    card.appendChild(toggle);
+    header.appendChild(toggle);
     card.appendChild(segList);
     cardsContainer.appendChild(card);
   });
@@ -4418,14 +4455,33 @@ function _mountInlinePlayerModal() {
       '</div>' +
       '<div class="inline-player-body">' +
         '<video id="inline-player-video" class="inline-player-video" controls playsinline></video>' +
+        '<div class="recording-transport"><button class="btn" data-skip="-10">Back 10s</button>' +
+        '<span id="recording-position"></span><button class="btn" data-skip="10">Forward 10s</button></div>' +
       '</div>' +
     '</div>';
   document.body.insertAdjacentHTML('beforeend', html);
   document.getElementById('inline-player-backdrop').addEventListener('click', closeInlinePlayer);
   document.getElementById('inline-player-close').addEventListener('click', closeInlinePlayer);
+  document.querySelectorAll('.recording-transport button').forEach(function(button) {
+    button.addEventListener('click', function() {
+      var video = el('inline-player-video');
+      var target = video.currentTime + Number(button.dataset.skip);
+      for (var i = 0; i < video.seekable.length; i++) {
+        if (video.currentTime >= video.seekable.start(i) && video.currentTime <= video.seekable.end(i)) {
+          video.currentTime = Math.max(video.seekable.start(i), Math.min(target, video.seekable.end(i)));
+          return;
+        }
+      }
+      el('recording-position').textContent = 'Seek unavailable';
+    });
+  });
 }
 
 function _cleanupInlinePlayerHls() {
+  if (nativePlaybackRequest) {
+    nativePlaybackRequest.abort();
+    nativePlaybackRequest = null;
+  }
   if (_inlinePlayerHls) {
     _inlinePlayerHls.destroy();
     _inlinePlayerHls = null;
@@ -4437,6 +4493,7 @@ function _cleanupInlinePlayerHls() {
     video.load();
     video.onerror = null;
     video.onloadedmetadata = null;
+    video.ontimeupdate = null;
   }
 }
 
@@ -4448,7 +4505,9 @@ function openInlinePlayer(cameraName, startIso, displayLabel) {
   // Update header labels
   var parts = (displayLabel || '').split(' · ');
   document.getElementById('inline-player-cam-label').textContent = parts[0] || humanizeName(cameraName);
-  document.getElementById('inline-player-time-label').textContent = parts[1] || '';
+  var label = el('inline-player-time-label');
+  label.textContent = 'From ' + new Date(startIso).toLocaleString();
+  el('recording-position').textContent = 'Gaps are skipped';
   var camLink = document.getElementById('inline-player-open-cam');
   if (camLink) camLink.href = '/camera.html?name=' + encodeURIComponent(cameraName) + '&t=' + encodeURIComponent(startIso);
 
@@ -4456,6 +4515,18 @@ function openInlinePlayer(cameraName, startIso, displayLabel) {
 
   var video = document.getElementById('inline-player-video');
   if (!video) return;
+  var nativeMap = [];
+  video.ontimeupdate = function() {
+    var time = _inlinePlayerHls && _inlinePlayerHls.playingDate;
+    if (!time && nativeMap.length) {
+      var wall = PBS.mediaTimeToWallTime(nativeMap, video.currentTime);
+      if (wall !== null) time = new Date(wall);
+    }
+    if (!time || !Number.isFinite(+time)) return;
+    label.textContent = time.toLocaleString();
+    camLink.href = '/camera.html?name=' + encodeURIComponent(cameraName) + '&t=' + encodeURIComponent(time.toISOString());
+    el('recording-position').textContent = 'Gaps are skipped';
+  };
 
   if (typeof Hls !== 'undefined' && Hls.isSupported()) {
     var hls = new Hls({
@@ -4482,7 +4553,11 @@ function openInlinePlayer(cameraName, startIso, displayLabel) {
       }
     });
   } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-    // Safari / iOS: native HLS
+    // Native HLS skips gaps. A start date alone cannot identify the current frame.
+    if (PBS) loadNativePlaybackClock(url, function(map) {
+      nativeMap = map;
+      if (video.ontimeupdate) video.ontimeupdate();
+    });
     video.src = url;
     video.autoplay = true;
     video.onerror = function() {
@@ -4654,6 +4729,9 @@ function updateThemeUI() {
   var meta = document.querySelector('meta[name="theme-color"]');
   var toggle = document.getElementById('theme-toggle');
 
+  document.querySelectorAll('[data-appearance]').forEach(function(button) {
+    button.setAttribute('aria-pressed', String(button.dataset.appearance === (isLight ? 'light' : 'dark')));
+  });
   if (iconDark) iconDark.style.display = isLight ? 'none' : '';
   if (iconLight) iconLight.style.display = isLight ? '' : 'none';
   if (meta) meta.setAttribute('content', isLight ? '#ffffff' : '#0a0e14');
@@ -4709,7 +4787,7 @@ function setConnStatus(status, detail) {
   if (!badge) return;
   if (status === 'degraded') {
     badge.setAttribute('role', 'button');
-    badge.setAttribute('title', (detail || 'Degraded') + ' — click for details');
+    badge.setAttribute('title', (detail || 'Degraded') + ' Click for details.');
     badge.dataset.connDegraded = '1';
   } else {
     badge.removeAttribute('role');
@@ -4753,6 +4831,17 @@ function buildHealthIssueList(data) {
       }
     }
   }
+  var cry = checks.cry_recognition || {};
+  Object.keys(cry).forEach(function(camera) {
+    var monitor = cry[camera];
+    if (!monitor || !['unavailable', 'unsupported', 'overloaded'].includes(monitor.state)) return;
+    var description = humanizeName(camera) + ' · Cry recognition ' + monitor.state + '.';
+    issues.push(monitor.reason ? description + ' ' + monitor.reason : description);
+  });
+  var audio = checks.recording_audio_errors || {};
+  Object.keys(audio).forEach(function(camera) {
+    issues.push(humanizeName(camera) + ' · Recording audio error. ' + audio[camera]);
+  });
   if (checks.database === 'error') issues.push('Database is in error state. Check logs.');
   if (checks.detection && checks.detection.state === 'disabled') {
     issues.push('Object detection disabled: ' + (checks.detection.reason || 'codec not available') + '.');
@@ -4760,10 +4849,19 @@ function buildHealthIssueList(data) {
   return issues.length ? issues : ['System is degraded but no specific cause was identified.'];
 }
 
+function renderHealthIssues(list, issues) {
+  list.replaceChildren();
+  issues.forEach(function(issue) {
+    var row = document.createElement('li');
+    row.textContent = issue;
+    list.appendChild(row);
+  });
+  list.hidden = !issues.length;
+}
+
 function showHealthDetailPopover(anchor) {
-  // Close any existing popover
   var existing = document.getElementById('health-detail-popover');
-  if (existing) { existing.remove(); return; }
+  if (existing) { existing.querySelector('.health-detail-close').click(); return; }
 
   var pop = document.createElement('div');
   pop.id = 'health-detail-popover';
@@ -4778,16 +4876,13 @@ function showHealthDetailPopover(anchor) {
     + '<button class="btn btn-icon btn-ghost health-detail-close" aria-label="Close" style="margin-left:auto">'
     + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'
     + '</button></div>'
-    + '<ul class="health-detail-issues">';
-  issues.forEach(function(iss) {
-    html += '<li>' + iss.replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</li>';
-  });
-  html += '</ul>'
+    + '<ul class="health-detail-issues"></ul>'
     + '<div class="health-detail-actions">'
-    + '<a href="/settings.html#storage-card" class="btn btn-sm btn-ghost" style="text-decoration:none">View storage settings</a>'
+    + '<a href="/settings.html" class="btn btn-sm btn-ghost">System health</a>'
     + '<button class="btn btn-sm btn-ghost health-detail-refresh">Refresh</button>'
     + '</div>';
   pop.innerHTML = html;
+  renderHealthIssues(pop.querySelector('ul'), issues);
   document.body.appendChild(pop);
 
   // Position below the anchor
@@ -4795,29 +4890,44 @@ function showHealthDetailPopover(anchor) {
   pop.style.top = (rect.bottom + 6 + window.scrollY) + 'px';
   pop.style.right = (window.innerWidth - rect.right) + 'px';
 
-  pop.querySelector('.health-detail-close').addEventListener('click', function() { pop.remove(); });
-  pop.querySelector('.health-detail-refresh').addEventListener('click', function() {
+  function closeDetails() {
+    document.removeEventListener('click', outside);
+    document.removeEventListener('keydown', onKey, true);
     pop.remove();
-    fetch('/api/health').then(function(r) { return r.json(); }).then(function(data) {
+    anchor.removeAttribute('aria-expanded');
+  }
+  function dismiss() {
+    closeDetails();
+    anchor.focus();
+  }
+  function outside(e) {
+    if (!pop.contains(e.target) && !anchor.contains(e.target)) closeDetails();
+  }
+  function onKey(e) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    dismiss();
+  }
+  anchor.setAttribute('aria-expanded', 'true');
+  document.addEventListener('click', outside);
+  document.addEventListener('keydown', onKey, true);
+  var closeButton = pop.querySelector('.health-detail-close');
+  closeButton.addEventListener('click', dismiss);
+  closeButton.focus({ preventScroll: true });
+  pop.querySelector('.health-detail-refresh').addEventListener('click', function() {
+    dismiss();
+    fetch('/api/health').then(readJSONResponse).then(function(data) {
+      if (!data || !['ok', 'degraded'].includes(data.status)) throw new Error('Missing health status');
       _lastHealthData = data;
       updateConnectionHealth(data);
-      if (data.status !== 'degraded') {
+      if (data.status === 'ok') {
         toast('All systems operational');
       } else {
         showHealthDetailPopover(anchor);
       }
     }).catch(function() { toast('Health check failed', 'error'); });
   });
-
-  // Close on outside click
-  setTimeout(function() {
-    document.addEventListener('click', function dismissPop(e) {
-      if (!pop.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) {
-        pop.remove();
-        document.removeEventListener('click', dismissPop);
-      }
-    });
-  }, 50);
 }
 
 function showHtmxFallback(target) {
@@ -4882,30 +4992,18 @@ document.addEventListener('htmx:afterRequest', function(e) {
 var _lastHealthData = null;
 
 function updateConnectionHealth(data) {
+  var issues = data.status === 'degraded' ? buildHealthIssueList(data) : [];
+  var summary = el('system-issues');
+  if (summary) renderHealthIssues(summary, issues);
+  var pop = el('health-detail-popover');
+  if (pop) {
+    if (!issues.length) pop.querySelector('.health-detail-close').click();
+    else renderHealthIssues(pop.querySelector('ul'), issues);
+  }
   if (data.status !== 'degraded') {
     setConnHealth('ok', '');
     return;
   }
-  var issues = [];
-  var checks = data.checks || {};
-  var storage = checks.storage || {};
-  if (checks.mqtt === 'disconnected') issues.push('MQTT disconnected');
-  if (storage.disk_low) issues.push('Disk space critically low');
-  if (storage.recording_paused) issues.push('Recording paused');
-  if (storage.projection) {
-    var proj = storage.projection;
-    if (proj.status === 'insufficient' || proj.status === 'critical') {
-      if (proj.headroom_bytes < 0) {
-        issues.push('Storage projection negative — recordings will be evicted soon');
-      } else {
-        issues.push('Storage projected to fill soon (' + proj.status + ')');
-      }
-    } else if (proj.status === 'warning') {
-      issues.push('Storage usage high (' + proj.status + ')');
-    }
-  }
-  if (checks.database === 'error') issues.push('Database error');
-  if (checks.detection && checks.detection.state === 'disabled') issues.push('Detection disabled: ' + (checks.detection.reason || 'codec unavailable'));
   setConnHealth('degraded', issues.length === 1 ? issues[0] : 'Degraded (' + issues.length + ' issues)');
 }
 
@@ -5029,6 +5127,7 @@ function updateCamLastSeen(card, state, tsStr) {
 function refreshGridActivity() {
   var grid = el('camera-grid');
   if (!grid || grid.style.display === 'none') return;
+  loadRecentActivity();
   fetch('/partials/camera-grid')
     .then(function(r) { return r.ok ? r.text() : null; })
     .then(function(html) {
@@ -5317,7 +5416,62 @@ function setDashboardDensity(density) {
   localStorage.setItem('dashboard:density', density);
 }
 
+function loadRecentActivity() {
+  var cards = el('recent-cards');
+  if (!cards || cards.getAttribute('aria-busy') === 'true') return;
+  var start = new Date();
+  start.setHours(0, 0, 0, 0);
+  cards.setAttribute('aria-busy', 'true');
+  fetch('/partials/activities-gallery?limit=5&after=' + encodeURIComponent(start.toISOString()))
+    .then(function(response) {
+      if (!response.ok) throw new Error('Activity unavailable');
+      return response.text();
+    }).then(function(markup) {
+      var temp = document.createElement('template');
+      temp.innerHTML = markup;
+      var items = Array.from(temp.content.querySelectorAll('.activity-card')).slice(0, 5);
+      if (!cards.contains(document.activeElement)) {
+        cards.replaceChildren(...items);
+        localizeTimeElements(cards);
+        if (!items.length) cards.textContent = 'No activity today';
+      }
+    }).catch(function() {
+      cards.textContent = 'Activity unavailable';
+    }).finally(function() {
+      cards.removeAttribute('aria-busy');
+      el('recent-activity').hidden = el('camera-grid').style.display === 'none';
+    });
+}
+
+function applyCameraPin() {
+  var grid = el('camera-grid');
+  if (!grid) return;
+  var name = localStorage.getItem('dashboard:pin');
+  var cards = Array.from(grid.querySelectorAll('.cam-card'));
+  var preferred = cards.find(function(card) { return card.dataset.cameraName === name; });
+  cards.forEach(function(card) {
+    var pin = card.querySelector('.cam-pin');
+    if (!pin) return;
+    card.classList.toggle('featured', card === (preferred || cards[0]));
+    pin.setAttribute('aria-pressed', String(card === preferred));
+    pin.title = card === preferred ? 'Unpin camera' : 'Pin this camera';
+  });
+}
+
 function initDashboardDensity() {
+  var grid = el('camera-grid');
+  if (!grid) return;
+  loadRecentActivity();
+  grid.addEventListener('click', function(event) {
+    var pin = event.target.closest('.cam-pin');
+    if (!pin) return;
+    if (pin.getAttribute('aria-pressed') === 'true') localStorage.removeItem('dashboard:pin');
+    else localStorage.setItem('dashboard:pin', pin.closest('.cam-card').dataset.cameraName);
+    setDashboardDensity('default');
+    applyCameraPin();
+  });
+  document.addEventListener('htmx:load', applyCameraPin);
+  applyCameraPin();
   var saved = localStorage.getItem('dashboard:density') || 'default';
   setDashboardDensity(saved);
 }
@@ -5515,7 +5669,7 @@ var SHORTCUT_SECTIONS = {
     title: 'Navigation',
     rows: [
       ['Cameras', ['Ctrl', '1']],
-      ['Events', ['Ctrl', '2']],
+      ['Activity', ['Ctrl', '2']],
       ['Recordings', ['Ctrl', '3']],
       ['Recognition', ['Ctrl', '4']],
       ['System', ['Ctrl', '5']],
@@ -5587,6 +5741,8 @@ function buildShortcutModal(sectionKeys) {
     '<button class="btn btn-icon btn-ghost" data-action-click="closeShortcutModal()" aria-label="Close">' +
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>' +
     '</button></div>' +
+    '<input type="search" class="form-input" id="command-search" aria-label="Find a command" placeholder="Find a command">' +
+    '<p id="command-empty" hidden>No matching commands</p>' +
     '<div class="shortcut-modal-body">' + groups + '</div></div>';
 }
 
@@ -5601,6 +5757,19 @@ function mountShortcutModal() {
   wrapper.innerHTML = html;
   while (wrapper.firstChild) document.body.appendChild(wrapper.firstChild);
   initializeManagedDialogs(document);
+  el('command-search').addEventListener('input', function() {
+    var query = this.value.trim().toLowerCase();
+    var found = false;
+    document.querySelectorAll('#shortcut-modal .shortcut-group').forEach(function(group) {
+      var matches = false;
+      group.querySelectorAll('.shortcut-row').forEach(function(row) {
+        row.hidden = !(group.querySelector('h3').textContent + ' ' + row.textContent).toLowerCase().includes(query);
+        if (!row.hidden) matches = found = true;
+      });
+      group.hidden = !matches;
+    });
+    el('command-empty').hidden = found;
+  });
 }
 
 mountShortcutModal();
@@ -5613,14 +5782,40 @@ function mountShortcutTrigger() {
   button.type = 'button';
   button.id = 'shortcut-trigger';
   button.className = 'btn btn-icon btn-ghost shortcut-trigger';
-  button.setAttribute('data-action-click', 'toggleShortcutModal()');
+  button.addEventListener('click', function() {
+    button.focus({preventScroll: true});
+    toggleShortcutModal();
+  });
   button.setAttribute('aria-label', 'Keyboard shortcuts');
   button.setAttribute('title', 'Keyboard shortcuts (?)');
-  button.innerHTML = '<span aria-hidden="true">?</span>';
+  button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">' +
+    '<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M5 10h2m2 0h2m2 0h2m2 0h2M8 14h8"/></svg>';
   themeToggle.insertAdjacentElement('afterend', button);
 }
 
 mountShortcutTrigger();
+
+// Keep every system destination reachable at narrow widths without
+// scrolling a partially visible tab into view.
+function mountSettingsSelect() {
+  var nav = el('settings-nav');
+  if (!nav) return;
+  var select = document.createElement('select');
+  select.setAttribute('aria-label', 'System section');
+  select.className = 'form-input';
+  nav.querySelectorAll('a.settings-tab').forEach(function(link) {
+    select.add(new Option(link.textContent.trim(), link.href));
+  });
+  function sync() {
+    var current = nav.querySelector('a.active');
+    if (current) select.value = current.href;
+  }
+  select.onchange = function() { location.href = select.value; };
+  nav.append(select);
+  sync();
+  window.addEventListener('hashchange', sync);
+}
+document.addEventListener('DOMContentLoaded', mountSettingsSelect);
 
 function toggleShortcutModal() {
   var backdrop = el('shortcut-backdrop');
@@ -5640,7 +5835,10 @@ function openShortcutModal() {
   var modal = el('shortcut-modal');
   if (!backdrop || !modal) return;
 
-  openManagedDialog(modal, backdrop, modal.querySelector('button'));
+  var search = el('command-search');
+  search.value = '';
+  search.dispatchEvent(new Event('input'));
+  openManagedDialog(modal, backdrop, search);
 }
 
 function closeShortcutModal() {
@@ -5670,6 +5868,16 @@ function openAccountModal() {
   var modal = el('account-modal');
   if (!backdrop || !modal) return;
 
+  if (!modal.querySelector('.appearance')) {
+    var appearance = document.createElement('div');
+    appearance.className = 'appearance';
+    appearance.innerHTML = '<span>Appearance</span><button class="btn" data-appearance="dark">Dark</button><button class="btn" data-appearance="light">Light</button>';
+    appearance.addEventListener('click', function(e) {
+      if (e.target.getAttribute('aria-pressed') === 'false') toggleTheme();
+    });
+    el('account-logout-btn').before(appearance);
+    updateThemeUI();
+  }
   fetch('/api/auth/me').then(function(resp) {
     if (!resp.ok) return;
     return resp.json();
@@ -5810,6 +6018,38 @@ function restoreStageRatio(cameraName) {
 
 function initCameraStage(cameraName) {
   railState.camera = cameraName;
+  fetch('/api/cameras').then(function(response) {
+    if (response.ok) return response.json();
+  }).then(function(data) {
+    if (!data || !Array.isArray(data.items)) return;
+    var links = el('camera-links');
+    data.items.forEach(function(cam) {
+      if (cam.name === cameraName) return;
+      var link = document.createElement('a');
+      link.href = '/camera.html?name=' + encodeURIComponent(cam.name);
+      var image = document.createElement('img');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.onerror = function() { image.hidden = true; };
+      image.src = '/api/cameras/' + encodeURIComponent(cam.name) + '/snapshot';
+      var title = document.createElement('span');
+      title.textContent = humanizeName(cam.name);
+      var status = document.createElement('small');
+      status.textContent = cam.stopped ? 'Stopped' : cam.online ? 'Online' : cam.sleeping ? 'Sleeping' : 'Offline';
+      title.append(status);
+      function linkToMoment() {
+        var time = playbackMode && playbackWallTime(el('live-video'));
+        link.href = '/camera.html?name=' + encodeURIComponent(cam.name);
+        if (time && Number.isFinite(+time)) link.href += '&t=' + encodeURIComponent(time.toISOString());
+      }
+      link.addEventListener('click', linkToMoment);
+      link.addEventListener('contextmenu', linkToMoment);
+      link.addEventListener('auxclick', linkToMoment);
+      link.append(image, title);
+      links.append(link);
+    });
+    el('switch-camera').hidden = !links.children.length;
+  }).catch(function() { el('switch-camera').hidden = true; });
   restoreStageRatio(cameraName);
 
   var video = el('live-video');
@@ -6768,8 +7008,11 @@ function reloadEvents() {
   if (typeof window.syncEventsURL === 'function') window.syncEventsURL(params);
   if (typeof window.updateEventsFilterUI === 'function') window.updateEventsFilterUI();
 
-  // Show skeleton cards while new results load to avoid a blank flash.
-  gallery.innerHTML = buildEventSkeletonHTML();
+  if (!gallery.querySelector('.event-card')) gallery.innerHTML = buildEventSkeletonHTML();
+  if (el('apply-filters')) {
+    el('apply-filters').disabled = true;
+    el('apply-filters').textContent = 'Checking…';
+  }
 
   gallery.setAttribute('hx-get', url);
   htmx.ajax('GET', url, { target: '#events-gallery', swap: 'innerHTML' });
@@ -7873,9 +8116,16 @@ function renderZoneOverlay() {
   // Re-add draw rect if active
   if (drawRect) svg.appendChild(drawRect);
 
-  zoneData.forEach(function(z) {
+  svg.parentElement.querySelectorAll('.zone-handle, .zone-caption').forEach(function(node) { node.remove(); });
+  var zones = zoneData.slice();
+  if (!zoneEditing && !zoneDrawing && !el('zone-form').classList.contains('hidden')) {
+    zones.push({ name: '', points: JSON.parse(el('zone-form').dataset.points), enabled: true });
+  }
+  zones.forEach(function(z) {
     var colors = zoneColor(z);
     var points = z.points || zoneRectPoints(z.x1 || 0, z.y1 || 0, z.x2 || 0, z.y2 || 0);
+    var editing = !zoneDrawing && (zoneEditing === z.name || !z.name);
+    if (editing) points = JSON.parse(el('zone-form').dataset.points);
     var bounds = zoneBounds(points);
 
     var polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
@@ -7883,6 +8133,7 @@ function renderZoneOverlay() {
     polygon.setAttribute('fill', colors.fill);
     polygon.setAttribute('stroke', colors.stroke);
     polygon.setAttribute('stroke-width', '2');
+    polygon.setAttribute('vector-effect', 'non-scaling-stroke');
     polygon.classList.add('zone-rect');
     polygon.dataset.zoneName = z.name;
     if (zoneEditing === z.name) polygon.classList.add('selected');
@@ -7894,13 +8145,52 @@ function renderZoneOverlay() {
 
     svg.appendChild(polygon);
 
-    // Label text
-    var text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    text.setAttribute('x', (bounds.x1 * 100) + 0.5);
-    text.setAttribute('y', (bounds.y1 * 100) + 4);
-    text.classList.add('zone-label-text');
-    text.textContent = z.name;
-    svg.appendChild(text);
+    var caption = document.createElement('span');
+    caption.className = 'zone-caption';
+    caption.textContent = z.name || 'New zone';
+    function positionCaption() {
+      bounds = zoneBounds(points);
+      caption.style.left = Math.min(75, bounds.x1 * 100) + '%';
+      caption.style.top = 'max(0px, calc(' + bounds.y1 * 100 + '% - 24px))';
+    }
+    positionCaption();
+    svg.parentElement.append(caption);
+    if (!editing) return;
+    points.forEach(function(point, index) {
+      var handle = document.createElement('button');
+      handle.className = 'zone-handle';
+      handle.type = 'button';
+      function position() {
+        handle.style.left = point[0] * 100 + '%';
+        handle.style.top = point[1] * 100 + '%';
+        handle.setAttribute('aria-label', 'Corner ' + (index + 1) + ', ' +
+          (point[0] * 100).toFixed(1) + '% across, ' + (point[1] * 100).toFixed(1) + '% down');
+      }
+      function move(x, y) {
+        point[0] = Math.min(1, Math.max(0, x));
+        point[1] = Math.min(1, Math.max(0, y));
+        el('zone-form').dataset.points = JSON.stringify(points);
+        polygon.setAttribute('points', zoneSvgPoints(points));
+        position();
+        positionCaption();
+      }
+      handle.onpointerdown = function(e) { handle.setPointerCapture(e.pointerId); };
+      handle.onpointermove = function(e) {
+        if (!handle.hasPointerCapture(e.pointerId)) return;
+        var pos = svgEventToPercent(e);
+        move(pos.x / 100, pos.y / 100);
+      };
+      handle.onkeydown = function(e) {
+        var offset = { ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1] }[e.key];
+        if (!offset) return;
+        e.preventDefault();
+        e.stopPropagation();
+        var step = e.shiftKey ? 0.01 : 0.001;
+        move(point[0] + offset[0] * step, point[1] + offset[1] * step);
+      };
+      position();
+      svg.parentElement.append(handle);
+    });
   });
 }
 
@@ -8131,7 +8421,6 @@ function zoneSelect(name) {
   if (!z) return;
   zoneEditing = name;
   showZoneForm(z);
-  renderZoneOverlay();
   loadZonePresence(z);
 }
 
@@ -8157,6 +8446,7 @@ function showZoneForm(z) {
 
   // Name field: editable only for new zones
   el('zone-name').readOnly = !!zoneEditing;
+  renderZoneOverlay();
 }
 
 function hideZoneForm() {
@@ -8581,6 +8871,10 @@ function _acSanitizeName(s) {
 
 function acSelect(i) {
   _ac.selected = _ac.discovered[i];
+  var summary = el('addcam-selected');
+  summary.hidden = false;
+  summary.innerHTML = el('addcam-list').children[i].innerHTML;
+  _acWireThumb(summary.querySelector('img'));
   _ac.manual = false;
   el('addcam-manual-urls').hidden = true;
   el('addcam-creds').hidden = false;
@@ -8591,6 +8885,7 @@ function acSelect(i) {
 }
 
 function acManual() {
+  el('addcam-selected').hidden = true;
   _ac.selected = null;
   _ac.manual = true;
   el('addcam-manual-urls').hidden = false;
@@ -8607,9 +8902,15 @@ function acBackToList() {
   if (_ac.discovered.length > 0) { _acStep('list'); } else { _acStep('scan'); acRescan(); }
 }
 
+var verifyGeneration = 0;
+document.querySelectorAll('#addcam-name, #addcam-creds input, #addcam-manual-urls input').forEach(function(field) {
+  field.addEventListener('input', _acResetVerify);
+});
+
 function _acResetVerify() {
+  verifyGeneration++;
   _ac.verified = null;
-  el('addcam-verify').innerHTML = '';
+  el('addcam-verify').textContent = 'Verify the connection before saving this camera.';
   el('addcam-name-error').textContent = '';
   el('addcam-save').disabled = true;
 }
@@ -8635,6 +8936,8 @@ function _acTestRtsp(url) {
 }
 
 function acVerify() {
+  _acResetVerify();
+  var generation = verifyGeneration;
   var name = el('addcam-name').value.trim();
   el('addcam-name-error').textContent = '';
   if (!name) { el('addcam-name-error').textContent = 'Name is required'; return; }
@@ -8646,8 +8949,8 @@ function acVerify() {
   if (_ac.manual) {
     var url = el('addcam-url').value.trim();
     if (!url) { verify.innerHTML = '<div class="addcam-error">RTSP URL is required</div>'; return; }
-    _acTestRtsp(url).then(function(res) { _acHandleVerify(res, url); })
-      .catch(function() { verify.innerHTML = '<div class="addcam-error">Verification failed</div>'; });
+    _acTestRtsp(url).then(function(res) { if (generation === verifyGeneration) _acHandleVerify(res, url); })
+      .catch(function() { if (generation === verifyGeneration) verify.innerHTML = '<div class="addcam-error">Verification failed</div>'; });
     return;
   }
 
@@ -8661,6 +8964,7 @@ function acVerify() {
       password: el('addcam-pass').value
     })
   }).then(function(r) { return r.json(); }).then(function(data) {
+    if (generation !== verifyGeneration) return;
     var result = data && data.results && data.results[0];
     if (!result || result.status !== 'ok' || !result.streams || !result.streams.length) {
       verify.innerHTML = '<div class="addcam-error">' + _acEsc((result && result.error) || 'Could not connect with those credentials') + '</div>';
@@ -8671,9 +8975,9 @@ function acVerify() {
     _ac._mainUrl = main.url;
     _ac._subUrl = sub ? sub.url : '';
     _ac._thumb = result.thumbnail || ''; // probe generates this; reliable here
-    _acTestRtsp(main.url).then(function(res) { _acHandleVerify(res, main.url); })
-      .catch(function() { verify.innerHTML = '<div class="addcam-error">Stream verification failed</div>'; });
-  }).catch(function() { verify.innerHTML = '<div class="addcam-error">Probe failed</div>'; });
+    _acTestRtsp(main.url).then(function(res) { if (generation === verifyGeneration) _acHandleVerify(res, main.url); })
+      .catch(function() { if (generation === verifyGeneration) verify.innerHTML = '<div class="addcam-error">Stream verification failed</div>'; });
+  }).catch(function() { if (generation === verifyGeneration) verify.innerHTML = '<div class="addcam-error">Probe failed</div>'; });
 }
 
 function _acHandleVerify(res, recordUrl) {
@@ -8735,6 +9039,10 @@ function acAddAnother() { openAddCameraModal(); }
 // Repurpose the empty-state CTAs (previously toast stubs) to the real modal.
 function startDiscovery() { openAddCameraModal(); }
 function showAddManual() { openAddCameraModal(); acManual(); }
+if (el('add-camera-modal') && location.hash === '#add-manually') {
+  history.replaceState(null, '', location.pathname + location.search);
+  showAddManual();
+}
 
 // Modal a11y: Escape closes; focus trap while open.
 document.addEventListener('keydown', function(e) {

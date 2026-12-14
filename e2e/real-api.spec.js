@@ -242,3 +242,43 @@ test('a silent MSE connection recovers after the last buffered picture', async (
   await expect(page.locator('#stream-connecting')).toBeHidden();
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
 });
+
+test('event evidence and values fit a phone before playback', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto('/event.html?id=browser-event');
+  await expect(page.locator('#play-overlay')).toBeVisible();
+  for (const selector of ['.event-media', '.event-sidebar', '.meta-row .val']) {
+    const right = await page.locator(selector).evaluateAll(nodes =>
+      Math.max(...nodes.map(node => node.getBoundingClientRect().right)));
+    expect(right, selector).toBeGreaterThan(0);
+    expect(right, selector).toBeLessThanOrEqual(390);
+  }
+});
+
+test('compact camera actions stay clear of status and captions at 320px', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await signIn(page);
+  await page.locator('#dashboard-density-select').selectOption('compact');
+  const tile = page.locator('#camera-grid .cam-card').first();
+  await expect(tile.locator('.cam-pin')).toBeVisible();
+  const bounds = await tile.evaluate(card => {
+    const rect = selector => card.querySelector(selector).getBoundingClientRect();
+    const pin = rect('.cam-pin');
+    const toggle = rect('.cam-toggle-btn');
+    const badge = rect('.cam-live-badge');
+    const name = rect('.cam-name');
+    return {
+      width: card.offsetWidth,
+      statusClear: badge.right <= pin.left || badge.top >= Math.max(pin.bottom, toggle.bottom),
+      captionClear: name.top >= Math.max(pin.bottom, toggle.bottom)
+    };
+  });
+  expect(bounds.width).toBeLessThan(160);
+  expect(bounds.statusClear).toBe(true);
+  expect(bounds.captionClear).toBe(true);
+  await tile.locator('.cam-pin').click();
+  await expect(tile.locator('.cam-pin')).toHaveAttribute('aria-pressed', 'true');
+  await page.reload();
+  await expect(tile.locator('.cam-pin')).toHaveAttribute('aria-pressed', 'true');
+});

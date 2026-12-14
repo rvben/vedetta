@@ -30,6 +30,9 @@ var cameraGridTmpl = template.Must(template.New("grid").Parse(`{{range .}}<div c
     <div class="cam-live-badge">
       {{if .Stopped}}<span class="cam-live-dot stopped"></span>STOPPED{{else if .Online}}<span class="cam-live-dot"></span>LIVE{{else if .Sleeping}}<span class="cam-live-dot sleeping"></span>SLEEPING{{else}}<span class="cam-live-dot offline"></span>OFFLINE{{end}}
     </div>
+    <button class="cam-pin" type="button" aria-label="Pin {{.DisplayName}}" aria-pressed="false" title="Pin this camera">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 3l6 6-3 1-4 5-1 5-9-9 5-1 5-4zM9 15l-6 6"/></svg>
+    </button>
     <button class="cam-toggle-btn" data-action-click="event.stopPropagation(); toggleCamera('{{.Name}}', {{.Stopped}}, this)" title="{{if .Stopped}}Start camera{{else}}Stop camera{{end}}" aria-label="{{if .Stopped}}Start{{else}}Stop{{end}} {{.DisplayName}}">
       {{if .Stopped}}<svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>{{else}}<svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>{{end}}
     </button>
@@ -80,24 +83,23 @@ var activitiesGalleryTmpl = template.Must(template.New("activities").Funcs(parti
 
 var activityDetailTmpl = template.Must(template.New("activity-detail").Funcs(partialFuncs).Funcs(activityFuncs).Funcs(activityEvidenceURLPlaceholder).Parse(
 	`{{$activity := .}}<div class="activity-detail-root" data-activity-id="{{.ID}}" data-activity-state="{{.State}}" data-activity-camera="{{.CameraName}}" data-activity-camera-name="{{displayName .CameraName}}" data-activity-time="{{.StartTime.UTC.Format "2006-01-02T15:04:05Z"}}">` +
-		`<div class="page-header activity-page-header"><div><h1>{{activityTitle .}}</h1><p>{{displayName .CameraName}} · {{formatTime .StartTime}}</p><span class="activity-detail-state {{.State}}">{{activityStateLabel .State}}{{if eq .State "open"}} · updates as evidence arrives{{end}}</span></div>` +
+		`<div class="page-header activity-page-header"><div><h1>{{activityTitle .}} at {{displayName .CameraName}}</h1><p>{{formatTime .StartTime}} · {{activityDuration .}}</p><span class="activity-detail-state {{.State}}">{{activityStateLabel .State}}{{if eq .State "open"}} · updates as evidence arrives{{end}}</span></div>` +
 		`<a class="btn btn-secondary" href="/events.html">Back to Activity</a></div>` +
 		`<div class="activity-review-layout"><section class="activity-primary" aria-label="Primary evidence">` +
 		`<div class="activity-primary-media">{{if .PrimaryEvent.ClipAvailable}}<video controls preload="metadata" poster="/api/events/{{.PrimaryEvent.ID}}/snapshot"><source src="/api/events/{{.PrimaryEvent.ID}}/clip" type="video/mp4"></video>` +
 		`{{else if .PrimaryEvent.SnapshotAvailable}}<img src="/api/events/{{.PrimaryEvent.ID}}/snapshot" alt="{{activityTitle .}} at {{displayName .CameraName}}">` +
 		`{{else}}<img src="/api/cameras/{{.CameraName}}/snapshot" alt="Current view of {{displayName .CameraName}}">{{end}}</div>` +
 		`<div class="activity-summary" aria-label="Activity summary">` +
-		`<div><span>When</span><strong>{{formatTime .StartTime}}</strong></div><div><span>Camera</span><strong>{{displayName .CameraName}}</strong></div>` +
-		`<div><span>Status</span><strong>{{activityStateLabel .State}}</strong></div><div><span>Duration</span><strong>{{activityDuration .}}</strong></div><div><span>Evidence</span><strong>{{.EventCount}} {{if eq .EventCount 1}}event{{else}}events{{end}}</strong></div>` +
+		`<div><span>Evidence</span><strong>{{.EventCount}} {{if eq .EventCount 1}}event{{else}}events{{end}}</strong></div>` +
 		`{{with activityFacets .Zones}}<div><span>Zones</span><strong>{{.}}</strong></div>{{end}}` +
 		`{{with activityFacets .Labels}}<div><span>Detected</span><strong>{{.}}</strong></div>{{end}}</div></section>` +
 		`<aside class="activity-evidence" aria-labelledby="evidence-title"><div class="activity-evidence-heading"><h2 id="evidence-title">Evidence</h2><p>Every detection included in this activity.</p></div>` +
-		`<div class="activity-grouping"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M12 11v5m0-8v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><div><strong>Why these belong together</strong><span>{{.Grouping.Explanation}}</span></div></div>` +
 		`<div class="activity-evidence-list">{{range .Events}}<div class="activity-evidence-row"><a class="activity-evidence-item" href="{{activityEvidenceURL .ID}}">` +
 		`<div class="activity-evidence-thumb">{{if .SnapshotAvailable}}<img src="/api/events/{{.ID}}/snapshot?width=480" alt="{{displayName .Label}} evidence">{{else}}<span aria-hidden="true"></span>{{end}}</div>` +
 		`<div><strong>{{if .SubLabel}}{{.SubLabel}}{{else}}{{displayName .Label}}{{end}}</strong><span>{{formatClock .Timestamp}}{{with .ZoneName}} · {{displayName .}}{{end}}</span></div>` +
 		`<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m9 18 6-6-6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></a>` +
 		`<button class="btn btn-ghost activity-evidence-correction" type="button" data-activity-evidence-action="exclude" data-event-id="{{.ID}}" aria-label="Exclude {{displayName .Label}} evidence from this activity" title="{{if eq $activity.EventCount 1}}An Activity must keep at least one evidence event{{else}}Keep the raw event, but remove it from this Activity{{end}}" {{if eq $activity.EventCount 1}}disabled{{end}}>Exclude</button></div>{{end}}</div>` +
+		`<div class="activity-grouping"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.75"/><path d="M12 11v5m0-8v.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><div><strong>Why these belong together</strong><span>{{.Grouping.Explanation}}</span></div></div>` +
 		`{{with .ExcludedEvidence}}<section class="activity-excluded" aria-labelledby="excluded-evidence-title"><div class="activity-excluded-heading"><h3 id="excluded-evidence-title">Excluded evidence</h3><p>Kept as raw evidence and available to restore.</p></div><div class="activity-excluded-list">{{range .}}<div class="activity-evidence-row is-excluded"><a class="activity-evidence-item" href="{{activityEvidenceURL .Event.ID}}">` +
 		`<div class="activity-evidence-thumb">{{if .Event.SnapshotAvailable}}<img src="/api/events/{{.Event.ID}}/snapshot?width=480" alt="Excluded {{displayName .Event.Label}} evidence">{{else}}<span aria-hidden="true"></span>{{end}}</div>` +
 		`<div><strong>{{if .Event.SubLabel}}{{.Event.SubLabel}}{{else}}{{displayName .Event.Label}}{{end}}</strong><span>{{.Reason}} · by {{.Actor}}</span></div>` +

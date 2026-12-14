@@ -3146,6 +3146,9 @@ components:
       type: object
       required: [name, online, has_motion, ptz, sleeping, stopped]
       properties:
+        doorbell:
+          type: boolean
+          description: The camera is configured as a doorbell.
         cry:
           $ref: "#/components/schemas/CryRecognitionStatus"
         name:

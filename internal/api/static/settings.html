@@ -80,7 +80,7 @@
     </a>
     <div class="topnav-links">
       <a href="/" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="topnav-link active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -95,19 +95,14 @@
 
   <main class="page settings-page" id="main" tabindex="-1">
     <div class="page-header">
-      <h1>Settings</h1>
+      <h1>System</h1>
     </div>
-
-    <nav class="section-nav" aria-label="System views">
-      <a class="section-nav-link" href="/settings.html" aria-current="page">Settings</a>
-      <a class="section-nav-link" href="/storage.html">Storage</a>
-    </nav>
 
     <div class="settings-layout">
       <nav class="settings-sidebar" aria-label="Settings sections" id="settings-nav">
         <a href="#system" class="settings-tab" data-section="system">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
-          System
+          System health
         </a>
         <a href="#detection" class="settings-tab" data-section="detection">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -121,6 +116,9 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
           Connections
         </a>
+        <a href="/storage.html" class="settings-tab">Storage</a>
+        <a href="/storage.html#maintenance" class="settings-tab">Maintenance</a>
+        <a href="#account" class="settings-tab" data-section="account">Password &amp; updates</a>
       </nav>
 
       <div class="settings-content">
@@ -128,9 +126,10 @@
         <!-- ─── System ─── -->
         <section class="settings-panel" data-section="system" data-settings-group="system">
           <header class="settings-panel-header">
-            <h2>System</h2>
-            <p>Live status of the recorder, cameras, codecs, and storage. Refreshes every 10 seconds.</p>
+            <h2>System health</h2>
+            <p>Camera status refreshes every 10 seconds. Health checks run every 30 seconds.</p>
           </header>
+          <ul id="system-issues" class="health-detail-issues" aria-live="polite" hidden></ul>
           <div class="system-grid"
                id="system-grid"
                hx-get="/partials/system"
@@ -147,18 +146,19 @@
         <section class="settings-panel" data-section="detection" data-settings-group="detection" hidden>
           <header class="settings-panel-header">
             <h2>Detection</h2>
-            <p>Tune YOLO inference confidence and pick which object classes generate events. Changes apply immediately — no restart needed.</p>
+            <p>Choose what triggers an event. Changes apply immediately.</p>
           </header>
           <form id="detect-form" class="settings-form">
             <div class="form-field">
-              <label for="detect-threshold" class="form-field-label">Score threshold <span class="form-meta" id="detect-threshold-val">0.50</span></label>
-              <input type="range" id="detect-threshold" min="0.05" max="1.0" step="0.05" value="0.5"
+              <label for="detect-threshold" class="form-field-label">Minimum confidence <span class="form-meta" id="detect-threshold-val">0.50</span></label>
+              <input type="range" id="detect-threshold" min="0.05" max="1.0" step="any" value="0.5"
                 aria-valuemin="0.05" aria-valuemax="1.0" aria-valuenow="0.5">
-              <p class="form-help">Minimum confidence required for an object to be detected. Higher values reduce false positives.</p>
+              <p class="form-help">Higher scores require a closer match. A stricter cutoff can miss objects.</p>
+              <div id="detection-sample" hidden></div>
             </div>
             <div class="form-field">
               <div role="group" aria-labelledby="detect-labels-heading">
-                <span id="detect-labels-heading" class="form-field-label">Object classes</span>
+                <span id="detect-labels-heading" class="form-field-label">Object classes <span id="class-count"></span></span>
                 <div id="detect-labels" class="checkbox-grid"></div>
               </div>
               <p class="form-help">Only the selected classes will fire events and notifications.</p>
@@ -193,6 +193,11 @@
                 <label for="rec-event-retain">Event clip retention (days)</label>
                 <input type="number" id="rec-event-retain" min="1" class="form-input">
               </div>
+            </div>
+            <div class="clip-preview">
+              <h3>Event timing</h3>
+              <div id="clip-bar"><span></span><span></span><span></span></div>
+              <p class="form-help" id="clip-caption"></p>
             </div>
             <div class="form-row">
               <div class="form-field">
@@ -315,40 +320,10 @@
         </section>
 
         <!-- ─── Updates ─── -->
-        <section class="settings-panel" data-section="updates" data-settings-group="system" hidden>
+        <section class="settings-panel" data-section="account" data-settings-group="account" hidden>
           <header class="settings-panel-header">
-            <h2>Updates</h2>
-            <p>Check whether a newer Vedetta release is available.</p>
-          </header>
-          <div class="settings-form">
-            <div>
-              <div class="data-row">
-                <span class="data-key">Current version</span>
-                <span class="data-val" id="update-current">—</span>
-              </div>
-              <div class="data-row">
-                <span class="data-key">Latest version</span>
-                <span class="data-val" id="update-latest">—</span>
-              </div>
-            </div>
-            <div id="update-available" class="form-banner banner-info" hidden>
-              <strong id="update-available-text"></strong>
-              <div class="banner-actions">
-                <a id="update-release-link" href="#" target="_blank" class="btn btn-secondary btn-small">View release notes</a>
-                <button type="button" class="btn btn-secondary btn-small" id="update-dismiss-btn">Dismiss</button>
-              </div>
-            </div>
-            <div class="form-actions">
-              <span id="update-status" class="form-status" role="status" aria-live="polite"></span>
-              <button type="button" class="btn btn-primary" id="update-check-btn">Check now</button>
-            </div>
-          </div>
-        </section>
-
-        <!-- ─── Account ─── -->
-        <section class="settings-panel" data-section="account" data-settings-group="system" hidden>
-          <header class="settings-panel-header">
-            <h2>Password</h2>
+            <h2>Password &amp; updates</h2>
+            <p id="account-identity"></p>
             <p>Change the password for your local Vedetta account.</p>
           </header>
           <div id="password-proxy-msg" class="form-banner banner-info" hidden>
@@ -379,6 +354,36 @@
           </form>
         </section>
 
+        <section class="settings-panel" data-section="updates" data-settings-group="account" hidden>
+          <header class="settings-panel-header">
+            <h2>Updates</h2>
+            <p>Check whether a newer Vedetta release is available.</p>
+          </header>
+          <div class="settings-form">
+            <div>
+              <div class="data-row">
+                <span class="data-key">Current version</span>
+                <span class="data-val" id="update-current">n/a</span>
+              </div>
+              <div class="data-row">
+                <span class="data-key">Latest version</span>
+                <span class="data-val" id="update-latest">n/a</span>
+              </div>
+            </div>
+            <div id="update-available" class="form-banner banner-info" hidden>
+              <strong id="update-available-text"></strong>
+              <div class="banner-actions">
+                <a id="update-release-link" href="#" target="_blank" class="btn btn-secondary btn-small">View release notes</a>
+                <button type="button" class="btn btn-secondary btn-small" id="update-dismiss-btn">Dismiss</button>
+              </div>
+            </div>
+            <div class="form-actions">
+              <span id="update-status" class="form-status" role="status" aria-live="polite"></span>
+              <button type="button" class="btn btn-primary" id="update-check-btn">Check now</button>
+            </div>
+          </div>
+        </section>
+
       </div>
     </div>
   </main>
@@ -386,7 +391,7 @@
   <nav class="bottom-tabs" role="navigation" aria-label="Mobile navigation">
     <div class="bottom-tabs-inner">
       <a href="/" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="bottom-tab active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -403,16 +408,15 @@
   <!-- Settings nav: hash-based panel switching -->
   <script>
 (function() {
-  var tabs = document.querySelectorAll('.settings-tab');
+  var tabs = document.querySelectorAll('.settings-tab[data-section]');
   var panels = document.querySelectorAll('.settings-panel');
   var validSections = Array.prototype.map.call(tabs, function(t){ return t.dataset.section; });
   var sectionAliases = {
     notifications: 'connections',
     'notifications-card': 'connections',
     integrations: 'connections',
-    updates: 'system',
-    account: 'system',
-    'password-card': 'system'
+    updates: 'account',
+    'password-card': 'account'
   };
 
   function showSection(section) {
@@ -713,6 +717,24 @@
     return r || s;
   }
 
+  function drawTiming() {
+    function seconds(field) {
+      var value = $(field).value.trim();
+      if (!/^(?:[0-9]+(?:[.][0-9]+)?[hms])+$/.test(value)) return NaN;
+      return value.match(/[0-9.]+[hms]/g).reduce(function(total, unit) {
+        return total + parseFloat(unit) * { h: 3600, m: 60, s: 1 }[unit.slice(-1)];
+      }, 0);
+    }
+    var before = seconds('rec-precap');
+    var after = seconds('rec-postcap');
+    var valid = Number.isFinite(before + after);
+    $('clip-bar').hidden = !valid;
+    $('clip-caption').textContent = valid ?
+      before + 's before · 12s example event · ' + after + 's after' : 'Enter both durations to preview a clip.';
+    if (valid) $('clip-bar').style.gridTemplateColumns = before + 'fr 12fr ' + after + 'fr';
+  }
+  $('recording-form').addEventListener('input', drawTiming);
+
   function loadRecording() {
     return fetchJSON('/api/settings/recording').then(function(data) {
       $('rec-continuous').checked = data.continuous;
@@ -721,6 +743,7 @@
       $('rec-segment').value = formatGoDuration(data.segment_length) || '';
       $('rec-precap').value = formatGoDuration(data.pre_capture) || '';
       $('rec-postcap').value = formatGoDuration(data.post_capture) || '';
+      drawTiming();
       $('rec-maxstorage').value = data.max_storage || '';
     });
   }
@@ -757,28 +780,70 @@
   function loadDetect() {
     return fetchJSON('/api/settings/detect').then(function(data) {
       $('detect-threshold').value = data.score_threshold;
-      var threshVal = Number(data.score_threshold).toFixed(2);
-      $('detect-threshold-val').textContent = threshVal;
-      $('detect-threshold').setAttribute('aria-valuenow', threshVal);
+      updateConfidence();
       renderLabels(data.labels || []);
     });
   }
 
   function renderLabels(activeLabels) {
     var container = $('detect-labels');
-    var allLabels = defaultLabels.slice();
-    activeLabels.forEach(function(l) { if (allLabels.indexOf(l) === -1) allLabels.push(l); });
-    container.innerHTML = allLabels.map(function(l) {
-      var checked = activeLabels.indexOf(l) !== -1 ? ' checked' : '';
-      return '<label><input type="checkbox" value="'+l+'"'+checked+'>'+l+'</label>';
-    }).join('');
+    container.replaceChildren();
+    var groups = {
+      People: ['person'],
+      Animals: ['dog', 'cat', 'bird'],
+      Vehicles: ['car', 'bicycle', 'truck', 'bus', 'motorcycle'],
+      Other: activeLabels.filter(function(label) { return !defaultLabels.includes(label); })
+    };
+    Object.keys(groups).forEach(function(title) {
+      if (!groups[title].length) return;
+      var row = document.createElement('div');
+      var heading = document.createElement('strong');
+      heading.textContent = title;
+      row.append(heading);
+      groups[title].forEach(function(name) {
+        var label = document.createElement('label');
+        var input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = name;
+        input.checked = activeLabels.includes(name);
+        label.append(input, name);
+        row.append(label);
+      });
+      container.append(row);
+    });
+    function updateCount() {
+      $('class-count').textContent = container.querySelectorAll('input:checked').length + ' selected';
+    }
+    container.onchange = updateCount;
+    updateCount();
   }
 
-  $('detect-threshold').addEventListener('input', function() {
-    var v = Number(this.value).toFixed(2);
-    $('detect-threshold-val').textContent = v;
-    this.setAttribute('aria-valuenow', v);
-  });
+  var recentDetection;
+  function updateConfidence() {
+    var value = Number($('detect-threshold').value);
+    $('detect-threshold-val').textContent = Number((value * 100).toFixed(2)) + '%';
+    $('detect-threshold').setAttribute('aria-valuenow', String(value));
+    if (!recentDetection) return;
+    $('sample-verdict').textContent = recentDetection.score >= value ? 'Meets cutoff' : 'Below cutoff';
+  }
+  $('detect-threshold').addEventListener('input', updateConfidence);
+  fetchJSON('/api/events?limit=10').then(function(data) {
+    recentDetection = data.items.find(function(ev) { return ev.label && Number.isFinite(ev.score) && ev.score > 0; });
+    if (!recentDetection) return;
+    var sample = $('detection-sample');
+    if (recentDetection.snapshot_available) {
+      var image = new Image();
+      image.alt = '';
+      image.onerror = function() { image.hidden = true; };
+      image.src = '/api/events/' + encodeURIComponent(recentDetection.id) + '/snapshot?width=480';
+      sample.append(image);
+    }
+    var verdict = document.createElement('strong');
+    verdict.id = 'sample-verdict';
+    sample.append(humanizeName(recentDetection.label) + ' · ' + (recentDetection.score * 100).toFixed(1) + '%', verdict);
+    sample.hidden = false;
+    updateConfidence();
+  }).catch(function() { $('detection-sample').hidden = true; });
 
   $('detect-form').addEventListener('submit', function(e) {
     e.preventDefault();
@@ -805,6 +870,9 @@
 
   // --- Password ---
   function loadAuthInfo() {
+    fetchJSON('/api/auth/me').then(function(me) {
+      if (me.username) $('account-identity').textContent = 'Signed in as ' + me.username;
+    }).catch(function() { $('account-identity').textContent = 'Account name unavailable'; });
     return fetchJSON('/api/auth/info').then(function(data) {
       if (data.auth_method === 'proxy') {
         $('password-proxy-msg').hidden = false;
@@ -877,7 +945,7 @@
     enableRow.hidden = true;
     settingsRow.hidden = true;
     if (state === 'not-installed') {
-      banner.textContent = 'Add Vedetta to your home screen to enable notifications.';
+      banner.innerHTML = '<details><summary>How to install Vedetta</summary><p>Open your browser’s Share or app menu. Choose Add to Home Screen or Install, then open Vedetta from its icon to enable alerts.</p></details>';
       setBannerClass('banner-info');
       return;
     }

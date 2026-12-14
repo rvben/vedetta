@@ -12,9 +12,21 @@ import (
 	"github.com/rvben/vedetta/internal/storage"
 )
 
+func (s *Server) doorbellCameras() map[string]bool {
+	doorbellCameras := make(map[string]bool, len(s.cameraConfigs))
+	for _, cfg := range s.cameraConfigs {
+		if cfg.Doorbell.Enabled {
+			doorbellCameras[cfg.Name] = true
+		}
+	}
+	return doorbellCameras
+}
+
 func (s *Server) ListCameras(w http.ResponseWriter, _ *http.Request) {
 	statuses := s.cameraStatuses()
+	doorbells := s.doorbellCameras()
 	type cameraInfo struct {
+		Doorbell  bool        `json:"doorbell"`
 		Cry       *cry.Status `json:"cry,omitempty"`
 		Name      string      `json:"name"`
 		Online    bool        `json:"online"`
@@ -36,6 +48,7 @@ func (s *Server) ListCameras(w http.ResponseWriter, _ *http.Request) {
 	for i, st := range statuses {
 		_, hasPTZ := s.ptzClients[st.Name]
 		info := cameraInfo{
+			Doorbell:  doorbells[st.Name],
 			Cry:       st.Cry,
 			Name:      st.Name,
 			Online:    st.Online,

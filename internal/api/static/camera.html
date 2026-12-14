@@ -39,7 +39,7 @@
     </a>
     <div class="topnav-links">
       <a href="/" class="topnav-link active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -57,7 +57,23 @@
       <a href="/">Cameras</a><span class="sep">/</span><span id="cam-breadcrumb">...</span>
     </div>
     <div class="page-header camera-page-header">
-      <h1 id="camera-title">Camera</h1>
+      <div class="camera-heading"><h1 id="camera-title">Camera</h1><span id="camera-state" hidden></span></div>
+      <!-- Section tabs -->
+      <nav class="camera-tabs" aria-label="Camera sections" role="tablist">
+        <a href="#events" class="camera-tab active" id="camera-tab-events" data-section="events" role="tab" aria-selected="true" aria-controls="camera-panel-events" tabindex="0">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>
+          Monitor
+        </a>
+        <a href="#zones" class="camera-tab" id="camera-tab-zones" data-section="zones" role="tab" aria-selected="false" aria-controls="camera-panel-zones" tabindex="-1">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21 3 6"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
+          Zones
+        </a>
+        <a href="#settings" class="camera-tab" id="camera-tab-settings" data-section="settings" role="tab" aria-selected="false" aria-controls="camera-panel-settings" tabindex="-1">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Settings
+        </a>
+      </nav>
+
       <button type="button" class="btn btn-sm btn-ghost camera-tools-toggle hidden" id="camera-tools-toggle" aria-expanded="false" aria-controls="ptz-controls">Camera controls</button>
       <div class="cry-monitor" id="cry-monitor" role="group" aria-label="Cry recognition" hidden>
         <span class="cry-monitor-status" id="cry-status" tabindex="0">
@@ -99,26 +115,12 @@
         <div class="live-viewport" id="live-viewport">
           <video id="live-video" autoplay playsinline webkit-playsinline muted class="hidden"></video>
           <img id="live-mjpeg" class="hidden" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="MJPEG stream">
+          <span id="frame-stamp"></span>
           <img id="live-snapshot" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="Latest snapshot">
           <canvas id="det-overlay" class="det-overlay" aria-hidden="true"></canvas>
           <div class="stream-connecting hidden" id="stream-connecting" role="status" aria-live="polite">
             <div class="spinner"></div>
             <span id="stream-connecting-label">Connecting...</span>
-          </div>
-          <div class="live-offline hidden" id="live-offline" role="status" aria-live="polite" data-state="offline">
-            <svg id="live-state-icon-offline" class="live-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48" aria-hidden="true"><path d="M1 1l22 22M16.72 11.06A10.94 10.94 0 0 1 19 12.55M5 12.55a10.94 10.94 0 0 1 5.17-2.39M10.71 5.05A16 16 0 0 1 22.56 9M1.42 9a15.91 15.91 0 0 1 4.7-2.88M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>
-            <svg id="live-state-icon-sleeping" class="live-state-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            <svg id="live-state-icon-unavailable" class="live-state-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5M12 16h.01"/></svg>
-            <p class="live-offline-title" id="live-offline-title">Camera offline</p>
-            <p class="live-offline-sub" id="live-offline-sub"></p>
-            <div class="live-state-actions">
-              <button type="button" class="live-state-action live-state-action-primary" id="live-state-retry" data-action-click="retryCameraStatus()">Try again</button>
-              <a class="live-state-action live-state-action-secondary" id="live-state-recordings" href="/recordings.html">View recordings</a>
-            </div>
-            <details class="live-state-details hidden" id="live-state-details">
-              <summary>Connection details</summary>
-              <p id="live-state-detail-copy"></p>
-            </details>
           </div>
           <div class="live-offline live-reconnecting hidden" id="live-reconnecting" role="status" aria-live="polite">
             <div class="spinner"></div>
@@ -198,19 +200,21 @@
         </div>
       </div>
 
-      <!-- Rail: what happened on this camera today -->
-      <aside class="camera-rail" id="camera-rail" aria-labelledby="camera-rail-title">
-        <div class="camera-rail-heading">
-          <h2 class="camera-rail-title" id="camera-rail-title">Today</h2>
-          <span class="camera-rail-count" id="camera-rail-count" hidden></span>
-        </div>
-        <p class="camera-rail-hint" id="camera-rail-hint" hidden>Select an event to play it here.</p>
-        <div class="camera-rail-list" id="camera-rail-events" aria-busy="true">
-          <p class="camera-rail-empty">Loading today's events...</p>
-        </div>
-      </aside>
-      </div>
-
+          <div class="live-offline hidden" id="live-offline" role="status" aria-live="polite" data-state="offline">
+            <svg id="live-state-icon-offline" class="live-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48" aria-hidden="true"><path d="M1 1l22 22M16.72 11.06A10.94 10.94 0 0 1 19 12.55M5 12.55a10.94 10.94 0 0 1 5.17-2.39M10.71 5.05A16 16 0 0 1 22.56 9M1.42 9a15.91 15.91 0 0 1 4.7-2.88M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>
+            <svg id="live-state-icon-sleeping" class="live-state-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <svg id="live-state-icon-unavailable" class="live-state-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5M12 16h.01"/></svg>
+            <p class="live-offline-title" id="live-offline-title">Camera offline</p>
+            <p class="live-offline-sub" id="live-offline-sub"></p>
+            <div class="live-state-actions">
+              <button type="button" class="live-state-action live-state-action-primary" id="live-state-retry" data-action-click="retryCameraStatus()">Try again</button>
+              <a class="live-state-action live-state-action-secondary" id="live-state-recordings" href="/recordings.html">View recordings</a>
+            </div>
+            <details class="live-state-details hidden" id="live-state-details">
+              <summary>Connection details</summary>
+              <p id="live-state-detail-copy"></p>
+            </details>
+          </div>
       <!-- Timeline -->
       <div class="timeline-container" id="timeline-container">
         <div class="timeline-header">
@@ -250,21 +254,22 @@
         <div class="timeline-labels" id="timeline-labels"></div>
       </div>
 
-      <!-- Section tabs -->
-      <nav class="camera-tabs" aria-label="Camera sections" role="tablist">
-        <a href="#events" class="camera-tab active" id="camera-tab-events" data-section="events" role="tab" aria-selected="true" aria-controls="camera-panel-events" tabindex="0">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>
-          Events <span class="tab-count" id="cam-events-count" hidden>0</span>
-        </a>
-        <a href="#zones" class="camera-tab" id="camera-tab-zones" data-section="zones" role="tab" aria-selected="false" aria-controls="camera-panel-zones" tabindex="-1">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21 3 6"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
-          Zones
-        </a>
-        <a href="#settings" class="camera-tab" id="camera-tab-settings" data-section="settings" role="tab" aria-selected="false" aria-controls="camera-panel-settings" tabindex="-1">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          Settings
-        </a>
-      </nav>
+      <!-- Rail: what happened on this camera today -->
+      <aside class="camera-rail" id="camera-rail" aria-labelledby="camera-rail-title">
+        <div class="camera-rail-heading">
+          <h2 class="camera-rail-title" id="camera-rail-title">Today</h2>
+          <span class="camera-rail-count" id="camera-rail-count" hidden></span>
+        </div>
+        <p class="camera-rail-hint" id="camera-rail-hint" hidden>Select an event to play it here.</p>
+        <div class="camera-rail-list" id="camera-rail-events" aria-busy="true">
+          <p class="camera-rail-empty">Loading today's events...</p>
+        </div>
+        <div id="switch-camera" hidden>
+          <h2 class="camera-rail-title">Switch camera</h2>
+          <div id="camera-links"></div>
+        </div>
+      </aside>
+      </div>
 
       <!-- Recent Events -->
       <section class="camera-section-panel" id="camera-panel-events" data-section="events" role="tabpanel" aria-labelledby="camera-tab-events" tabindex="0">
@@ -275,7 +280,7 @@
         </div>
         <div class="events-view-all">
           <a href="#" id="camera-events-viewall" class="btn btn-sm btn-ghost">
-            View all events
+            <span id="camera-history-label">View all events</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
           </a>
         </div>
@@ -303,6 +308,7 @@
         <!-- Zone form (shown when adding or editing) -->
         <div id="zone-form" class="zone-form hidden">
           <h3 id="zone-form-title">New Zone</h3>
+          <p class="form-help">Drag a corner or focus it and use the arrow keys.</p>
           <div class="zone-form-grid">
             <label class="zone-label">Name
               <input type="text" id="zone-name" class="zone-input" placeholder="e.g. driveway" autocomplete="off">
@@ -342,6 +348,10 @@
         <div id="cam-settings-restart" class="form-banner banner-warn" hidden>
           Camera configuration has changed. Restart Vedetta for changes to take effect.
         </div>
+        <aside class="settings-preview">
+          <img id="settings-preview" alt="Camera snapshot">
+          <p>Restart Vedetta to apply stream changes.</p>
+        </aside>
         <form id="cam-settings-form" class="settings-form" autocomplete="off">
           <div class="form-field">
             <label for="cam-set-name">Name</label>
@@ -384,8 +394,8 @@
             <p class="form-help">Disable to keep the camera in config without connecting.</p>
           </div>
 
-          <fieldset class="form-fieldset">
-            <legend>Crying recognition</legend>
+          <details class="form-fieldset" id="cry-options">
+            <summary>Crying recognition</summary>
             <label class="checkbox-label"><input type="checkbox" id="cam-set-cry-enabled"><span>Detect crying</span></label>
             <label class="checkbox-label"><input type="checkbox" id="cam-set-cry-alerts"><span>Send crying alerts</span></label>
             <div class="form-row">
@@ -393,7 +403,7 @@
               <div class="form-field"><label for="cam-set-cry-cooldown">Time between alerts (seconds)</label><input type="number" id="cam-set-cry-cooldown" class="form-input" min="1" max="3600" step="1" value="60"></div>
             </div>
             <p class="form-help">Uses the installed model and a continuous camera microphone. Pushover delivery must also include this camera. Changes take effect after restart.</p>
-          </fieldset>
+          </details>
 
           <div class="form-row">
             <fieldset class="form-fieldset">
@@ -452,7 +462,7 @@
   <nav class="bottom-tabs" role="navigation" aria-label="Mobile navigation">
     <div class="bottom-tabs-inner">
       <a href="/" class="bottom-tab active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -533,6 +543,7 @@
         document.getElementById('cam-set-creds-hint').hidden = !match.has_credentials;
         document.getElementById('cam-set-enabled').checked = !!match.enabled;
         var cry = match.cry || {};
+        document.getElementById('cry-options').open = !!cry.enabled;
         document.getElementById('cam-set-cry-enabled').checked = !!cry.enabled;
         document.getElementById('cam-set-cry-alerts').checked = !!cry.alerts;
         document.getElementById('cam-set-cry-alerts').disabled = !cry.enabled;
@@ -644,7 +655,14 @@
           t.setAttribute('tabindex', active ? '0' : '-1');
         });
         panels.forEach(function(p) { p.hidden = p.dataset.section !== section; });
-        if (section === 'settings' && !camSettingsLoaded) loadCamSettings();
+        document.getElementById('camera-stage').hidden = section !== 'events';
+        if (section === 'events') window.dispatchEvent(new Event('resize'));
+        if (section === 'settings' && !camSettingsLoaded) {
+          var preview = document.getElementById('settings-preview');
+          preview.onerror = function() { preview.hidden = true; };
+          preview.src = '/api/cameras/' + encodeURIComponent(getCameraName()) + '/snapshot';
+          loadCamSettings();
+        }
       }
 
       function fromHash() {
@@ -672,24 +690,15 @@
       fromHash();
     })();
 
-    // ─── Events count pill (updates after htmx swap) ───
-    // Reads X-Total-Count from the partial response so the badge reflects
-    // the true number of events for this camera, not just the rendered preview.
+    // The total describes the complete history, not the current day or preview.
     document.body.addEventListener('htmx:afterSwap', function(e) {
       if (!e.target || e.target.id !== 'camera-events') return;
-      var pill = document.getElementById('cam-events-count');
-      if (!pill) return;
       var xhr = e.detail && e.detail.xhr;
-      var total = xhr ? parseInt(xhr.getResponseHeader('X-Total-Count') || '', 10) : NaN;
-      if (!isFinite(total)) {
-        total = e.target.querySelectorAll('.event-card, [data-event-id]').length;
-      }
-      if (total > 0) {
-        pill.textContent = String(total);
-        pill.hidden = false;
-      } else {
-        pill.hidden = true;
-      }
+      var count = xhr && xhr.getResponseHeader('X-Total-Count');
+      var label = document.getElementById('camera-history-label');
+      label.textContent = /^[1-9]\d*$/.test(count)
+        ? 'View all ' + Number(count).toLocaleString() + (count === '1' ? ' event' : ' events')
+        : 'View all events';
     });
 
     (function() {
@@ -735,6 +744,7 @@
 
         var layout = document.querySelector('.camera-layout');
         if (!layout) return;
+        document.querySelector('.camera-tabs').hidden = true;
         layout.innerHTML =
           '<div class="cam-not-found">' +
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="64" height="64">' +

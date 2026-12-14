@@ -196,8 +196,7 @@ TimelineWindow.columnTimeInterval = function (win, col, widthPx) {
 // separated by at most MERGE_GAP seconds are drawn as one block.
 TimelineWindow.COVERAGE_MERGE_GAP = 60;
 
-TimelineWindow.dayCoverageBlocks = function (segments) {
-  var day = TimelineWindow.SECONDS_PER_DAY;
+TimelineWindow.dayCoverageBlocks = function (segments, day = TimelineWindow.SECONDS_PER_DAY, gap = TimelineWindow.COVERAGE_MERGE_GAP) {
   var spans = [];
   (segments || []).forEach(function (seg) {
     if (!isFinite(seg.start) || !isFinite(seg.end)) return;
@@ -210,7 +209,7 @@ TimelineWindow.dayCoverageBlocks = function (segments) {
   var blocks = [];
   spans.forEach(function (span) {
     var last = blocks[blocks.length - 1];
-    if (last && span.start - last.end <= TimelineWindow.COVERAGE_MERGE_GAP) {
+    if (last && span.start - last.end <= gap) {
       if (span.end > last.end) last.end = span.end;
     } else {
       blocks.push(span);

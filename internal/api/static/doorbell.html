@@ -37,7 +37,7 @@
     </a>
     <div class="topnav-links">
       <a href="/" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="topnav-link active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="topnav-link active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -56,12 +56,11 @@
         <h1>Doorbell</h1>
         <p class="events-summary" id="events-summary">Loading…</p>
       </div>
-    </div>
-
     <nav class="section-nav" aria-label="Events views">
       <a class="section-nav-link" href="/events.html">Activity</a>
       <a class="section-nav-link" href="/doorbell.html" aria-current="page">Doorbell</a>
     </nav>
+    </div>
 
     <div class="events-toolbar">
       <div class="search-wrap">
@@ -79,7 +78,10 @@
       </div>
     </div>
 
-    <!-- Doorbell Ring Gallery -->
+    <div id="doorbell-links"></div>
+    <div class="ring-layout">
+      <section id="ring-feature" hidden></section>
+      <section><h2>Ring history</h2>
     <div class="event-gallery"
          id="events-gallery"
          data-kind="doorbell"
@@ -91,12 +93,14 @@
       <div class="loading-state">Loading doorbell rings...</div>
     </div>
 
+      </section>
+    </div>
   </main>
 
   <nav class="bottom-tabs" role="navigation" aria-label="Mobile navigation">
     <div class="bottom-tabs-inner">
       <a href="/" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="bottom-tab active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="bottom-tab active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -167,6 +171,47 @@
       }
     });
 
+    function featureRing() {
+      var gallery = document.getElementById('events-gallery');
+      var feature = document.getElementById('ring-feature');
+      gallery.querySelectorAll('.event-card').forEach(function(item) {
+        var date = item.querySelector('.event-time');
+        if (date && item.dataset.eventTime) {
+          date.textContent = dateTimeLabel(new Date(item.dataset.eventTime));
+          date.removeAttribute('datetime');
+        }
+        var badge = item.querySelector('.event-thumb .event-missed-badge, .event-thumb .event-answered-badge');
+        if (badge) item.querySelector('.event-card-footer').prepend(badge);
+      });
+      var missed = gallery.querySelector('.event-missed-badge');
+      var card = missed ? missed.closest('.event-card') : gallery.querySelector('.event-card');
+      feature.replaceChildren();
+      feature.hidden = !card;
+      if (!card) return;
+      var link = document.createElement('a');
+      link.href = card.href;
+      var still = card.querySelector('img');
+      if (still) {
+        var image = document.createElement('img');
+        image.src = still.src.split('?')[0];
+        image.alt = 'Ring snapshot';
+        image.onerror = function() { image.hidden = true; };
+        link.append(image);
+      }
+      var title = document.createElement('h2');
+      title.textContent = missed ? 'Missed ring' : 'Latest ring';
+      var meta = document.createElement('p');
+      var source = card.querySelector('.event-camera-name');
+      meta.textContent = (source ? source.textContent + ' · ' : '') + dateTimeLabel(new Date(card.dataset.eventTime));
+      var action = document.createElement('span');
+      action.className = 'btn';
+      action.textContent = 'View event ↗';
+      link.prepend(action, title, meta);
+      feature.append(link);
+    }
+    document.addEventListener('htmx:load', featureRing);
+    document.addEventListener('htmx:afterSwap', featureRing);
+
     // Populate camera chips and fetch total count.
     Promise.all([
       fetch('/api/cameras').then(function(r) { return r.json(); }),
@@ -177,6 +222,15 @@
       var byCamera = counts.by_camera || {};
       eventsTotalAll = counts.total || 0;
       updateEventsSummary(eventsTotalAll);
+
+      var doors = camData.items.filter(function(cam) { return cam.doorbell && !cam.stopped; });
+      doors.forEach(function(cam) {
+        var open = document.createElement('a');
+        open.className = 'btn btn-primary';
+        open.href = '/doorbell-answer.html?camera=' + encodeURIComponent(cam.name);
+        open.textContent = doors.length === 1 ? 'Open doorbell' : 'Open ' + humanizeName(cam.name);
+        document.getElementById('doorbell-links').append(open);
+      });
 
       // Camera chips
       var bar = document.getElementById('camera-chips');

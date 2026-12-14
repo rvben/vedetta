@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-305 -235 610 470" fill="none" stroke="#60e0f2">
+  <ellipse rx="115" ry="115" transform="rotate(27.3)" opacity="0.830"/>
+  <ellipse rx="126" ry="117" transform="rotate(25.2)" opacity="0.806"/>
+  <ellipse rx="137" ry="119" transform="rotate(23.1)" opacity="0.782"/>
+  <ellipse rx="148" ry="121" transform="rotate(21.0)" opacity="0.758"/>
+  <ellipse rx="159" ry="123" transform="rotate(18.9)" opacity="0.734"/>
+  <ellipse rx="170" ry="125" transform="rotate(16.8)" opacity="0.710"/>
+  <ellipse rx="181" ry="127" transform="rotate(14.7)" opacity="0.686"/>
+  <ellipse rx="192" ry="129" transform="rotate(12.6)" opacity="0.662"/>
+  <ellipse rx="203" ry="131" transform="rotate(10.5)" opacity="0.638"/>
+  <ellipse rx="214" ry="133" transform="rotate(8.4)" opacity="0.614"/>
+  <ellipse rx="225" ry="135" transform="rotate(6.3)" opacity="0.590"/>
+  <ellipse rx="236" ry="137" transform="rotate(4.2)" opacity="0.566"/>
+  <ellipse rx="247" ry="139" transform="rotate(2.1)" opacity="0.542"/>
+  <ellipse rx="258" ry="141" transform="rotate(-0.0)" opacity="0.518"/>
+  <ellipse rx="269" ry="143" transform="rotate(-2.1)" opacity="0.494"/>
+  <ellipse rx="280" ry="145" transform="rotate(-4.2)" opacity="0.470"/>
+  <ellipse rx="291" ry="147" transform="rotate(-6.3)" opacity="0.446"/>
+  <ellipse rx="302" ry="149" transform="rotate(-8.4)" opacity="0.422"/>
+  <ellipse rx="313" ry="151" transform="rotate(-10.5)" opacity="0.398"/>
+  <ellipse rx="324" ry="153" transform="rotate(-12.6)" opacity="0.374"/>
+  <ellipse rx="335" ry="155" transform="rotate(-14.7)" opacity="0.350"/>
+  <ellipse rx="346" ry="157" transform="rotate(-16.8)" opacity="0.326"/>
+  <ellipse rx="357" ry="159" transform="rotate(-18.9)" opacity="0.302"/>
+  <ellipse rx="368" ry="161" transform="rotate(-21.0)" opacity="0.278"/>
+  <ellipse rx="379" ry="163" transform="rotate(-23.1)" opacity="0.254"/>
+  <ellipse rx="390" ry="165" transform="rotate(-25.2)" opacity="0.230"/>
+  <path fill="#60e0f2" stroke="none" d="M16 -46 A50 50 0 1 0 46 -16 A21 21 0 0 1 16 -46"/>
+</svg>

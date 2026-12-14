@@ -59,6 +59,12 @@ func TestCameraGridOffersManualDoorbellOnlyForConfiguredDoorbells(t *testing.T) 
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
 	body := w.Body.String()
+	// The history page builds its manual actions from the camera list.
+	for name, want := range map[string]bool{"front-door": true, "side-door": true, "garage": false} {
+		if got := listCameraState(t, srv, name)["doorbell"]; got != want {
+			t.Errorf("%s doorbell = %v, want %v", name, got, want)
+		}
+	}
 	if !strings.Contains(body, `href="/doorbell-answer.html?camera=front-door"`) {
 		t.Fatalf("configured doorbell is missing manual entry action: %s", body)
 	}

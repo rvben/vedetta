@@ -2,6 +2,7 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 function fmtBytes(n) {
+  if (!Number.isFinite(n)) return "Unavailable";
   if (n < 1024) return n + " B";
   const units = ["KB","MB","GB","TB"];
   let i = -1;
@@ -108,40 +109,50 @@ function statCard(label, value, tone, sub) {
   </div>`;
 }
 
-function diskFillClass(pct) {
-  if (pct >= 90) return "danger";
-  if (pct >= 70) return "warning";
-  return "";
-}
-
-function renderSummaryCards({ recording, snapshots }) {
-  const sameFS = snapshots.same_filesystem_as_recording;
-  const used = recording.used_bytes || 0;
-  const free = recording.disk_available || 0;
-  const total = used + free;
-  const pct = total > 0 ? Math.round(used / total * 100) : 0;
-
-  let cards = statCard("Recordings", fmtBytes(used), "cyan")
-    + statCard("Free on disk", fmtBytes(free), "green")
-    + statCard("Total capacity", fmtBytes(total), "", pct + "% used");
-  if (!sameFS) {
-    cards += statCard("Snapshots", fmtBytes(snapshots.used_bytes))
-      + statCard("Snapshots free", fmtBytes(snapshots.disk_available));
+function showStoragePage() {
+  const maintenance = location.hash === "#maintenance";
+  $("#maintenance-panel").hidden = !maintenance;
+  $("#usage-panel").hidden = maintenance;
+  $("#storage-heading").textContent = maintenance ? "Maintenance" : "Storage";
+  for (const id of ["maintenance", "usage"]) {
+    const link = $("#" + id + "-tab");
+    const selected = maintenance === (id === "maintenance");
+    link.classList.toggle("active", selected);
+    if (selected) {
+      link.setAttribute("aria-current", "page");
+      link.scrollIntoView({ block: "nearest", inline: "center" });
+    } else link.removeAttribute("aria-current");
   }
+}
+window.addEventListener("hashchange", showStoragePage);
+showStoragePage();
 
-  const fillClass = diskFillClass(pct);
-  cards += `<div class="storage-bar-wrap">` +
-    `<div class="storage-bar"><div class="storage-bar-fill${fillClass ? " " + fillClass : ""}" style="width:${pct}%"></div></div>` +
-    `</div>`;
+const cameraColors = ["#62cddd", "#ae99ea", "#7ac7a9", "#f0bf77", "#759ede"];
 
+function renderSummaryCards({ recording, snapshots = {}, cameras }) {
+  const used = recording.used_bytes;
+  const free = recording.disk_available;
+  const sameFS = snapshots.same_filesystem_as_recording;
+  let cards = statCard("Recordings and clips", fmtBytes(used))
+    + statCard("Free on recording disk", fmtBytes(free))
+    + statCard("Snapshots", fmtBytes(snapshots.used_bytes), "", snapshots.root ? (sameFS ? "Same disk" : "Separate disk") : "");
+  if (!sameFS && snapshots.root) cards += statCard("Snapshots free", fmtBytes(snapshots.disk_available));
+  // The recorder reports its own media and available space, not drive capacity.
+  const total = used + free;
+  if (Number.isFinite(used) && Number.isFinite(free) && total > 0) {
+    const parts = (cameras || []).map(c => Number.isFinite(c.segment_bytes) && Number.isFinite(c.clip_bytes)
+      ? c.segment_bytes + c.clip_bytes : NaN);
+    const matches = parts.length && parts.reduce((a,b) => a+b, 0) === used;
+    const sizes = matches ? parts : [used];
+    cards += '<div class="usage-strip" aria-label="Recordings and clips compared with free space">' +
+      sizes.map((size, i) => {
+        const name = matches ? camDisplayName(cameras[i].name) : "Recordings and clips";
+        return `<span title="${esc(name)} · ${fmtBytes(size)}" style="width:${100 * size / total}%;background:${cameraColors[i % cameraColors.length]}"></span>`;
+      }).join("") + '</div>';
+  }
   $("#summary").innerHTML = cards;
-
-  $("#storage-subtitle").textContent =
-    `${fmtBytes(used)} used · ${fmtBytes(free)} free · ${pct}% of ${fmtBytes(total)}`;
-
-  let roots = `Recordings: ${recording.root}`;
-  if (!sameFS) roots += `  ·  Snapshots: ${snapshots.root}`;
-  $("#storage-roots").textContent = roots;
+  $("#storage-subtitle").textContent = "Recording disk · " + fmtBytes(free) + " free";
+  $("#storage-roots").textContent = [recording.root, snapshots.root].filter(Boolean).join(" · ");
 }
 
 function camDisplayName(slug) {
@@ -157,27 +168,29 @@ function renderCameraTable(cameras) {
     return;
   }
   body.innerHTML = "";
-  for (const c of cameras) {
+  for (const [index, c] of cameras.entries()) {
     const displayName = camDisplayName(c.name);
     const tr = document.createElement("tr");
     tr.className = "storage-cam-row";
+    const size = Number.isFinite(c.segment_bytes) && Number.isFinite(c.clip_bytes)
+      ? fmtBytes(c.segment_bytes + c.clip_bytes) : "Unavailable";
     tr.innerHTML = `
-      <td class="storage-cam-name">${esc(displayName)}</td>
+      <td class="storage-cam-name"><span class="camera-swatch" style="background:${cameraColors[index % cameraColors.length]}"></span>${esc(displayName)} <strong>${size}</strong></td>
       <td class="num mono">${fmtBytes(c.segment_bytes)}</td>
       <td class="num mono">${fmtBytes(c.clip_bytes)}</td>
       <td class="mono oldest-cell">${c.oldest_segment ? esc(dateLabel(c.oldest_segment)) + '<span class="oldest-rel"> (' + esc(relativeDayLabel(c.oldest_segment)) + ')</span>' : "-"}</td>
       <td class="num mono">${fmtBytes(c.last_7d_bytes)}</td>
-      <td class="storage-actions">
+      <td class="storage-actions"><details><summary aria-label="Manage ${esc(displayName)}">Manage</summary>
         <button class="btn btn-xs btn-secondary" data-action="older" data-camera="${esc(c.name)}" data-days="${c.effective_retain_days}" aria-label="Delete segments older than ${c.effective_retain_days} days for ${esc(displayName)}">Older than ${c.effective_retain_days}d</button>
         <button class="btn btn-xs btn-secondary" data-action="range" data-camera="${esc(c.name)}" aria-label="Delete date range for ${esc(displayName)}">Date range...</button>
         <button class="btn btn-xs btn-danger" data-action="clips" data-camera="${esc(c.name)}" aria-label="Delete all clips for ${esc(displayName)}">All clips</button>
-      </td>
+      </details></td>
     `;
     body.appendChild(tr);
 
     const chartRow = document.createElement("tr");
     chartRow.className = "storage-spark-row";
-    chartRow.innerHTML = `<td colspan="6">${renderPerDayBars(c.per_day)}</td>`;
+    chartRow.innerHTML = `<td colspan="6"><details><summary>Daily usage · ${esc(displayName)}</summary>${renderPerDayBars(c.per_day)}</details></td>`;
     body.appendChild(chartRow);
   }
 }

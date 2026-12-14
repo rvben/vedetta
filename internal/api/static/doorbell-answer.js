@@ -515,6 +515,18 @@
     document.getElementById('doorstep-ended-copy').textContent = session.ring
       ? stateModel.endedCopy(acknowledged)
       : stateModel.manualEndedCopy();
+    if (session.ring) document.getElementById('return-wall').hidden = false;
+    if (session.ring && acknowledged) {
+      const receipt = document.getElementById('ring-receipt');
+      if (!snapshot.dataset.fallback && snapshot.naturalWidth) {
+        const image = new Image();
+        image.src = snapshot.src;
+        image.alt = 'Ring snapshot';
+        receipt.append(image);
+      }
+      receipt.append(name + ' · ' + document.getElementById('doorstep-answered-copy').textContent);
+      receipt.hidden = false;
+    }
     document.getElementById('doorstep-ended').hidden = false;
   }
 

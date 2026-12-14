@@ -136,12 +136,7 @@ func (s *Server) handleCameraGridPartial(w http.ResponseWriter, _ *http.Request)
 		EventTime   string // RFC3339
 	}
 
-	doorbellCameras := make(map[string]bool, len(s.cameraConfigs))
-	for _, cfg := range s.cameraConfigs {
-		if cfg.Doorbell.Enabled {
-			doorbellCameras[cfg.Name] = true
-		}
-	}
+	doorbellCameras := s.doorbellCameras()
 
 	cards := make([]cameraCard, 0, len(statuses))
 	for _, st := range statuses {
@@ -788,7 +783,7 @@ const systemPartialTemplate = `<div class="sys-card">
     Camera Status
   </div>
   <div class="sys-card-body">
-    {{range .CameraRows}}<div class="sys-row"><span class="key">{{displayName .Name}}</span><span class="val"><span class="{{.Class}}">{{.Label}}</span></span></div>
+    {{range .CameraRows}}<a href="/camera.html?name={{.Name}}" class="sys-row health-camera"><img loading="lazy" src="/api/cameras/{{.Name}}/snapshot" alt=""><span class="key">{{displayName .Name}}</span><span class="val"><span class="{{.Class}}">{{.Label}}</span></span></a>
     {{else}}<div class="sys-note">No cameras configured.</div>
     {{end}}
   </div>
@@ -796,7 +791,7 @@ const systemPartialTemplate = `<div class="sys-card">
 <div class="sys-card">
   <div class="sys-card-header">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-    Storage
+    <a href="/storage.html">Storage ↗</a>
   </div>
   <div class="sys-card-body">
     <div class="sys-row"><span class="key">Total</span><span class="val">{{.TotalStr}}</span></div>

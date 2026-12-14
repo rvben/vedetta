@@ -137,7 +137,7 @@ func isPublicPath(r *http.Request) bool {
 	// style.css styles the login page, which is served before any session
 	// exists. Behind auth it answers with a redirect and the sign-in form
 	// renders as unstyled markup.
-	case r.Method == http.MethodGet && r.URL.Path == "/style.css":
+	case r.Method == http.MethodGet && (r.URL.Path == "/style.css" || r.URL.Path == "/iris.svg" || r.URL.Path == "/inter.woff2" || r.URL.Path == "/inter-license.txt"):
 		return true
 	case r.Method == http.MethodGet && isPWAImagePath(r.URL.Path):
 		return true

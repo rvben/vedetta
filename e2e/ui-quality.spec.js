@@ -352,7 +352,7 @@ test('keyboard users can skip navigation and dismiss a managed dialog', async ({
 // opposite of what a reader who asks for reduced motion wants.
 test('reduced motion shows staggered content immediately', async ({ page }) => {
   await openPage(page, '/');
-  const opacities = await page.evaluate(async () => {
+  const opacities = await page.evaluate(() => {
     const probes = ['stagger-1', 'stagger-2', 'stagger-3', 'stagger-4'].map(stagger => {
       const el = document.createElement('div');
       el.className = `fade-in ${stagger}`;
@@ -360,9 +360,8 @@ test('reduced motion shows staggered content immediately', async ({ page }) => {
       document.body.appendChild(el);
       return el;
     });
-    // The longest stagger delays 0.2s. Reading after 60ms is inside that delay,
-    // so a delay left in place still reports the hidden first keyframe.
-    await new Promise(resolve => setTimeout(resolve, 60));
+    // Even a very short animation can paint the hidden first keyframe.
+    // Read the initial style before yielding to the animation clock.
     return probes.map(el => getComputedStyle(el).opacity);
   });
   expect(opacities).toEqual(['1', '1', '1', '1']);

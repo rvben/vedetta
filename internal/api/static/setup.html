@@ -541,7 +541,7 @@
     }
   </style>
 </head>
-<body>
+<body class="access">
   <main id="main">
 
   <!-- Screen 1: Create Admin Account -->
@@ -564,7 +564,7 @@
       <p class="subtitle">Create the local administrator account for your private camera system.</p>
       <form id="admin-form">
         <label for="setup-code">Setup code</label>
-        <p class="field-hint">Printed once in the server log when vedetta started. It proves you are the person who runs this machine, so nobody else on the network can claim the installation first.</p>
+        <p class="field-hint">Find the code in the server startup log under “first-run setup”.</p>
         <input id="setup-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD234XYZ" autofocus required>
         <label for="admin-username">Username</label>
         <input id="admin-username" type="text" autocomplete="username" required>
@@ -619,7 +619,7 @@
         <span class="brand-text">vedetta</span>
       </div>
       <h2 id="setup-resume-title">Enter the current setup code</h2>
-      <p class="subtitle">Your administrator account is already created, so there is nothing to redo. Vedetta issues a new setup code every time it starts, and the one this browser holds is from an earlier start.</p>
+      <p class="subtitle">Your account is ready. This server restarted, so you need the new setup code to continue.</p>
       <form id="code-form">
         <label for="resume-code">Setup code</label>
         <p class="field-hint">Printed in the server log at startup, on the line that begins &ldquo;first-run setup requires a one-time code&rdquo;.</p>
@@ -690,13 +690,11 @@
             </div>
             <h3>No cameras found</h3>
             <p>ONVIF discovery didn't find any devices. If you're running in Docker, host networking is required.</p>
-            <p style="margin-top:0.75rem">
-              <a href="/" class="btn btn-secondary btn-small">Finish setup and add manually</a>
-            </p>
           </div>
         </div>
 
         <div id="cameras-found" class="hidden">
+          <div class="section-line"><h3>Select cameras</h3><button type="button" class="btn btn-secondary btn-small" id="scan-again">Scan again</button></div>
           <div id="camera-list" class="camera-list"></div>
 
           <div class="connect-prompt" id="connect-prompt">
@@ -719,6 +717,7 @@
 
         <div class="actions">
           <button type="button" class="btn-ghost" id="skip-setup">Finish setup</button>
+          <button type="button" class="btn-ghost" id="finish-manual">Finish and enter camera details manually</button>
           <div class="status" id="finish-status" role="alert" aria-live="assertive" aria-atomic="true"></div>
           <button type="button" class="btn-ghost" id="back-to-admin">Back</button>
         </div>
@@ -1013,6 +1012,7 @@
       }
 
       $('retry-discovery').addEventListener('click', startDiscovery);
+      $('scan-again').addEventListener('click', startDiscovery);
 
       function renderCameras() {
         var list = $('camera-list');
@@ -1034,6 +1034,9 @@
           var html = '<div class="camera-header">';
           var isChecked = !result || result.status !== 'fail';
           html += '<input type="checkbox" id="cam-check-' + i + '" data-index="' + i + '"' + (isChecked ? ' checked' : '') + '>';
+          if (!result && cam.ip) {
+            html += '<img class="discovery-still" alt="" src="/api/discover/thumbnail/' + encodeURIComponent(cam.ip) + '">';
+          }
           html += '<div class="camera-info">';
           html += '<input type="text" class="camera-name-input" id="cam-name-' + i + '" value="' + escapeAttr(name) + '" placeholder="Camera name">';
           html += '<div class="camera-meta">' + escapeHtml(meta) + '</div>';
@@ -1079,6 +1082,8 @@
           }
 
           card.innerHTML = html;
+          var still = card.querySelector('.discovery-still');
+          if (still) still.onerror = function() { still.remove(); };
           var thumb = card.querySelector('.camera-thumbnail');
           if (thumb) {
             thumb.addEventListener('load', function() {
@@ -1252,19 +1257,21 @@
       });
 
       // Finish setup
-      $('skip-setup').addEventListener('click', function(e) {
+      $('finish-manual').addEventListener('click', finishSetup);
+      $('skip-setup').addEventListener('click', finishSetup);
+      function finishSetup(e) {
         e.preventDefault();
-        var btn = $('skip-setup');
-        btn.disabled = true;
+        var manual = e.currentTarget === $('finish-manual');
+        $('skip-setup').disabled = $('finish-manual').disabled = true;
         setStatus($('finish-status'), 'Finishing setup…', '');
 	      fetch('/api/setup/complete', { method: 'POST' })
           .then(function(resp) { return readJSON(resp, 'Could not finish setup'); })
-          .then(function() { location.href = '/'; })
+          .then(function() { location.href = manual ? '/#add-manually' : '/'; })
           .catch(function(err) {
             setStatus($('finish-status'), err.message, 'error');
-            btn.disabled = false;
+            $('skip-setup').disabled = $('finish-manual').disabled = false;
           });
-      });
+      }
 
       function escapeHtml(str) {
         var div = document.createElement('div');

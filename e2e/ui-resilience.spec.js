@@ -32,7 +32,12 @@ test('settings sections fail independently and retry in place', async ({ page })
 
   await page.goto('/settings.html');
 
-  await page.getByRole('link', { name: 'Connections', exact: true }).click();
+  const section = page.getByLabel('System section', { exact: true });
+  if (await section.isVisible()) {
+    await section.selectOption({ label: 'Connections' });
+  } else {
+    await page.getByRole('link', { name: 'Connections', exact: true }).click();
+  }
   const error = page.getByRole('alert').filter({ hasText: 'Could not load MQTT settings.' });
   await expect(error).toBeVisible();
   await expect(page.locator('#rec-retain')).toHaveValue('14');

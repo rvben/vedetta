@@ -63,7 +63,7 @@
     </a>
     <div class="topnav-links">
       <a href="/" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="topnav-link active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="topnav-link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -79,7 +79,7 @@
   <main class="page" id="main" tabindex="-1">
     <div class="page-header">
       <div>
-        <h1>People</h1>
+        <h1>Recognition</h1>
         <p class="people-summary" id="people-summary">Loading…</p>
       </div>
       <div class="people-actions">
@@ -112,24 +112,8 @@
       <p><strong>Exclude</strong> stops an identity or appearance from being considered for recognition. <strong>Skip for now</strong> leaves it in the review queue.</p>
     </div>
 
-    <div class="people-toolbar">
-      <div class="search-wrap">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input type="search" id="people-search" class="search-input" placeholder="Search people by name…" aria-label="Search people" data-action-input="filterPeople(this.value)">
-      </div>
-    </div>
-
-    <!-- Known People -->
-    <section class="people-section" id="people-section" aria-labelledby="people-section-heading">
-      <div class="people-section-header">
-        <h2 id="people-section-heading">People</h2>
-        <span class="people-section-count" id="people-count">0</span>
-      </div>
-      <div class="people-grid" id="people-grid">
-        <div class="loading-state">Loading people...</div>
-      </div>
-    </section>
-
+    <div class="recognition-workspace">
+    <div class="review-queue">
     <!-- Unmatched Faces -->
     <section class="people-section" id="unmatched-section" aria-labelledby="unmatched-section-heading">
       <div class="people-section-header">
@@ -149,6 +133,28 @@
       <div class="unidentified-grid" id="unidentified-grid"></div>
       <div class="people-section-empty" id="unidentified-empty" hidden>No person events waiting for identification.</div>
     </section>
+    </div>
+    <div class="directory">
+    <div class="people-toolbar">
+      <div class="search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="search" id="people-search" class="search-input" placeholder="Search people by name…" aria-label="Search people" data-action-input="filterPeople(this.value)">
+      </div>
+    </div>
+
+    <!-- Known People -->
+    <section class="people-section" id="people-section" aria-labelledby="people-section-heading">
+      <div class="people-section-header">
+        <h2 id="people-section-heading">People</h2>
+        <span class="people-section-count" id="people-count">0</span>
+      </div>
+      <div class="people-grid" id="people-grid">
+        <div class="loading-state">Loading people...</div>
+      </div>
+    </section>
+
+    </div>
+    </div>
   </main>
 
   <!-- Identification Modal -->
@@ -188,7 +194,7 @@
   <nav class="bottom-tabs" role="navigation" aria-label="Mobile navigation">
     <div class="bottom-tabs-inner">
       <a href="/" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Cameras</a>
-      <a href="/events.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Events</a>
+      <a href="/events.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/></svg>Activity</a>
       <a href="/recordings.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>Recordings</a>
       <a href="/people.html" class="bottom-tab active" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Recognition</a>
       <a href="/settings.html" class="bottom-tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>System</a>
@@ -383,9 +389,14 @@
         if (trigger) trigger.setAttribute('aria-expanded', 'false');
         return;
       }
+      document.querySelectorAll('.person-faces:not(.hidden)').forEach(function(other) {
+        other.classList.add('hidden');
+        other.closest('.person-card').querySelector('.person-thumb-wrap').setAttribute('aria-expanded', 'false');
+      });
       el.classList.remove('hidden');
       if (trigger) trigger.setAttribute('aria-expanded', 'true');
       loadPersonDetails(personId, el);
+      el.closest('.person-card').scrollIntoView({block: 'nearest'});
     }
 
     function loadPersonDetails(personId, el) {
@@ -399,6 +410,13 @@
         var events = results[1] || [];
         var html = '';
 
+        var last = events.filter(function(ev) { return ev.snapshot_available; })
+          .sort(function(a, b) { return Date.parse(b.timestamp) - Date.parse(a.timestamp); })[0];
+        if (last) {
+          html += '<a class="profile-frame" href="/event.html?id=' + encodeURIComponent(last.id) + '">' +
+            '<img alt="Latest appearance" src="/api/events/' + encodeURIComponent(last.id) + '/snapshot">' +
+            escapeHtml(humanizeName(last.camera) + ' · ' + dateTimeLabel(last.timestamp)) + ' ↗</a>';
+        }
         // Faces section
         if (faces.length > 0) {
           html += '<div class="person-faces-heading">Faces (' + faces.length + ')</div>';
@@ -417,10 +435,11 @@
           html += '<div class="person-faces-heading">Appearances (' + events.length + ')</div>';
           html += '<div class="appearance-grid">';
           events.forEach(function(ev) {
-            var src = ev.snapshot_available ? '/api/events/' + encodeURIComponent(ev.id) + '/detection-crop' : '/api/cameras/' + encodeURIComponent(ev.camera) + '/snapshot';
+            var src = ev.snapshot_available ? '/api/events/' + encodeURIComponent(ev.id) + '/snapshot?width=480' : null;
             var time = dateTimeLabel(ev.timestamp);
             html += '<a href="/event.html?id=' + encodeURIComponent(ev.id) + '" title="' + escapeAttr(ev.camera) + ' — ' + escapeAttr(time) + '">'
-              + '<div class="appearance-thumb" data-bg="' + escapeAttr(src) + '"></div>'
+              + (src ? '<div class="appearance-thumb" data-bg="' + escapeAttr(src) + '"></div>' : '')
+              + escapeHtml(humanizeName(ev.camera) + ' · ' + time)
               + '</a>';
           });
           html += '</div>';
@@ -542,11 +561,30 @@
     }
 
     var _unmatchedFaces = [];
+    var reviewEvents = [];
+
+    function singleFace(face) {
+      return face.event_id && _unmatchedFaces.filter(function(other) {
+        return other.event_id === face.event_id;
+      }).length === 1;
+    }
+
+    function reviewScene(eventId, camera, time) {
+      var scene = eventId ? '<img class="review-scene" loading="lazy" alt="" src="/api/events/' +
+        encodeURIComponent(eventId) + '/snapshot">' : '';
+      return scene + '<span class="review-context">' + escapeHtml(camera ? humanizeName(camera) : 'Camera unavailable') +
+        ' · ' + escapeHtml(time) + '</span><span class="btn btn-primary">Identify</span>';
+    }
+
+    document.querySelector('.recognition-workspace').addEventListener('error', function(event) {
+      if (event.target.matches('img')) event.target.hidden = true;
+    }, true);
 
     function loadUnmatched() {
       fetch('/api/faces/unmatched?limit=50').then(readJSONResponse).then(function(data) {
         var faces = data.items || data || [];
         _unmatchedFaces = faces;
+        if (reviewEvents.length) renderAppearances();
         var grid = document.getElementById('unmatched-grid');
         var empty = document.getElementById('unmatched-empty');
         var countEl = document.getElementById('unmatched-count');
@@ -563,6 +601,7 @@
         _unmatchedFaces.forEach(function(f, i) {
           var faceTime = dateTimeLabel(f.timestamp);
           html += '<div class="unid-card" role="button" tabindex="0" data-action-click="openFaceModal(' + i + ')" aria-label="Identify face from ' + escapeAttr(f.camera || 'unknown camera') + ', ' + escapeAttr(faceTime) + '" title="' + escapeAttr((f.camera || '') + ' - ' + faceTime) + '">'
+            + reviewScene(f.event_id, f.camera, faceTime)
             + '<div class="face-thumb-tile" data-bg="/api/faces/' + f.id + '/crop"></div>'
             + '</div>';
         });
@@ -580,13 +619,12 @@
     }
 
     function openFaceModal(index) {
-      // Build event list from unmatched faces that have event_ids
-      _idModalEvents = [];
-      _unmatchedFaces.forEach(function(f) {
-        if (f.event_id) _idModalEvents.push(f.event_id);
-      });
-      if (!_idModalEvents.length) return;
-      _idModalIndex = Math.min(index, _idModalEvents.length - 1);
+      var face = _unmatchedFaces[index];
+      if (!face) return;
+      // Event assignment would affect every face in a group shot.
+      if (!singleFace(face)) return openAssignModal(face.id);
+      _idModalEvents = _unmatchedFaces.filter(singleFace).map(function(item) { return item.event_id; });
+      _idModalIndex = _idModalEvents.indexOf(face.event_id);
       _idModalSource = 'faces';
       openIdModal();
     }
@@ -595,17 +633,24 @@
 
     function loadUnidentified() {
       fetch('/api/events?label=person&limit=30').then(readJSONResponse).then(function(data) {
-        var events = data.items || data.events || data || [];
+        reviewEvents = data.items || data.events || data || [];
+        renderAppearances();
+      }).catch(showAppearanceError);
+    }
+
+    function renderAppearances() {
         var grid = document.getElementById('unidentified-grid');
         var empty = document.getElementById('unidentified-empty');
         var countEl = document.getElementById('unidentified-count');
-        var unidentified = events.filter(function(ev) {
+        var unidentified = reviewEvents.filter(function(ev) {
+          if (_unmatchedFaces.some(function(face) { return face.event_id && face.event_id === ev.id; })) return false;
           return (!ev.sub_label || ev.sub_label === '')
             && ev.sub_label !== '_ignored'
             && ev.snapshot_available
             && ev.score >= 0.65;
         });
         _unidentifiedCount = unidentified.length;
+        document.getElementById('unidentified-section').hidden = !unidentified.length && _unmatchedFaces.length > 0;
         if (countEl) countEl.textContent = String(_unidentifiedCount);
         updatePeopleSummary();
         if (!_unidentifiedCount) {
@@ -619,6 +664,7 @@
           var time = dateTimeLabel(ev.timestamp);
           html += '<div class="unid-card" data-event-id="' + escapeAttr(ev.id) + '" title="' + escapeAttr(ev.camera) + ' - ' + escapeAttr(time) + '">'
             + '<button type="button" class="unid-main" data-action-click="selectUnidentified(this, ' + jsStringArg(ev.id) + ')" aria-label="Identify person from ' + escapeAttr(ev.camera) + ', ' + escapeAttr(time) + '">'
+            + reviewScene(ev.id, ev.camera, time)
             + '<span class="face-thumb-tile" data-bg="/api/events/' + encodeURIComponent(ev.id) + '/detection-crop"></span>'
             + '</button>'
             + '<button class="unid-dismiss" data-action-click="event.stopPropagation();dismissAppearance(' + jsStringArg(ev.id) + ',this.parentElement)" aria-label="Exclude this appearance from identification" title="Exclude appearance">&times;</button>'
@@ -626,7 +672,11 @@
         });
         grid.innerHTML = html;
         lazyLoadBg(grid);
-      }).catch(function() {
+    }
+
+    function showAppearanceError() {
+        reviewEvents = [];
+        document.getElementById('unidentified-section').hidden = false;
         var empty = document.getElementById('unidentified-empty');
         if (empty) empty.setAttribute('hidden', '');
         renderInlineError('unidentified-grid', {
@@ -634,7 +684,6 @@
           message: 'The review queue could not be retrieved.',
           retry: loadUnidentified
         });
-      });
 
       // Cache people for inline picker
       _unidentifiedPeople = (peopleData || []).filter(function(p) { return p.name && !p.ignore; });
@@ -663,18 +712,28 @@
       var backdrop = document.getElementById('id-modal-backdrop');
       openManagedDialog(modal, backdrop, document.getElementById('id-modal-search'));
 
-	      document.getElementById('id-modal-snapshot').src = '/api/events/' + encodeURIComponent(eventId) + '/snapshot';
-	      document.getElementById('id-modal-crop').src = '/api/events/' + encodeURIComponent(eventId) + '/detection-crop';
+      var snapshot = document.getElementById('id-modal-snapshot');
+      var crop = document.getElementById('id-modal-crop');
+      var meta = document.getElementById('id-modal-meta');
+      var eventPath = '/api/events/' + encodeURIComponent(eventId);
+      var face = _idModalSource === 'faces' && _unmatchedFaces.find(function(f) { return f.event_id === eventId; });
+      snapshot.alt = 'Camera snapshot';
+      crop.alt = 'Detection crop';
+      snapshot.src = eventPath + '/snapshot';
+      crop.src = face ? '/api/faces/' + face.id + '/crop' : eventPath + '/detection-crop';
       document.getElementById('id-modal-counter').textContent = (_idModalIndex + 1) + ' / ' + _idModalEvents.length;
-
-      // Load event meta
-	      fetch('/api/events/' + encodeURIComponent(eventId)).then(readJSONResponse).then(function(ev) {
-        var time = dateTimeLabel(ev.timestamp);
-        document.getElementById('id-modal-meta').textContent = ev.camera.replace(/_/g, ' ') + ' — ' + time + ' — ' + Math.round(ev.score * 100) + '%';
-        document.getElementById('id-modal-snapshot').alt = 'Camera snapshot from ' + ev.camera.replace(/_/g, ' ') + ' at ' + time;
-        document.getElementById('id-modal-crop').alt = 'Detected face crop from ' + ev.camera.replace(/_/g, ' ') + ' at ' + time;
+      meta.textContent = 'Loading event details…';
+      fetch(eventPath).then(readJSONResponse).then(function(ev) {
+        if (_idModalEvents[_idModalIndex] !== eventId) return;
+        var time = ev.timestamp ? dateTimeLabel(ev.timestamp) : 'Time unavailable';
+        var camera = ev.camera.replace(/_/g, ' ');
+        var score = Number.isFinite(ev.score) ? Math.round(ev.score * 100) + '%' : 'Score unavailable';
+        meta.textContent = [camera, time, score].join(' · ');
+        snapshot.alt = 'Camera snapshot from ' + camera + ' at ' + time;
+        crop.alt = 'Detection crop from ' + camera + ' at ' + time;
       }).catch(function() {
-        document.getElementById('id-modal-meta').textContent = 'Event details are temporarily unavailable.';
+        if (_idModalEvents[_idModalIndex] !== eventId) return;
+        meta.textContent = 'Event details are temporarily unavailable.';
       });
 
       // Reset search

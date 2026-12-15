@@ -34,6 +34,12 @@ func openVideoStream(t *testing.T) (*net.TCPListener, net.Conn, *Source) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
+	answerVideoPlay(t, c)
+	return ln, c, source
+}
+
+func answerVideoPlay(t *testing.T, c net.Conn) {
+	t.Helper()
 	if err := c.SetDeadline(time.Now().Add(12 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +70,6 @@ func openVideoStream(t *testing.T) (*net.TCPListener, net.Conn, *Source) {
 			break
 		}
 	}
-	return ln, c, source
 }
 
 func sendTestIDR(t *testing.T, c net.Conn, sequence int) {

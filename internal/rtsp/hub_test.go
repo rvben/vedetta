@@ -242,6 +242,49 @@ func TestHubClose_ClearsAllSources(t *testing.T) {
 	}
 }
 
+func TestHubStartsOneQueuedStreamOnFirstVideo(t *testing.T) {
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	hub := NewHub(t.Context())
+	defer hub.Close()
+	start := time.Now()
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		hub.GetOrCreate("rtsp://" + ln.Addr().String() + "/" + name)
+	}
+	accept := func(deadline time.Duration, want bool) net.Conn {
+		t.Helper()
+		if err := ln.SetDeadline(start.Add(deadline)); err != nil {
+			t.Fatal(err)
+		}
+		c, err := ln.Accept()
+		if !want && os.IsTimeout(err) {
+			return nil
+		}
+		if err != nil {
+			t.Fatalf("queued stream still waiting after %v: %v", time.Since(start), err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		if !want {
+			t.Fatalf("unexpected extra connection after %v", time.Since(start))
+		}
+		return c
+	}
+	first := accept(time.Second, true)
+	for range 3 {
+		accept(time.Second, true)
+	}
+	answerVideoPlay(t, first)
+	accept(time.Since(start)+80*time.Millisecond, false) // PLAY alone does not free a slot.
+	sendTestIDR(t, first, 0)
+	sendTestIDR(t, first, 1)
+	accept(350*time.Millisecond, true)
+	t.Logf("fifth stream started after %v", time.Since(start))
+	accept(400*time.Millisecond, false) // Only one slot per started stream.
+}
+
 func TestHubBoundsStartupBurst(t *testing.T) {
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

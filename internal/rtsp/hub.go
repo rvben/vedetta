@@ -43,8 +43,8 @@ func SanitizeURL(rawURL string) string {
 
 // Hub manages one Source per RTSP URL, ensuring a single connection per stream.
 type Hub struct {
-	// Pace new connections independently of handshake latency. A camera
-	// that is offline cannot hold the next camera until its RTSP timeout.
+	// Pace new connections until video arrives or the startup slot expires.
+	// A stalled camera cannot hold the next one until its RTSP timeout.
 	starts  chan struct{}
 	mu      sync.Mutex
 	sources map[string]*managedSource
@@ -161,7 +161,10 @@ func (h *Hub) GetOrCreateWithTransport(url, transport string) *Source {
 		if !src.onDemand {
 			select {
 			case h.starts <- struct{}{}:
-				time.AfterFunc(500*time.Millisecond, func() { <-h.starts })
+				// The first packet and the timer can race. A late picture
+				// must never release a different source's slot.
+				src.releaseStart = sync.OnceFunc(func() { <-h.starts })
+				time.AfterFunc(500*time.Millisecond, src.releaseStart)
 			case <-srcCtx.Done():
 				return
 			}

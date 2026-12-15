@@ -61,6 +61,10 @@ type Source struct {
 	// connection itself. See Connect.
 	onDemand bool
 
+	// Set by the hub on the connection goroutine before Connect. Standalone
+	// and on-demand sources do not occupy a startup slot.
+	releaseStart func()
+
 	// reconnectSinks receive every reconnect increment in addition to this
 	// source's own counter. A Source is destroyed when its camera stops
 	// (hub.Remove) and recreated on restart, so a per-Source counter resets on
@@ -646,6 +650,9 @@ func (s *Source) connectOnce(ctx context.Context) error {
 		case err := <-waitDone:
 			return err
 		case elapsed := <-firstVideo:
+			if s.releaseStart != nil {
+				s.releaseStart()
+			}
 			slog.Info("RTSP first video packet", "url", label, "first_video", elapsed)
 		}
 	}

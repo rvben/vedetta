@@ -111,9 +111,36 @@ func TestReadinessGate503IsNotAnError(t *testing.T) {
 	}
 }
 
-// Once subsystems are up, nothing marks a 503, so a genuine one from a handler
-// reports as the fault it is. Without this the test above is satisfied by a
-// middleware that demoted every 503.
+func TestReadinessProbeStartupAndFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, level string
+		initialized bool
+	}{
+		{"starting", "DEBUG", false},
+		{"database unavailable", "ERROR", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db := newTestServer(t)
+			s.ready.Store(tc.initialized)
+			if tc.initialized {
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			buf := captureLogsAt(t, slog.LevelDebug)
+			handler := s.withTracing(requestLogMiddleware(s.readyMiddleware(authMiddleware(s, apiBodyLimitMiddleware(s.mux)))))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health/ready", nil))
+			got := findRequestLog(t, buf)
+			if rec.Code != http.StatusServiceUnavailable || got["status"] != float64(rec.Code) || got["level"] != tc.level {
+				t.Fatalf("response %d, logged %v at %v, want 503 at %s", rec.Code, got["status"], got["level"], tc.level)
+			}
+		})
+	}
+}
+
+// The control for TestReadinessGate503IsNotAnError keeps an unmarked
+// handler failure at error level after initialization.
 func TestServiceUnavailableAfterStartupIsAnError(t *testing.T) {
 	buf := captureLogs(t)
 

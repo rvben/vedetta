@@ -253,6 +253,8 @@ func (s *Server) GetHealthReady(w http.ResponseWriter, _ *http.Request) {
 	initialized := s.ready.Load()
 	checks := map[string]any{"initialized": initialized}
 	if !initialized {
+		// Readiness bypasses the startup gate but gives the same temporary 503.
+		markExpectedStatus(w)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "starting", "checks": checks})
 		return
 	}

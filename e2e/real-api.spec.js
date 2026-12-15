@@ -240,6 +240,10 @@ test('a real saved doorbell ring is acknowledged and its evidence survives endin
 test('a silent MSE connection recovers after the last buffered picture', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium-desktop', 'One viewer drives the shared live fixture');
   await signIn(page);
+  const players = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/lib/hls.min.js') players.push(request.url());
+  });
   await page.clock.install();
   const clients = [];
   page.on('websocket', socket => {
@@ -251,6 +255,7 @@ test('a silent MSE connection recovers after the last buffered picture', async (
   await expect.poll(() => video.evaluate(v =>
     !v.seeking && v.currentTime > 0.25 && v.getVideoPlaybackQuality().totalVideoFrames > 1)).toBe(true);
   await expect(video).toHaveJSProperty('videoWidth', 320);
+  expect(players).toEqual([]);
   const source = await video.getAttribute('src');
   await expect(page.locator('#stream-connecting')).toBeHidden();
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
@@ -287,7 +292,21 @@ test('event evidence and values fit a phone before playback', async ({ page }) =
 test('compact camera actions stay clear of status and captions at 320px', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 });
   await signIn(page);
-  await page.locator('#dashboard-density-select').selectOption('compact');
+  await page.waitForLoadState('domcontentloaded');
+  // Hold the dashboard script so the browser can paint the control before
+  // its change handler is registered.
+  const script = Promise.withResolvers();
+  await page.route('**/app.js', route => script.resolve(route), { times: 1 });
+  await page.reload({ waitUntil: 'commit' });
+  const density = page.locator('#dashboard-density-select');
+  const route = await script.promise;
+  try {
+    await expect(density).toBeDisabled();
+  } finally {
+    await route.continue();
+  }
+  await density.selectOption('compact');
+  await expect(page.locator('#camera-grid')).toHaveAttribute('data-density', 'compact');
   const tile = page.locator('#camera-grid .cam-card').first();
   await expect(tile.locator('.cam-pin')).toBeVisible();
   const bounds = await tile.evaluate(card => {

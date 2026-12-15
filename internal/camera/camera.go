@@ -680,7 +680,7 @@ func (c *Camera) readFrames(ctx context.Context) {
 
 	source := c.hub.GetOrCreateWithTransport(c.config.URL, c.config.RTSPTransport)
 
-	videoTrack := waitVideoTrack(ctx, source)
+	videoTrack, _ := source.WaitForVideoTrack(ctx)
 	if videoTrack == nil {
 		return
 	}
@@ -767,22 +767,6 @@ func (c *Camera) flushMotionBucket() {
 	}
 }
 
-// Both decoders can learn parameter sets from in-band packets. Wait for
-// the track itself even when an RTSP handshake is queued at startup.
-func waitVideoTrack(ctx context.Context, source *rtsp.Source) *rtsp.TrackInfo {
-	for ctx.Err() == nil {
-		if track := source.VideoTrack(); track != nil {
-			return track
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
-	return nil
-}
-
 // startSnapshotConsumer attaches a decoder to the main stream that caches
 // the latest full-resolution frame for high-quality snapshot requests.
 func (c *Camera) startSnapshotConsumer(ctx context.Context) {
@@ -794,7 +778,7 @@ func (c *Camera) startSnapshotConsumer(ctx context.Context) {
 
 	mainSource := c.hub.GetOrCreateWithTransport(recordURL, c.config.RTSPTransport)
 
-	videoTrack := waitVideoTrack(ctx, mainSource)
+	videoTrack, _ := mainSource.WaitForVideoTrack(ctx)
 	if videoTrack == nil {
 		return
 	}

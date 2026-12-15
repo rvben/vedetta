@@ -40,9 +40,9 @@ type Source struct {
 	tracksStale bool
 	connected   bool
 
-	// paramsReady wakes all current waiters. The track itself determines
+	// trackChanged wakes all current waiters. The track itself determines
 	// readiness, since a reconnect can replace it before a waiter runs.
-	paramsReady chan struct{}
+	trackChanged chan struct{}
 
 	// consumerPanics counts consumer callbacks that panicked and were detached.
 	consumerPanics atomic.Int64
@@ -232,12 +232,12 @@ func (s *Source) videoParamsReadyLocked() bool {
 	return !s.tracksStale && s.videoTrack != nil && len(s.videoTrack.SPS) >= minSPSLength && len(s.videoTrack.PPS) > 0
 }
 
-// The caller must hold s.mu. Incomplete tracks share the same waiters across
-// connection attempts until an SDP or in-band packet supplies both sets.
-func (s *Source) signalParamsReadyLocked() {
-	if s.paramsReady != nil && s.videoParamsReadyLocked() {
-		close(s.paramsReady)
-		s.paramsReady = nil
+// Wake both recording and negotiation waiters. Each rechecks its own
+// readiness condition under mu, including after a reconnect.
+func (s *Source) signalTrackChangeLocked() {
+	if s.trackChanged != nil {
+		close(s.trackChanged)
+		s.trackChanged = nil
 	}
 }
 
@@ -317,7 +317,7 @@ func (s *Source) SetVideoTrack(ti *TrackInfo) {
 	defer s.mu.Unlock()
 	s.tracksStale = false
 	s.videoTrack = ti
-	s.signalParamsReadyLocked()
+	s.signalTrackChangeLocked()
 }
 
 // SetAudioTrack sets the audio track info (for testing).
@@ -354,18 +354,33 @@ func (s *Source) WaitForVideoParams(ctx context.Context) bool {
 // parameters are ready. On timeout it returns the last known tracks as a
 // fallback with ready=false, even if a disconnected track has both sets.
 func (s *Source) WaitForTracks(ctx context.Context) (video, audio *TrackInfo, ready bool) {
+	return s.waitForTracks(ctx, true)
+}
+
+// WaitForVideoTrack wakes recorders and decoders at DESCRIBE so they can
+// receive in-band parameters from the first packets. A previously described
+// track remains usable during backoff. Cancellation returns nil tracks.
+func (s *Source) WaitForVideoTrack(ctx context.Context) (video, audio *TrackInfo) {
+	video, audio, _ = s.waitForTracks(ctx, false)
+	if ctx.Err() != nil {
+		return nil, nil
+	}
+	return video, audio
+}
+
+func (s *Source) waitForTracks(ctx context.Context, requireParams bool) (video, audio *TrackInfo, ready bool) {
 	for {
 		s.mu.Lock()
-		ready = s.videoParamsReadyLocked()
+		ready = s.videoTrack != nil && (!requireParams || s.videoParamsReadyLocked())
 		if ready || ctx.Err() != nil {
 			video, audio = s.videoTrack, s.audioTrack
 			s.mu.Unlock()
 			return video, audio, ready
 		}
-		if s.paramsReady == nil {
-			s.paramsReady = make(chan struct{})
+		if s.trackChanged == nil {
+			s.trackChanged = make(chan struct{})
 		}
-		wake := s.paramsReady
+		wake := s.trackChanged
 		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -708,7 +723,7 @@ func (s *Source) extractTracks(desc *description.Session, body []byte) {
 			}
 		}
 	}
-	s.signalParamsReadyLocked()
+	s.signalTrackChangeLocked()
 }
 
 func (s *Source) fanOutVideo(pkt *rtp.Packet) {
@@ -945,7 +960,7 @@ func (s *Source) maybeLearnParameterSets(pkt *rtp.Packet) {
 		track.PPS = append([]byte(nil), pps...)
 	}
 	s.videoTrack = &track
-	s.signalParamsReadyLocked()
+	s.signalTrackChangeLocked()
 }
 
 func (s *Source) fanOutAudio(pkt *rtp.Packet) {

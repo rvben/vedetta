@@ -70,6 +70,7 @@ type recordingAudio struct {
 	track          rtsp.TrackInfo
 	encoder        aac.RecordingEncoder
 	resampler      *audio.Upsampler
+	pcm            []int16
 	factor         int
 	skip           int
 	input, written uint64
@@ -198,7 +199,8 @@ func (sw *SegmentWriter) writeG711Audio(pkt *rtp.Packet) error {
 		}
 	}
 	r.input += uint64(len(pkt.Payload) * r.factor)
-	frames, err := r.encoder.Encode(r.resampler.Process(audio.DecodeG711(pkt.Payload, r.track.Codec == "PCMA")))
+	r.pcm = r.resampler.AppendG711(r.pcm[:0], pkt.Payload, r.track.Codec == "PCMA")
+	frames, err := r.encoder.Encode(r.pcm)
 	if err != nil {
 		sw.failAudio(fmt.Errorf("encode recording AAC: %w", err))
 		return nil

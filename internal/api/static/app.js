@@ -1175,6 +1175,8 @@ function startNativeHLS() {
   if (!video) { hideStreamConnecting(); enterDegradedState(name); return; }
 
   const seq = ++hlsSeq;
+  const native = video.canPlayType('application/vnd.apple.mpegurl');
+  const playerReady = native ? null : loadCameraHls();
   var warmupAttempts = 0;
   var hlsRestartsUsed = 0;
   nativeHLSTargetDuration = 1;
@@ -1249,7 +1251,8 @@ function startNativeHLS() {
         if (seq !== hlsSeq || signal.aborted) return;
         cancelTimer();
         if (r.ok) {
-          return r.text().then(function (playlist) {
+          return r.text().then(async function (playlist) {
+            if (playerReady) await playerReady;
             if (seq !== hlsSeq || signal.aborted) return;
             nativeHLSTargetDuration = liveHlsTargetDuration(playlist) || 1;
             // Each attachment owns its frame counters and deadline. Playlist
@@ -1266,7 +1269,7 @@ function startNativeHLS() {
               video.removeEventListener('error', onError);
               stop();
             };
-            if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            if (native) {
               video.src = url;
               requestMutedAutoplay(video);
             } else if (typeof Hls !== 'undefined' && Hls.isSupported()) {
@@ -3693,7 +3696,7 @@ function playbackWallTime(video) {
 
 // opts.quiet suppresses the toast (used when chaining into the next hour).
 // opts.railEvent names the rail event this playback was started from.
-function startPlayback(timestamp, opts) {
+async function startPlayback(timestamp, opts) {
   var name = getCameraName();
   if (!name) return;
 
@@ -3719,6 +3722,15 @@ function startPlayback(timestamp, opts) {
   playbackOffset = 0;
   playbackRequestedTime = new Date(timestamp);
   playbackStartTime = timestamp;
+
+  if (typeof Hls === 'undefined') {
+    // A seek, Stop or Go Live can supersede this request during download.
+    const seq = hlsSeq;
+    playbackMode = true;
+    updatePlaybackUI();
+    await loadCameraHls();
+    if (!playbackMode || seq !== hlsSeq) return;
+  }
 
   video.muted = true;
   video.playsInline = true;
@@ -3818,6 +3830,7 @@ function startPlayback(timestamp, opts) {
     };
   } else {
     toast('This browser cannot play recordings', 'error');
+    returnToLive();
     return;
   }
 
@@ -5452,6 +5465,8 @@ function initDashboardDensity() {
   applyCameraPin();
   var saved = localStorage.getItem('dashboard:density') || 'default';
   setDashboardDensity(saved);
+  var select = el('dashboard-density-select');
+  if (select) select.disabled = false;
 }
 
 // Apply persisted density as soon as the page is interactive.

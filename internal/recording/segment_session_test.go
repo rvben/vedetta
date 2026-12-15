@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pion/rtp"
@@ -50,6 +51,29 @@ func newSessionTestRig(t *testing.T, ctx context.Context) *sessionTestRig {
 		PPS:       []byte{0x68, 0xce, 0x38, 0x80},
 	})
 	return &sessionTestRig{sr: sr, src: src, url: url}
+}
+
+func TestRecorderAttachesAsSoonAsVideoIsDescribed(t *testing.T) {
+	rig := newSessionTestRig(t, t.Context())
+	rig.src.SetVideoTrack(nil)
+	synctest.Test(t, func(t *testing.T) {
+		rig.sr.StartRecording(t.Context(), "front", rig.url)
+		defer func() {
+			rig.sr.StopRecording("front")
+			rig.sr.Wait()
+		}()
+		synctest.Wait()
+		if rig.src.ConsumerCount() != 0 {
+			t.Fatal("recorder attached before the video track was known")
+		}
+		// A camera can deliver SPS and PPS with the first picture after PLAY.
+		// No timer or in-band packet should be needed to attach the writer.
+		rig.src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", ClockRate: 90000, IsVideo: true})
+		synctest.Wait()
+		if rig.src.ConsumerCount() != 1 {
+			t.Fatal("recorder would miss the first video packet after DESCRIBE")
+		}
+	})
 }
 
 func TestSegmentRecorderKeepsLearnedParametersAcrossGap(t *testing.T) {

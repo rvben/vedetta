@@ -24,3 +24,12 @@ func DecodeG711(payload []byte, aLaw bool) []int16 {
 	}
 	return pcm
 }
+
+// Expand all possible codewords once with the same decoder used for HLS.
+var aLawPCM, muLawPCM = func() ([]int16, []int16) {
+	var codes [256]byte
+	for i := range codes {
+		codes[i] = byte(i)
+	}
+	return DecodeG711(codes[:], true), DecodeG711(codes[:], false)
+}()

@@ -1,4 +1,29 @@
 'use strict';
+
+// WebRTC and MSE need no HLS library. Share one download across a live
+// fallback and any recording the viewer opens while it is in flight.
+let hlsDownload;
+function loadCameraHls() {
+  if (typeof Hls !== 'undefined') return Promise.resolve();
+  if (!hlsDownload) {
+    hlsDownload = new Promise(resolve => {
+      const script = document.createElement('script');
+      const timeout = setTimeout(finish, 8000);
+      function finish() {
+        clearTimeout(timeout);
+        script.onload = script.onerror = null;
+        script.remove();
+        hlsDownload = null;
+        resolve();
+      }
+      script.onload = script.onerror = finish;
+      script.src = '/lib/hls.min.js';
+      document.head.appendChild(script);
+    });
+  }
+  return hlsDownload;
+}
+
 // Build the live-HLS playlist URL for a camera at a given quality tier.
 //
 // startNativeHLS uses this for its warmup poll and the player's real request.

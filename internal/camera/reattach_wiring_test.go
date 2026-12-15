@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rvben/vedetta/internal/config"
@@ -309,6 +310,10 @@ func TestSnapshotConsumerIsRebuiltAfterTheSourceDetachesIt(t *testing.T) {
 
 func TestDelayedMainStreamStillProvidesSnapshots(t *testing.T) {
 	requireH264Decoder(t)
+	synctest.Test(t, testDelayedMainStream)
+}
+
+func testDelayedMainStream(t *testing.T) {
 	hub := rtsp.NewHub(t.Context())
 	defer hub.Close()
 	const mainURL = "rtsp://camera.invalid/main"
@@ -329,5 +334,8 @@ func TestDelayedMainStreamStillProvidesSnapshots(t *testing.T) {
 	}
 	// This camera sends parameter sets in-band after publishing its track.
 	src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", IsVideo: true, ClockRate: 90000})
-	waitFor(t, cam, "late main stream snapshot", func() bool { return src.ConsumerCount() == 1 })
+	synctest.Wait()
+	if src.ConsumerCount() != 1 {
+		t.Fatal("snapshot decoder missed the start of the delayed main stream")
+	}
 }

@@ -29,6 +29,28 @@ func TestUpsamplerIndependentOfPacketBoundaries(t *testing.T) {
 	}
 }
 
+func TestAppendG711MatchesDecodedPCM(t *testing.T) {
+	for _, aLaw := range []bool{false, true} {
+		payload := make([]byte, 513)
+		for i := range payload {
+			payload[i] = byte(i * 13)
+		}
+		for factor := 1; factor <= 6; factor++ {
+			ref := NewUpsampler(factor)
+			want := append(ref.Process(DecodeG711(payload, aLaw)), ref.Flush()...)
+			r := NewUpsampler(factor)
+			got := []int16{123}
+			for start := 0; start < len(payload); start += 29 {
+				got = r.AppendG711(got, payload[start:min(start+29, len(payload))], aLaw)
+			}
+			got = append(got, r.Flush()...)
+			if got[0] != 123 || !slices.Equal(got[1:], want) {
+				t.Fatalf("packetized audio differs from PCM for aLaw=%t factor=%d", aLaw, factor)
+			}
+		}
+	}
+}
+
 func TestUpsamplerRejectsSpectralImagesAndPreservesSpeech(t *testing.T) {
 	pcm := make([]int16, 8000)
 	for i := range pcm {

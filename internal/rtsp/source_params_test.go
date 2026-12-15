@@ -46,6 +46,36 @@ func TestVideoTrackSnapshotWhileLearningParameters(t *testing.T) {
 	}
 }
 
+func TestDescribeWakesRecorderBeforeInBandParameters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSource("rtsp://camera.invalid/stream")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		viewer := make(chan bool, 1)
+		recorder := make(chan *TrackInfo, 1)
+		go func() { viewer <- s.WaitForVideoParams(ctx) }()
+		go func() {
+			video, _ := s.WaitForVideoTrack(ctx)
+			recorder <- video
+		}()
+		synctest.Wait()
+		describeH264(s, nil, nil)
+		synctest.Wait()
+		if len(recorder) != 1 || len(viewer) != 0 {
+			t.Fatal("only the recorder should receive the incomplete SDP track")
+		}
+		if video := <-recorder; video == nil || video.Codec != "H264" || video.ClockRate != 90000 {
+			t.Fatalf("unexpected video track: %+v", video)
+		}
+		s.fanOutVideo(&rtp.Packet{Payload: []byte{0x67, 0x64, 0, 0x29}})
+		s.fanOutVideo(&rtp.Packet{Payload: []byte{0x68, 0xee}})
+		synctest.Wait()
+		if len(viewer) != 1 || !<-viewer {
+			t.Fatal("viewer did not wake after the first SPS and PPS")
+		}
+	})
+}
+
 func TestWaitForVideoParamsAfterReconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := NewSource("rtsp://camera.invalid/stream")

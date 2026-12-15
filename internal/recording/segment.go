@@ -305,18 +305,9 @@ func (sr *SegmentRecorder) recordLoop(ctx context.Context, cameraName, rtspURL, 
 
 	source := sr.hub.GetOrCreate(rtspURL)
 
-	// Wait for connection and track info
-	var videoTrack, audioTrack *rtsp.TrackInfo
-	for {
-		videoTrack, audioTrack = source.Tracks()
-		if videoTrack != nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
+	videoTrack, audioTrack := source.WaitForVideoTrack(ctx)
+	if videoTrack == nil {
+		return
 	}
 	slog.Info("starting native recording",
 		"camera", cameraName,

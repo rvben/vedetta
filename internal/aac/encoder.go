@@ -3,6 +3,7 @@
 package aac
 
 type Encoder interface {
+	// Encode consumes pcm synchronously. The caller can reuse it on return.
 	Encode(pcm []int16) ([][]byte, error)
 	Close()
 }

@@ -263,6 +263,33 @@ test('recording links start as soon as the camera resolves, with no timer gate',
   await expect(page.locator('#playback-badge')).toBeVisible({ timeout: 2000 });
 });
 
+test('only the latest seek attaches when the camera player finishes loading', async ({ page }) => {
+  const pending = Promise.withResolvers();
+  let downloads = 0;
+  await page.route('**/hls.min.js', route => {
+    downloads++;
+    pending.resolve(route);
+  });
+  await page.goto('/camera?name=test&t=' + requestedTime.toISOString(), { waitUntil: 'domcontentloaded' });
+  const route = await pending.promise;
+  const latest = '2026-08-12T18:47:45.000Z';
+  await page.evaluate(time => {
+    window.lastSeek = window.startPlayback(new Date(time));
+  }, latest);
+  await route.fulfill({
+    contentType: 'application/javascript',
+    body: hlsBoundaryStub() + `
+      window.attached = [];
+      window.Hls.prototype.attachMedia = function() { window.attached.push(this.url); };
+    `,
+  });
+  await page.evaluate(() => window.lastSeek);
+  expect(downloads).toBe(1);
+  expect(await page.evaluate(() => window.attached)).toEqual([
+    '/api/cameras/test/playback.m3u8?start=' + encodeURIComponent(latest) + '&duration=3600',
+  ]);
+});
+
 test('timeline prefetches one adjacent preview and consumes it on the next step', async ({ page }) => {
   await page.route('**/api/cameras/test/timeline?*', route => route.fulfill({
     json: { segments: [{ start_time: '2026-08-10T00:00:00Z', end_time: '2026-08-15T00:00:00Z' }], activity: [], events: [] },

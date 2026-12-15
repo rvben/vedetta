@@ -46,6 +46,13 @@ async function answerWebRTC(page, url, { audio = false, video = true } = {}) {
       }
       return peer.localDescription.toJSON();
     }, { offer: route.request().postDataJSON(), audio, video });
+    // Both peers run in this page. Linux WebKit can advertise only an mDNS
+    // name that the test runner cannot resolve. Keep the gathered port and
+    // send the host candidate over loopback so ICE can reach the sender.
+    if (process.platform === 'linux' && page.context().browser().browserType().name() === 'webkit') {
+      answer.sdp = answer.sdp.replace(/^a=candidate:.* typ host\b.*$/gm,
+        line => line.replace(/ [\w-]+\.local /i, ' 127.0.0.1 '));
+    }
     await route.fulfill({ json: answer });
   });
 }

@@ -296,20 +296,32 @@ test('a moving WebRTC picture stays live past the startup deadlines', async ({ p
   const camera = await serveWebRTC(page);
   await page.goto('/camera?name=test');
   const video = page.locator('#live-video');
-  await expect.poll(() => video.evaluate(v => v.currentTime), { timeout: 10000 }).toBeGreaterThan(0.25);
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/, { timeout: 10000 });
   await expect(page.locator('#stream-connecting')).toBeHidden();
-  // WebRTC encoding and presentation run in real time. Advancing only the
-  // JavaScript clock can fire the stall timer between two healthy pictures.
-  const progress = await video.evaluate(v => new Promise(resolve => {
+  // The loopback sender alternates red and blue. Count seconds with visible
+  // changes because WebKit's MediaStream clock can move backwards.
+  const movingSeconds = await video.evaluate(v => new Promise(resolve => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const start = performance.now();
-    const position = v.currentTime;
-    function presented(now) {
-      if (now - start >= 20000) resolve(v.currentTime - position);
-      else v.requestVideoFrameCallback(presented);
+    const changes = new Set();
+    let previous;
+    function presented() {
+      const elapsed = performance.now() - start;
+      if (elapsed >= 20000) return resolve(changes.size);
+      ctx.drawImage(v, 0, 0, 1, 1);
+      const [red, , blue] = ctx.getImageData(0, 0, 1, 1).data;
+      if (Math.abs(red - blue) > 100) {
+        const color = red > blue ? 'red' : 'blue';
+        if (previous && color !== previous) changes.add(Math.floor(elapsed / 1000));
+        previous = color;
+      }
+      v.requestVideoFrameCallback(presented);
     }
     v.requestVideoFrameCallback(presented);
   }));
-  expect(progress).toBeGreaterThan(15);
+  expect(movingSeconds).toBeGreaterThan(15);
   expect(camera.liveRequests.filter(url => url.endsWith('/webrtc/offer'))).toHaveLength(1);
   await expect(page.locator('#vc-time')).toHaveText('Live');
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);

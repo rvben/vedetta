@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -85,7 +86,7 @@ func TestReapIdleSkipsWarmButReapsOthers(t *testing.T) {
 	m.mu.Lock()
 	m.consumers[warmURL] = cwarm
 	m.consumers[coldURL] = ccold
-	m.warm[warmURL] = func() {}
+	m.warm[warmURL] = &hlsWarmSource{cancel: func() {}}
 	m.mu.Unlock()
 
 	m.reapIdle(time.Now())
@@ -183,18 +184,19 @@ func TestGetOrCreateWarmRespectsMembership(t *testing.T) {
 	m := NewHLSManager(hub)
 	defer m.Close()
 
+	w := &hlsWarmSource{source: src, ctx: t.Context(), cancel: func() {}}
 	// Not in the warm set: a supervisor that wakes after removal must not
 	// resurrect the consumer.
-	m.getOrCreateWarm(url)
+	m.getOrCreateWarm(url, w)
 	if consumerCount(m) != 0 {
 		t.Fatal("getOrCreateWarm must not create a consumer for a URL absent from the warm set")
 	}
 
 	// In the warm set: it creates the consumer.
 	m.mu.Lock()
-	m.warm[url] = func() {}
+	m.warm[url] = w
 	m.mu.Unlock()
-	m.getOrCreateWarm(url)
+	m.getOrCreateWarm(url, w)
 	if consumerCount(m) != 1 {
 		t.Fatal("getOrCreateWarm must create the consumer when the URL is warm")
 	}
@@ -307,16 +309,16 @@ func TestHLSJoinDuringGOP(t *testing.T) {
 				src.SimulateVideoRTPForTest(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(65530 + i), Timestamp: uint32(ts)}, Payload: payload})
 				src.SimulateAudioRTPForTest(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(i), Timestamp: uint32(i * 1024), Marker: true}, Payload: []byte{0, 16, 0, 8, 1}})
 				if i == tc.readyAt-1 {
-					ctx, cancel := context.WithCancel(t.Context())
-					cancel()
-					if _, ok := m.PlaylistWait(ctx, url); ok {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+					defer cancel()
+					if _, ok := m.PlaylistWait(ctx, url, false); ok {
 						t.Fatal("published an incomplete live window")
 					}
 				}
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
-			pl, ok := m.PlaylistWait(ctx, url)
+			pl, ok := m.PlaylistWait(ctx, url, false)
 			if !ok || strings.Count(pl, "#EXTINF:") != 6 {
 				t.Fatalf("expected six complete segments by frame %d", tc.readyAt)
 			}
@@ -380,5 +382,251 @@ func TestHLSJoinDuringGOPTranscodedAudio(t *testing.T) {
 	}
 	if first.BaseTime == 0 || end > second.BaseTime || second.BaseTime != 2*hlsTranscodeSampleRate {
 		t.Fatalf("first audio [%d,%d), next starts at %d", first.BaseTime, end, second.BaseTime)
+	}
+}
+
+func TestHLSFirstRequestBeforeNegotiation(t *testing.T) {
+	for _, mode := range []string{"warm", "on demand", "disconnect during startup"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const url = "rtsp://camera.invalid/live"
+				hub := rtsp.NewHub(t.Context())
+				defer hub.Close()
+				src := rtsp.NewSource(url)
+				hub.SetSourceForTest(url, src)
+				m := NewHLSManager(hub)
+				defer m.Close()
+				if mode != "on demand" {
+					m.SetWarmURLs([]string{url})
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 16*time.Second)
+				defer cancel()
+				result := make(chan string, 1)
+				go func() {
+					pl, _ := m.PlaylistWait(ctx, url, false)
+					result <- pl
+				}()
+				synctest.Wait()
+				track := &rtsp.TrackInfo{Codec: "H264", SPS: lossTestSPS, PPS: lossTestPPS}
+				src.SetVideoTrack(track)
+				synctest.Wait()
+				if mode == "disconnect during startup" {
+					src.SimulateReconnectForTest()
+					synctest.Wait()
+					src.SetVideoTrack(track)
+					synctest.Wait()
+				}
+				sendHLSWindow(src)
+				if pl := <-result; strings.Count(pl, "#EXTINF:") != 6 || ctx.Err() != nil {
+					t.Fatalf("first request missed the ready window: %v, consumers %d", ctx.Err(), src.ConsumerCount())
+				}
+			})
+		})
+	}
+}
+
+func TestHLSRetiresAudioEncoder(t *testing.T) {
+	enc := &fakeAACEncoder{}
+	withFakeEncoder(t, func(int, int) (aacEncoder, error) { return enc, nil })
+	const url = "rtsp://camera.invalid/live"
+	hub := rtsp.NewHub(t.Context())
+	defer hub.Close()
+	src := rtsp.NewSource(url)
+	hub.SetSourceForTest(url, src)
+	src.SetVideoTrack(h264Params())
+	src.SetAudioTrack(&rtsp.TrackInfo{Codec: "PCMU", ClockRate: 8000, ChannelCount: 1})
+	m := NewHLSManager(hub)
+	m.Playlist(url)
+	p := &rtp.Packet{Payload: make([]byte, 160)}
+	src.SimulateAudioRTPForTest(p)
+	m.Close()
+	if !enc.closed || enc.fed == 0 {
+		t.Fatal("the active audio encoder was not closed at shutdown")
+	}
+}
+
+func TestHLSReconnectRequiresFreshPictures(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const url = "rtsp://camera.invalid/live"
+		hub := rtsp.NewHub(t.Context())
+		defer hub.Close()
+		src := rtsp.NewSource(url)
+		hub.SetSourceForTest(url, src)
+		m := NewHLSManager(hub)
+		defer m.Close()
+		m.SetWarmURLs([]string{url})
+		track := &rtsp.TrackInfo{Codec: "H264", SPS: lossTestSPS, PPS: lossTestPPS}
+		src.SetVideoTrack(track)
+		synctest.Wait()
+		sendHLSWindow(src)
+		ctx, cancel := context.WithTimeout(t.Context(), 16*time.Second)
+		defer cancel()
+		if _, ok := m.PlaylistWait(ctx, url, false); !ok {
+			t.Fatal("missing initial live window")
+		}
+		before, ok := m.Segment(url, 5)
+		if !ok || len(before) == 0 {
+			t.Fatal("missing advertised segment")
+		}
+		init, version, ok := m.InitSegment(url, "")
+		if !ok || version == "" {
+			t.Fatal("missing initial decoder data")
+		}
+		checkPrevious := func() {
+			t.Helper()
+			if data, _, ok := m.InitSegment(url, version); !ok || !bytes.Equal(data, init) {
+				t.Error("previously advertised init was lost")
+			}
+			if seg, ok := m.Segment(url, 5); !ok || !bytes.Equal(seg, before) {
+				t.Error("previously advertised segment was lost")
+			}
+		}
+		src.SimulateReconnectForTest()
+		checkPrevious()
+		src.SetAudioTrack(&rtsp.TrackInfo{Codec: "AAC", ClockRate: 16000, ChannelCount: 1})
+		src.SetVideoTrack(track)
+		synctest.Wait()
+		check, stop := context.WithTimeout(t.Context(), time.Millisecond)
+		defer stop()
+		if _, ok := m.PlaylistWait(check, url, false); ok {
+			t.Fatal("served old footage on the new connection before receiving a picture")
+		}
+		sendHLSWindow(src)
+		checkPrevious()
+		pl, ok := m.PlaylistWait(ctx, url, false)
+		if !ok || !strings.Contains(pl, "#EXT-X-MEDIA-SEQUENCE:6\n") || !strings.Contains(pl, "#EXT-X-DISCONTINUITY\n") || strings.Count(pl, "#EXTINF:") != 6 {
+			t.Fatalf("new connection did not start its own live window: %s", pl)
+		}
+		if _, current, ok := m.InitSegment(url, ""); !ok || current == version {
+			t.Fatal("new audio track did not change the init")
+		}
+		for range 5 {
+			src.SimulateReconnectForTest()
+			src.SetVideoTrack(track)
+			synctest.Wait()
+			sendHLSWindow(src)
+		}
+		if _, ok := m.Segment(url, 5); ok {
+			t.Fatal("reconnect history exceeded the normal segment window")
+		}
+		if _, ok := m.Segment(url, 10); !ok {
+			t.Fatal("lost segment still inside the window")
+		}
+		if _, _, ok := m.InitSegment(url, version); ok {
+			t.Fatal("expired init was retained")
+		}
+	})
+}
+
+func sendHLSWindow(src *rtsp.Source) {
+	for i := range 62 {
+		payload := seiTestP
+		if i%10 == 0 {
+			payload = seiTestIDR
+		}
+		src.SimulateVideoRTPForTest(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(i), Timestamp: uint32(i * 9000)}, Payload: payload})
+	}
+}
+
+func TestHLSStopDuringWarmup(t *testing.T) {
+	for _, phase := range []string{"before negotiation", "before playlist"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const url = "rtsp://camera.invalid/live"
+				hub := rtsp.NewHub(t.Context())
+				defer hub.Close()
+				src := rtsp.NewSource(url)
+				hub.SetSourceForTest(url, src)
+				if phase == "before playlist" {
+					src.SetVideoTrack(h264Params())
+				}
+				m := NewHLSManager(hub)
+				defer m.Close()
+				m.SetWarmURLs([]string{url})
+				ctx, cancel := context.WithTimeout(t.Context(), 16*time.Second)
+				defer cancel()
+				done := make(chan bool, 1)
+				go func() {
+					_, ok := m.PlaylistWait(ctx, url, false)
+					done <- ok
+				}()
+				synctest.Wait()
+				m.SetWarmURLs(nil)
+				src.SetVideoTrack(h264Params())
+				synctest.Wait()
+				if _, _, ok := m.InitSegment(url, ""); ok {
+					t.Fatal("unexpected init")
+				}
+				if _, ok := m.Segment(url, 0); ok {
+					t.Fatal("unexpected media")
+				}
+				if n := src.ConsumerCount(); n != 0 {
+					t.Fatalf("stopped camera regained %d consumers", n)
+				}
+				if <-done || ctx.Err() != nil {
+					t.Fatalf("pending playlist did not stop with the camera: %v", ctx.Err())
+				}
+			})
+		})
+	}
+}
+
+func TestHLSWarmSourceReplacedBeforeNegotiation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const url = "rtsp://camera.invalid/live"
+		hub := rtsp.NewHub(t.Context())
+		defer hub.Close()
+		hub.SetSourceForTest(url, rtsp.NewSource(url))
+		m := NewHLSManager(hub)
+		defer m.Close()
+		m.SetWarmURLs([]string{url})
+		synctest.Wait()
+		replacement := rtsp.NewSource(url)
+		hub.SetSourceForTest(url, replacement)
+		replacement.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", SPS: lossTestSPS, PPS: lossTestPPS})
+		m.SetWarmURLs([]string{url})
+		synctest.Wait()
+		sendHLSWindow(replacement)
+		if pl, ok := m.Playlist(url); !ok || strings.Count(pl, "#EXTINF:") != 6 {
+			t.Fatal("the replacement source did not warm until a viewer arrived")
+		}
+	})
+}
+
+func TestHLSCanceledPlaylistDoesNotStartSource(t *testing.T) {
+	const url = "rtsp://camera.invalid/live"
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	hub := rtsp.NewHub(ctx)
+	defer hub.Close()
+	m := NewHLSManager(hub)
+	defer m.Close()
+	m.PlaylistWait(ctx, url, false)
+	if hub.Get(url) != nil {
+		t.Fatal("canceled request started a source")
+	}
+	m.Close()
+	m.Playlist(url)
+	if hub.Get(url) != nil {
+		t.Fatal("closed manager started a source")
+	}
+}
+
+func TestHLSUnsupportedVideo(t *testing.T) {
+	const url = "rtsp://camera.invalid/live"
+	hub := rtsp.NewHub(t.Context())
+	defer hub.Close()
+	src := rtsp.NewSource(url)
+	video := h264Params()
+	video.Codec = "H265"
+	src.SetVideoTrack(video)
+	hub.SetSourceForTest(url, src)
+	m := NewHLSManager(hub)
+	defer m.Close()
+	c := m.getOrCreate(url)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, ok := m.PlaylistWait(ctx, url, false); ok || ctx.Err() != nil || c.retired() {
+		t.Fatalf("unsupported request waited or replaced the consumer: %v retired=%v", ctx.Err(), c.retired())
 	}
 }

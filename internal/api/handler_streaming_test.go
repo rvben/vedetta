@@ -1,13 +1,20 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/pion/rtp"
+
+	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/config"
+	"github.com/rvben/vedetta/internal/rtsp"
+	"github.com/rvben/vedetta/internal/stream"
 )
 
 // The browser is the WebRTC offerer, so its RTCPeerConnection ICE servers are
@@ -98,11 +105,6 @@ func TestPickWebRTCRTSPURL(t *testing.T) {
 	}
 }
 
-// iOS native HLS must default to the sub-stream: AVFoundation cold-warms
-// the sub-stream in ~1s vs ~7s for the main/record stream and plays it
-// with zero stalls, whereas the main stream flaps (server logs "buffer
-// length exceeds 255") and AVFoundation cannot recover, cascading the
-// client to ~1fps snapshots. ?quality=high opts back into full-res.
 func TestPickHLSRTSPURL(t *testing.T) {
 	const (
 		sub  = "rtsp://cam/stream2"
@@ -125,5 +127,79 @@ func TestPickHLSRTSPURL(t *testing.T) {
 					sub, main, tt.quality, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestLiveHLSPlaylistRoutesEveryResourceToRequestedStream(t *testing.T) {
+	hub := rtsp.NewHub(t.Context())
+	defer hub.Close()
+	cfg := config.CameraConfig{Name: "porch", URL: "rtsp://camera.invalid/sub", RecordURL: "rtsp://camera.invalid/main"}
+	mgr := camera.NewManager([]config.CameraConfig{cfg}, nil, config.MotionConfig{}, nil, nil, nil, hub, "", 85, config.RecordingConfig{}, nil, nil, nil, nil)
+	s := &Server{cameras: mgr, hls: stream.NewHLSManager(hub)}
+	defer s.hls.Close()
+	handler := Handler(s)
+
+	// Only the selected track has media. A relative URI without the
+	// requested quality will send the reader to the wrong consumer.
+	for _, tc := range []struct{ source, query string }{
+		{cfg.RecordURL, "?quality=high&ignored=value"},
+		{cfg.URL, ""},
+	} {
+		src := rtsp.NewSource(tc.source)
+		hub.SetSourceForTest(tc.source, src)
+		src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", ClockRate: 90000,
+			SPS: []byte{0x67, 0x64, 0, 0x0b, 0xac, 0xb4, 0x0a, 0x0c, 0xd8, 8, 0x80, 0, 0, 3, 0, 0x80, 0, 0, 0x0a, 7, 0x8a, 0x15, 0x50},
+			PPS: []byte{0x68, 0xef, 0x0f, 0x2c, 0x8b}})
+		s.hls.Playlist(tc.source)
+		for i := range 62 {
+			payload := []byte{0x41, 0x9a, 0x21, 0x6c, 0x45, 0xff}
+			if i%10 == 0 {
+				payload = []byte{0x65, 0x88, 0x84, 0, 0x33, 0xff}
+			}
+			src.SimulateVideoRTPForTest(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(i), Timestamp: uint32(i * 9000)}, Payload: payload})
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/cameras/porch/live.m3u8"+tc.query, nil)
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		cancel()
+		if out.Code != 200 {
+			t.Fatalf("playlist: %d %s", out.Code, out.Body.String())
+		}
+		init, segments := 0, 0
+		for line := range strings.SplitSeq(out.Body.String(), "\n") {
+			isMap := strings.HasPrefix(line, "#EXT-X-MAP:")
+			if isMap {
+				_, line, _ = strings.Cut(line, "URI=\"")
+				line = strings.TrimSuffix(line, "\"")
+			} else if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			u, err := req.URL.Parse(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u.Query().Get("ignored") != "" || u.Query().Get("quality") != req.URL.Query().Get("quality") {
+				t.Fatalf("wrong query for %s: %s", tc.query, line)
+			}
+			child := httptest.NewRequest(http.MethodGet, u.String(), nil)
+			res := httptest.NewRecorder()
+			if isMap {
+				if u.Query().Get("v") == "" {
+					t.Fatal("missing init version")
+				}
+				init++
+			} else {
+				segments++
+			}
+			handler.ServeHTTP(res, child)
+			if res.Code != 200 || res.Body.Len() == 0 {
+				t.Fatalf("%s: %d", line, res.Code)
+			}
+		}
+		if init != 1 || segments != 6 {
+			t.Fatalf("got %d init and %d segment URIs", init, segments)
+		}
 	}
 }

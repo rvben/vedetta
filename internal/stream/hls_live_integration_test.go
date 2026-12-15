@@ -85,7 +85,7 @@ func TestLiveHLSPipelineProducesVideo(t *testing.T) {
 	m := NewHLSManager(hub)
 	defer m.Close()
 
-	pl, ok := m.PlaylistWait(ctx, rtspURL)
+	pl, ok := m.PlaylistWait(ctx, rtspURL, false)
 	if !ok {
 		t.Fatalf("PlaylistWait returned not-ready for %s within the warmup window: "+
 			"the camera page would fall back to snapshot-only here", safe)
@@ -134,7 +134,7 @@ func TestLiveHLSPipelineProducesVideo(t *testing.T) {
 	}
 	t.Logf("playlist OK: %d live segments advertised", len(matches))
 
-	init, ver, ok := m.InitSegment(rtspURL)
+	init, ver, ok := m.InitSegment(rtspURL, "")
 	if !ok || len(init) == 0 || ver == "" {
 		t.Fatalf("init segment not served: ok=%v len=%d ver=%q", ok, len(init), ver)
 	}

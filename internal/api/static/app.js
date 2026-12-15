@@ -1133,6 +1133,33 @@ function clearNativeHLS() {
   nativeHLSHasDecodedFrame = false;
 }
 
+// A cold camera needs several GOPs before the player can start. Keep the
+// connecting indicator and snapshot until the preview has real pixels.
+// Warm playlist responses cancel the timer without opening another stream.
+function startHLSPreview(name, signal) {
+  const timer = setTimeout(() => {
+    const viewport = el('live-viewport');
+    if (!viewport || document.hidden) return;
+    const preview = new Image();
+    preview.alt = '';
+    preview.className = 'hls-preview';
+    function remove() {
+      document.removeEventListener('visibilitychange', remove);
+      signal.removeEventListener('abort', remove);
+      preview.onerror = null;
+      preview.removeAttribute('src');
+      preview.remove();
+    }
+    preview.onerror = remove;
+    document.addEventListener('visibilitychange', remove);
+    signal.addEventListener('abort', remove, { once: true });
+    preview.src = '/api/cameras/' + encodeURIComponent(name) + '/mjpeg';
+    viewport.appendChild(preview);
+  }, 600);
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  return () => clearTimeout(timer);
+}
+
 // Live HLS uses native playback on Safari and hls.js on other browsers.
 // Start muted and expose the audio button for one-tap listening. A warmup
 // loop tolerates initial 503s while the server builds a live window.
@@ -1142,8 +1169,6 @@ function startNativeHLS() {
   stopStream();
   hideLiveOffline();
   showStreamConnecting('Live');
-  // Show the snapshot the user just tapped while HLS warms up (~1-2s+)
-  // instead of a black void; cleared on the first live frame.
   showSnapshotBackdrop(name);
 
   const video = el('live-video');
@@ -1210,30 +1235,34 @@ function startNativeHLS() {
     hlsWarmupTimer = setTimeout(attempt, HLS_WARMUP_RETRY_MS);
   }
 
-  // The server returns 503 + Retry-After until the first segment exists.
-  // Poll the playlist ourselves before handing the URL to the <video> so a
-  // single early error does not put the element into a permanent failed
-  // state on iOS.
+  // Wait for a full window before handing the URL to the player. A
+  // premature 503 can leave native HLS in a permanent failure state.
   function attempt() {
     if (seq !== hlsSeq) return;
     var url = liveHlsUrl(name, 'high');
-    fetch(url, { cache: 'no-store' })
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const cancelTimer = startHLSPreview(name, signal);
+    stopHLSWatch = () => controller.abort();
+    fetch(url, { cache: 'no-store', signal })
       .then(function (r) {
-        if (seq !== hlsSeq) return;
+        if (seq !== hlsSeq || signal.aborted) return;
+        cancelTimer();
         if (r.ok) {
           return r.text().then(function (playlist) {
-            if (seq !== hlsSeq) return;
+            if (seq !== hlsSeq || signal.aborted) return;
             nativeHLSTargetDuration = liveHlsTargetDuration(playlist) || 1;
             // Each attachment owns its frame counters and deadline. Playlist
             // warmup and a previous source must not consume the new budget.
             var stop = watchLiveVideo(video, {
               timeout: HLS_STALL_TIMEOUT_MS,
-              onFirstFrame,
+              onFirstFrame() { controller.abort(); onFirstFrame(); },
               onStartupTimeout: fallback,
               onStall: fallback,
             });
             video.addEventListener('error', onError);
             stopHLSWatch = function() {
+              controller.abort();
               video.removeEventListener('error', onError);
               stop();
             };
@@ -1257,6 +1286,7 @@ function startNativeHLS() {
             }
           });
         }
+        detachLiveHLS();
         if (r.status === 503 && warmupAttempts < HLS_MAX_WARMUP_RETRIES) {
           warmupAttempts++;
           hlsWarmupTimer = setTimeout(attempt, HLS_WARMUP_RETRY_MS);
@@ -1265,7 +1295,7 @@ function startNativeHLS() {
         fallback();
       })
       .catch(function () {
-        if (seq !== hlsSeq) return;
+        if (seq !== hlsSeq || signal.aborted) return;
         detachLiveHLS();
         if (warmupAttempts < HLS_MAX_WARMUP_RETRIES) {
           warmupAttempts++;

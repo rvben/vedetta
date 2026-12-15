@@ -134,14 +134,8 @@ func (s *Server) GetMSEWebSocket(w http.ResponseWriter, r *http.Request, name st
 	s.mse.HandleWebSocket(w, r, name, rtspURL)
 }
 
-// pickHLSRTSPURL chooses which RTSP source vedetta muxes for live HLS. The
-// default is the sub-stream, mirroring pickWebRTCRTSPURL: iOS Safari's
-// native HLS engine (AVFoundation) cold-warms the sub-stream in ~1s and
-// plays it with zero stalls, whereas the main/record stream warms in ~7s
-// and flaps (server logs "buffer length exceeds 255") - AVFoundation
-// cannot recover from that flap and the client cascades to ~1fps
-// snapshots. ?quality=high opts back into the full-res record stream for
-// clients that explicitly want it.
+// The detect stream is kept warm for native HLS. Only an explicit
+// high-quality request should start muxing the record stream.
 func pickHLSRTSPURL(detectURL, recordURL, quality string) string {
 	if quality == "high" {
 		return recordURL
@@ -173,7 +167,7 @@ func (s *Server) GetLiveHLS(w http.ResponseWriter, r *http.Request, name string)
 	// that gives up (or the deadline) releases the wait.
 	ctx, cancel := context.WithTimeout(r.Context(), hlsWarmupWait)
 	defer cancel()
-	playlist, ok := s.hls.PlaylistWait(ctx, rtspURL)
+	playlist, ok := s.hls.PlaylistWait(ctx, rtspURL, r.URL.Query().Get("quality") == "high")
 	if !ok {
 		// The stream never warmed within the window (camera offline / no
 		// keyframe). Only now is a 503 honest.
@@ -203,7 +197,7 @@ func (s *Server) GetLiveHLSInit(w http.ResponseWriter, r *http.Request, name str
 		s.hlsViewers.seen(name, r.RemoteAddr)
 	}
 
-	init, version, ok := s.hls.InitSegment(s.hlsRTSPURL(r, cam))
+	init, version, ok := s.hls.InitSegment(s.hlsRTSPURL(r, cam), r.URL.Query().Get("v"))
 	if !ok {
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "stream warming up"})

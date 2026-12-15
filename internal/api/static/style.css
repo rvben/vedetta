@@ -2340,6 +2340,13 @@ body.activity-surface input[type="search"] {
   display: block;
 }
 
+.live-viewport .hls-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
 .live-viewport img.snapshot-missing { visibility: hidden; }
 
 .live-viewport .hidden { display: none !important; }

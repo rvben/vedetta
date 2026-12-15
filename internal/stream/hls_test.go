@@ -34,7 +34,7 @@ func closeOneSecondSegment(c *hlsConsumer) {
 // error (CoreMediaError -16849) and never retries, cascading the camera
 // page to ~1fps snapshots. The handler must therefore NOT answer the cold
 // window with an immediate 503: waitPlaylist must hold the request until
-// the first segment is cut and then return the real playlist, so AVPlayer
+// the full window is ready and then return the real playlist, so AVPlayer
 // only ever sees a 200.
 func TestHLSWaitPlaylistBlocksUntilReady(t *testing.T) {
 	c := newHLSConsumer(nil, nil)
@@ -55,7 +55,7 @@ func TestHLSWaitPlaylistBlocksUntilReady(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	pl, ok := c.waitPlaylist(ctx)
+	pl, ok := c.waitPlaylist(ctx, false)
 	elapsed := time.Since(start)
 
 	if !ok {
@@ -101,7 +101,7 @@ func TestHLSWaitPlaylistTimesOut(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, ok := c.waitPlaylist(ctx)
+	_, ok := c.waitPlaylist(ctx, false)
 	elapsed := time.Since(start)
 
 	if ok {
@@ -116,10 +116,10 @@ func TestHLSWaitPlaylistTimesOut(t *testing.T) {
 
 func TestHLSPlaylistEmptyUntilFirstSegment(t *testing.T) {
 	c := newHLSConsumer(nil, nil)
-	if _, ok := c.playlist(); ok {
+	if _, ok := c.playlist(false); ok {
 		t.Fatal("playlist must report not-ready while the ring is empty")
 	}
-	if _, _, ok := c.initSeg(); ok {
+	if _, _, ok := c.initSeg(""); ok {
 		t.Fatal("init segment must report not-ready before it is built")
 	}
 }
@@ -133,12 +133,12 @@ func TestHLSPlaylistFormat(t *testing.T) {
 		{id: 6, data: []byte("c"), duration: 1.5},
 	}
 
-	pl, ok := c.playlist()
+	pl, ok := c.playlist(false)
 	if !ok {
 		t.Fatal("playlist must be ready once the ring has segments")
 	}
 
-	_, ver, ok := c.initSeg()
+	_, ver, ok := c.initSeg("")
 	if !ok || ver == "" {
 		t.Fatalf("initSeg must expose a non-empty version, got ok=%v ver=%q", ok, ver)
 	}
@@ -186,7 +186,7 @@ func TestHLSPlaylistLetsPlayerStartOnIndependentSegment(t *testing.T) {
 		c.ring = append(c.ring, hlsSegment{id: i, data: []byte("segment"), duration: 1.0})
 	}
 
-	pl, ok := c.playlist()
+	pl, ok := c.playlist(false)
 	if !ok {
 		t.Fatal("playlist must be ready once the ring has segments")
 	}
@@ -203,7 +203,7 @@ func TestHLSPlaylistOmitsStartHintForShortColdWindow(t *testing.T) {
 	c.initSegment = []byte("INIT")
 	c.ring = []hlsSegment{{id: 1, data: []byte("segment"), duration: 1.0}}
 
-	pl, ok := c.playlist()
+	pl, ok := c.playlist(false)
 	if !ok {
 		t.Fatal("playlist must be ready once the ring has segments")
 	}
@@ -217,7 +217,7 @@ func TestHLSPlaylistCarriesProgramDateTime(t *testing.T) {
 	c.initSegment = []byte("INIT")
 	closeOneSecondSegment(c)
 
-	pl, ok := c.playlist()
+	pl, ok := c.playlist(false)
 	if !ok {
 		t.Fatal("playlist must be ready once a segment is cut")
 	}
@@ -244,7 +244,7 @@ func TestHLSDiscontinuitySequenceAdvancesWhenMarkerIsEvicted(t *testing.T) {
 		closeOneSecondSegment(c)
 	}
 
-	pl, ok := c.playlist()
+	pl, ok := c.playlist(false)
 	if !ok {
 		t.Fatal("playlist must be ready")
 	}
@@ -266,12 +266,12 @@ func TestHLSPlaylistMapURIIsVersioned(t *testing.T) {
 	c.initSegment = []byte("INIT-A")
 	c.ring = []hlsSegment{{id: 1, data: []byte("a"), duration: 1.0}}
 
-	pl, ok := c.playlist()
+	pl, ok := c.playlist(false)
 	if !ok {
 		t.Fatal("playlist must be ready once the ring has segments")
 	}
 
-	_, ver, ok := c.initSeg()
+	_, ver, ok := c.initSeg("")
 	if !ok || ver == "" {
 		t.Fatalf("initSeg must expose a non-empty version, got ok=%v ver=%q", ok, ver)
 	}
@@ -293,19 +293,19 @@ func TestHLSInitVersionTracksInitContent(t *testing.T) {
 	c := newHLSConsumer(nil, nil)
 
 	c.initSegment = []byte("INIT-A")
-	_, verA, ok := c.initSeg()
+	_, verA, ok := c.initSeg("")
 	if !ok || verA == "" {
 		t.Fatalf("expected a version for INIT-A, got ok=%v ver=%q", ok, verA)
 	}
 
 	c.initSegment = []byte("INIT-A")
-	_, verAagain, _ := c.initSeg()
+	_, verAagain, _ := c.initSeg("")
 	if verAagain != verA {
 		t.Errorf("identical init bytes produced different versions: %q vs %q", verA, verAagain)
 	}
 
 	c.initSegment = []byte("INIT-B-different")
-	_, verB, _ := c.initSeg()
+	_, verB, _ := c.initSeg("")
 	if verB == verA {
 		t.Errorf("rebuilt init with different bytes produced the same version %q; AVPlayer would never refetch", verB)
 	}
@@ -343,7 +343,7 @@ func TestHLSSegmentRotationIsMonotonicAndBounded(t *testing.T) {
 	}
 
 	// MEDIA-SEQUENCE in the rendered playlist tracks the oldest retained id.
-	pl, ok := c.playlist()
+	pl, ok := c.playlist(false)
 	if !ok {
 		t.Fatal("playlist must be ready")
 	}
@@ -431,7 +431,7 @@ func TestHLSInitSegmentReturnsDefensiveCopy(t *testing.T) {
 	c := newHLSConsumer(nil, nil)
 	c.initSegment = []byte{0x01, 0x02, 0x03}
 
-	got, _, ok := c.initSeg()
+	got, _, ok := c.initSeg("")
 	if !ok {
 		t.Fatal("init segment must be served once present")
 	}
@@ -454,4 +454,30 @@ func itoa(v uint64) string {
 		v /= 10
 	}
 	return string(b[i:])
+}
+
+func TestHLSPlaylistMapsEachCodecConfiguration(t *testing.T) {
+	c := newHLSConsumer(nil, nil)
+	c.initSegment = []byte("INIT-A")
+	closeOneSecondSegment(c)
+	_, a, _ := c.initSeg("")
+	c.initSegment = []byte("INIT-B")
+	c.pendingDisc = true
+	closeOneSecondSegment(c)
+	closeOneSecondSegment(c)
+	_, b, _ := c.initSeg("")
+	pl, ok := c.playlist(false)
+	first, second, disc := strings.Index(pl, "?v="+a), strings.Index(pl, "?v="+b), strings.Index(pl, "#EXT-X-DISCONTINUITY\n")
+	if !ok || strings.Count(pl, "#EXT-X-MAP:") != 2 || first < 0 || first >= strings.Index(pl, "live/0\n") || disc <= strings.Index(pl, "live/0\n") || second <= disc || second >= strings.Index(pl, "live/1\n") {
+		t.Fatalf("init maps must precede the matching segments across a discontinuity:\n%s", pl)
+	}
+	if old, _, ok := c.initSeg(a); !ok || string(old) != "INIT-A" {
+		t.Fatal("old version lost")
+	}
+	for range hlsWindowSegments {
+		closeOneSecondSegment(c)
+	}
+	if _, _, ok := c.initSeg(a); ok {
+		t.Fatal("expired version returned an unrelated init")
+	}
 }

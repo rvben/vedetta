@@ -21,7 +21,7 @@ async function cameraFixtures(page, options = {}) {
   await page.route('**/partials/**', route => route.fulfill({ body: '', contentType: 'text/html' }));
 }
 
-async function openLiveHLS(page) {
+async function openLiveHLS(page, options = {}) {
   await page.addInitScript(() => {
     window.RTCPeerConnection = class { addTransceiver() {} createOffer() { return Promise.reject(new Error('No route')); } close() {} };
     HTMLMediaElement.prototype.canPlayType = () => '';
@@ -42,10 +42,72 @@ async function openLiveHLS(page) {
       destroy() { window.__hlsDestroyed++; }
     };
   ` }));
-  await cameraFixtures(page, { online: true });
+  await cameraFixtures(page, { online: true, handle: options.handle });
   await page.goto('/camera?name=nursery');
+  if (options.warming) await options.warming();
   await expect.poll(() => page.evaluate(() => window.__hlsSources)).toContain('/api/cameras/nursery/live.m3u8');
 }
+
+test('cold HLS previews motion until the first decoded video frame', async ({ page }) => {
+  await page.addInitScript(() => {
+    HTMLVideoElement.prototype.requestVideoFrameCallback = cb => { window.nextFrame = cb; return 1; };
+    HTMLVideoElement.prototype.cancelVideoFrameCallback = () => {};
+  });
+  const preview = page.locator('#live-viewport img[src$="/mjpeg"]');
+  const live = page.locator('#btn-go-live');
+  let playlist;
+  await openLiveHLS(page, {
+    handle(route, path) {
+      if (path.endsWith('/live.m3u8')) { playlist = route; return true; }
+      if (path.endsWith('/mjpeg')) return route.fulfill({ path: 'internal/api/static/icon-192.png' });
+    },
+    async warming() {
+      await expect(preview).toBeVisible({ timeout: 3000 });
+      await expect(preview).toHaveJSProperty('naturalWidth', 192);
+      await expect(page.locator('#stream-connecting')).toBeVisible();
+      await expect(live).not.toHaveClass(/is-live/);
+      await playlist.fulfill({ body: '#EXTM3U', contentType: 'application/vnd.apple.mpegurl' });
+    },
+  });
+  await expect(preview).toBeVisible();
+  await page.locator('#live-video').evaluate(v => {
+    Object.defineProperty(v, 'paused', { value: false });
+    v.dispatchEvent(new Event('playing'));
+    window.nextFrame();
+  });
+  await expect(live).toHaveClass(/is-live/);
+  await expect(preview).toHaveCount(0);
+});
+
+test('hiding the page stops the preview without interrupting HLS startup', async ({ page }) => {
+  let playlist;
+  const preview = page.locator('#live-viewport img[src$="/mjpeg"]');
+  await openLiveHLS(page, {
+    handle(route, path) {
+      if (path.endsWith('/live.m3u8')) { playlist = route; return true; }
+      if (path.endsWith('/mjpeg')) return route.fulfill({ path: 'internal/api/static/icon-192.png' });
+    },
+    async warming() {
+      await expect(preview).toBeVisible();
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await expect(preview).toHaveCount(0, { timeout: 1000 });
+      await playlist.fulfill({ body: '#EXTM3U', contentType: 'application/vnd.apple.mpegurl' });
+    },
+  });
+});
+
+test('warm HLS skips the preview request', async ({ page }) => {
+  await page.clock.install();
+  let requests = 0;
+  await openLiveHLS(page, { handle(route, path) {
+    if (path.endsWith('/mjpeg')) requests++;
+  } });
+  await page.clock.fastForward(1000);
+  expect(requests).toBe(0);
+});
 
 test('failed live connection falls back to audio-capable HLS and cleans up', async ({ page }) => {
   await openLiveHLS(page);

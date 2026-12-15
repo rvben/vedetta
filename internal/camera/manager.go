@@ -15,10 +15,6 @@ import (
 )
 
 const (
-	// cameraStartStagger spaces camera startups so they do not all open their
-	// RTSP connections at the same moment.
-	cameraStartStagger = 2 * time.Second
-
 	// cameraStopTimeout bounds how long a stop waits for a camera to finish.
 	// A camera wedged in a blocking read must not hold up the caller, which is
 	// usually an HTTP request.
@@ -110,31 +106,23 @@ func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion
 	return m
 }
 
-// Start brings up every camera that is not marked stopped, staggering them so
-// they do not all open their RTSP connections at once.
+// Start launches each active camera. The RTSP hub paces new connections.
 func (m *Manager) Start(ctx context.Context, stoppedCameras map[string]bool) {
 	m.mu.RLock()
 	order := append([]string(nil), m.order...)
 	m.mu.RUnlock()
 
-	started := 0
 	for _, name := range order {
 		if stoppedCameras[name] {
 			slog.Info("skipping stopped camera", "name", name)
 			continue
 		}
-		if started > 0 {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(cameraStartStagger):
-			}
+		if ctx.Err() != nil {
+			return
 		}
 		if err := m.StartCamera(ctx, name); err != nil {
 			slog.Error("camera failed to start", "name", name, "error", err)
-			continue
 		}
-		started++
 	}
 }
 

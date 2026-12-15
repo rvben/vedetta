@@ -124,7 +124,7 @@ func runFullMode(ctx context.Context, cancel context.CancelFunc, cfg *config.Con
 		ensureOpenH264(ctx, cfg)
 	}
 
-	sub := initSubsystems(ctx, cfg, db)
+	sub := initSubsystems(ctx, cfg, db, server)
 	defer closeSubsystems(sub)
 
 	dispatcher := setupNotifier(db, cfg)

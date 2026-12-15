@@ -271,6 +271,10 @@ scrape `/metrics` without access to recordings, snapshots, or identities.
   for continuous cameras. Expand the gap list to play from the next frame.
   A gap indicates missing coverage, including intentional stops. Its cause
   cannot be inferred from the index.
+- Vedetta keeps up to 128 MiB of playback indexes in `vedetta/playback`
+  under the service user's cache directory. These files contain fragment
+  metadata and decoder parameters. Vedetta checks the open recording before
+  reusing an index and rebuilds missing or damaged entries on demand.
 - `/api/health/live` reports process liveness.
 - `/api/health/ready` reports whether the service is ready for traffic.
 - `vedetta healthcheck` probes liveness on the port the config declares and
@@ -278,6 +282,12 @@ scrape `/metrics` without access to recordings, snapshots, or identities.
   as their `HEALTHCHECK`, so no HTTP client is needed in the runtime image.
 - `vedetta --version` prints the build identity to quote in a bug report.
 - `/metrics` exposes authenticated Prometheus metrics.
+  `vedetta_recording_video_state` reports the current state of each active
+  continuous camera. To detect stalled recording even when a camera is
+  online, alert on
+  `vedetta_recording_video_state{state=~"missing|stale|clock_error"} == 1`.
+  `vedetta_recording_written_timestamp_seconds` reports the end of the last
+  flushed video in Unix seconds and is absent until the first flush.
   `vedetta_doorbell_presses_total` counts presses since startup.
   `vedetta_doorbell_unanswered` counts saved rings that still await an
   answer, including rings from before a restart. Cameras with no unanswered

@@ -1,5 +1,8 @@
 const { test, expect } = require('@playwright/test');
 
+// Keep mocked camera requests under page.route on subsequent visits.
+test.use({ serviceWorkers: 'block' });
+
 const recordingStart = new Date('2026-08-12T18:47:00.000Z');
 const requestedTime = new Date(recordingStart.getTime() + 10_250);
 
@@ -258,4 +261,56 @@ test('recording links start as soon as the camera resolves, with no timer gate',
   await page.clock.pauseAt(new Date('2026-08-13T10:00:01Z'));
   await page.goto('/camera?name=test&t=' + requestedTime.toISOString());
   await expect(page.locator('#playback-badge')).toBeVisible({ timeout: 2000 });
+});
+
+test('timeline prefetches one adjacent preview and consumes it on the next step', async ({ page }) => {
+  await page.route('**/api/cameras/test/timeline?*', route => route.fulfill({
+    json: { segments: [{ start_time: '2026-08-10T00:00:00Z', end_time: '2026-08-15T00:00:00Z' }], activity: [], events: [] },
+  }));
+  const requests = [];
+  await page.route('**/api/cameras/test/thumbnail?*', route => {
+    requests.push(new URL(route.request().url()).searchParams.get('t'));
+    return route.fulfill({ contentType: 'image/svg+xml', headers: { 'Cache-Control': 'no-store' },
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${300 + requests.length}" height="180"/>` });
+  });
+  await page.goto('/camera?name=test&t=' + requestedTime.toISOString());
+  const track = page.locator('#timeline-track');
+  await track.scrollIntoViewIfNeeded();
+  const preview = page.locator('.timeline-preview-img');
+  const step = x => track.evaluate((el, x) => {
+    const rect = el.getBoundingClientRect();
+    el.dispatchEvent(new PointerEvent('pointermove', {
+      pointerType: 'mouse', pointerId: 1, clientX: rect.left + rect.width / 2 + x,
+    }));
+  }, x);
+  await step(0);
+  await expect(preview).toHaveJSProperty('naturalWidth', 301);
+  await step(2);
+  await expect(preview).toHaveJSProperty('naturalWidth', 302);
+  await expect.poll(() => requests.length, { timeout: 3000 }).toBe(3);
+  const ahead = requests[2];
+  expect(Date.parse(ahead)).toBeGreaterThan(Date.parse(requests[1]));
+  await step(4);
+  await expect(preview).toHaveJSProperty('naturalWidth', 303);
+  expect(await preview.evaluate(img => new URL(img.src).searchParams.get('t'))).toBe(ahead);
+  expect(requests.filter(t => t === ahead)).toHaveLength(1);
+
+  // The timeline draws short gaps as a single block. A prediction must
+  // still stop when the actual recording ends.
+  const boundary = Date.parse(requests[1]);
+  await page.route('**/api/cameras/test/timeline?*', route => route.fulfill({
+    json: { segments: [
+      { start_time: '2026-08-10T00:00:00Z', end_time: new Date(boundary + 1000).toISOString() },
+      { start_time: new Date(boundary + 2500).toISOString(), end_time: '2026-08-15T00:00:00Z' },
+    ], activity: [], events: [] },
+  }));
+  await page.reload();
+  await track.scrollIntoViewIfNeeded();
+  requests.length = 0;
+  await step(0);
+  await expect(preview).toHaveJSProperty('naturalWidth', 301);
+  await step(2);
+  await expect(preview).toHaveJSProperty('naturalWidth', 302);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(requests).toHaveLength(2);
 });

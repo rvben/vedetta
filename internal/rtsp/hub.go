@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // SanitizeURL removes credentials from an RTSP URL for safe logging.
@@ -42,6 +43,9 @@ func SanitizeURL(rawURL string) string {
 
 // Hub manages one Source per RTSP URL, ensuring a single connection per stream.
 type Hub struct {
+	// Pace new connections independently of handshake latency. A camera
+	// that is offline cannot hold the next camera until its RTSP timeout.
+	starts  chan struct{}
 	mu      sync.Mutex
 	sources map[string]*managedSource
 	ctx     context.Context
@@ -79,6 +83,7 @@ type managedSource struct {
 func NewHub(ctx context.Context) *Hub {
 	ctx, cancel := context.WithCancel(ctx)
 	return &Hub{
+		starts:         make(chan struct{}, 4),
 		sources:        make(map[string]*managedSource),
 		reconnectSinks: make(map[string][]*atomic.Int64),
 		transports:     make(map[string]string),
@@ -150,7 +155,19 @@ func (h *Hub) GetOrCreateWithTransport(url, transport string) *Source {
 		cancel: srcCancel,
 	}
 
-	go src.Connect(srcCtx)
+	go func() {
+		// On-demand streams have short publication windows. Never queue
+		// them or a reconnect behind a burst of ordinary camera starts.
+		if !src.onDemand {
+			select {
+			case h.starts <- struct{}{}:
+				time.AfterFunc(500*time.Millisecond, func() { <-h.starts })
+			case <-srcCtx.Done():
+				return
+			}
+		}
+		src.Connect(srcCtx)
+	}()
 
 	slog.Info("RTSP hub created source", "url", SanitizeURL(url))
 	return src

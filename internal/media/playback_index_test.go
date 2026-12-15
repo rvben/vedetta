@@ -215,3 +215,94 @@ func TestRecordingConsumerPublishesPlaybackIndex(t *testing.T) {
 		t.Fatalf("closed index has %d fragments", len(closed.fragments))
 	}
 }
+
+func TestPlaylistAcrossCacheRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "recording.mp4")
+	writeSyntheticFMP4(t, path, 3, 90000)
+	cache := filepath.Join(dir, "indexes")
+	playlist := func(c *HLSCache) (string, error) { return c.Playlist([]string{path}, []string{"/one"}, nil, 0) }
+	want, err := playlist(&HLSCache{IndexDir: cache})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statOnly := func(p string) (*os.File, error) { return os.OpenFile(p, os.O_WRONLY, 0) }
+	if _, err := playlist(&HLSCache{OpenFile: statOnly}); err == nil {
+		t.Fatal("cold control unexpectedly read a write-only file")
+	}
+	restart := func() (string, error) { return playlist(&HLSCache{IndexDir: cache, OpenFile: statOnly}) }
+	if got, err := restart(); err != nil || got != want {
+		t.Fatalf("restart needed a rescan: %v", err)
+	}
+	files, err := os.ReadDir(cache)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one cache entry: %v", err)
+	}
+	p := filepath.Join(cache, files[0].Name())
+	b, err := os.ReadFile(p)
+	if err != nil || len(b) == 0 {
+		t.Fatal("missing cached index")
+	}
+	b[len(b)/2] ^= 1
+	if err := os.WriteFile(p, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restart(); err == nil {
+		t.Fatal("used damaged cache")
+	}
+	if got, err := playlist(&HLSCache{IndexDir: cache}); err != nil || got != want {
+		t.Fatal("damaged index prevented fallback")
+	}
+	if _, err := restart(); err != nil {
+		t.Fatal("index not repaired")
+	}
+	replacement := filepath.Join(dir, "new.mp4")
+	writeSyntheticFMP4(t, replacement, 3, 90000)
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restart(); err == nil {
+		t.Fatal("reused a replaced recording")
+	}
+}
+
+func TestClosedRecordingCanSkipFirstScanAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	cache := &HLSCache{IndexDir: dir}
+	sw := newTestVideoWriter(t, "first.mp4")
+	sw.playback = cache
+	for i := range 5 {
+		if err := sw.WriteVideo(markedFrame(uint16(i+1), uint32(i)*9000, idrSlice, byte(i+1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 1 && filepath.Ext(entries[0].Name()) == ".idx" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("writer never saved the completed index")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	restart := &HLSCache{IndexDir: dir, OpenFile: func(p string) (*os.File, error) { return os.OpenFile(p, os.O_WRONLY, 0) }}
+	if _, err := restart.Playlist([]string{sw.path}, []string{"/one"}, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	checkPublishedIndex(t, restart, sw.path)
+}

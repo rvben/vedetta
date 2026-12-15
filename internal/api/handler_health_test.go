@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/rvben/vedetta/internal/camera"
+	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/media"
+	"github.com/rvben/vedetta/internal/recording"
 )
 
 func TestGetHealth_RecompressionStats(t *testing.T) {
@@ -265,5 +267,34 @@ func TestCoverageHandlesRotationDuringSummary(t *testing.T) {
 	}
 	if len(got) != 1 || !got[0].EndTime.Equal(end) {
 		t.Fatalf("lost finalized coverage: %+v", got)
+	}
+}
+
+func TestMetricsRecordingFreshness(t *testing.T) {
+	s, db := newTestServer(t)
+	s.recorder = recording.New(config.RecordingConfig{Path: t.TempDir(), Continuous: true}, config.EventConfig{}, nil, db, nil, "", "", nil)
+	for _, name := range []string{"porch", "battery", "stopped"} {
+		s.cameras.RegisterForTest(camera.NewTestCamera(name))
+		s.recorder.RegisterCamera(name, "rtsp://camera.invalid/"+name)
+	}
+	battery := s.cameras.GetCamera("battery")
+	battery.SetTestOnDemand(true)
+	battery.SetTestOnline(true)
+	// A pending configuration edit takes effect only at restart.
+	s.cameraConfigs = []config.CameraConfig{{Name: "renamed", OnDemand: true}}
+	if err := s.cameras.StopCamera("stopped"); err != nil {
+		t.Fatal(err)
+	}
+	seedSegment(t, db, "porch", "/open.mp4", time.Now(), time.Now().Add(10*time.Minute), 0)
+	w := httptest.NewRecorder()
+	s.GetMetrics(w, httptest.NewRequest("GET", "/metrics", nil))
+	body := w.Body.String()
+	if !strings.Contains(body, `vedetta_recording_video_state{camera="porch",state="starting"} 1`) && !strings.Contains(body, `vedetta_recording_video_state{camera="porch",state="missing"} 1`) {
+		t.Fatal("no state for a continuous camera without flushed video")
+	}
+	for _, bad := range []string{`vedetta_recording_video_state{camera="battery"`, `vedetta_recording_video_state{camera="stopped"`, `vedetta_recording_written_timestamp_seconds{camera=`} {
+		if strings.Contains(body, bad) {
+			t.Errorf("unexpected metric %s", bad)
+		}
 	}
 }

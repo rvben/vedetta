@@ -225,3 +225,16 @@ func TestVideoProgressRestartsGraceOnResume(t *testing.T) {
 		t.Fatalf("invalid session boundary %+v -> %+v", first, next)
 	}
 }
+
+func TestContinuousRecordingStartsActiveSessionsTogether(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	rig := newSessionTestRig(t, ctx)
+	defer rig.sr.Wait()
+	defer cancel()
+	r := &Recorder{config: config.RecordingConfig{Continuous: true, Path: rig.sr.baseDir}, segments: rig.sr, cameraURLs: map[string]string{"porch": rig.url, "drive": rig.url, "stopped": rig.url}}
+	r.StartContinuousRecording(ctx, map[string]bool{"stopped": true})
+	active := r.WrittenVideo()
+	if len(active) != 2 || active["porch"].SessionStart.IsZero() || active["drive"].SessionStart.IsZero() {
+		t.Fatal("expected both active recording sessions before the deadline")
+	}
+}

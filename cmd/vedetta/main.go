@@ -8,6 +8,7 @@ import (
 
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"sync"
 	"syscall"
@@ -428,7 +429,7 @@ func wireLogging(ctx context.Context, cfg *config.Config, level slog.Leveler, ba
 // initSubsystems creates and starts all runtime components. Each subsystem the
 // subsystems struct names gets its own initializer, so the sequence reads as
 // the dependency order it actually is.
-func initSubsystems(ctx context.Context, cfg *config.Config, db *storage.DB) *subsystems {
+func initSubsystems(ctx context.Context, cfg *config.Config, db *storage.DB, server *api.Server) *subsystems {
 	var sub subsystems
 
 	initMQTTClient(ctx, cfg, &sub)
@@ -459,6 +460,7 @@ func initSubsystems(ctx context.Context, cfg *config.Config, db *storage.DB) *su
 	startMQTTPublishers(ctx, cfg, db, &sub, diskMonitor)
 
 	sub.manager.Start(ctx, stoppedCameras)
+	server.PrimeLiveHLS(sub.hub, sub.manager.RunningCameraDetectURLs())
 	sub.ptzClients = probePTZClients(cfg)
 	startCameraStatusPublisher(ctx, &sub)
 
@@ -565,6 +567,9 @@ func initRecording(ctx context.Context, cfg *config.Config, db *storage.DB, sub 
 	sub.snapshotSaver = snapshot.NewSaver(cfg.Events.SnapshotPath, snapshotFallbackRoot, cfg.Events.SnapshotQuality)
 	sub.recorder = recording.New(cfg.Recording, cfg.Events, cfg.Cameras, db, sub.hub,
 		cfg.Events.SnapshotPath, snapshotFallbackRoot, sub.snapshotSaver)
+	if root, err := os.UserCacheDir(); err == nil {
+		sub.recorder.Playback().IndexDir = filepath.Join(root, "vedetta", "playback")
+	}
 
 	for _, cam := range cfg.Cameras {
 		if !cam.IsEnabled() {

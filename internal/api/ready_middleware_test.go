@@ -82,3 +82,16 @@ func TestReadyMiddleware_HealthProbesBypassReadinessGate(t *testing.T) {
 		}
 	})
 }
+
+func TestStartupHidesPartialSubsystems(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.ready.Store(false)
+	handler := s.readyMiddleware(authMiddleware(s, apiBodyLimitMiddleware(s.mux)))
+	for _, path := range []string{"/metrics", "/api/health/ready"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != 503 || strings.Contains(w.Body.String(), `"cameras"`) {
+			t.Errorf("partially initialized %s returned HTTP %d with camera state=%t", path, w.Code, strings.Contains(w.Body.String(), `"cameras"`))
+		}
+	}
+}

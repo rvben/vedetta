@@ -47,16 +47,15 @@ func cameraCounts(statuses []camera.CameraStatus) map[string]int {
 }
 
 func (s *Server) continuousCamera(name string) bool {
-	for _, cfg := range s.cameraConfigs {
-		if cfg.Name == name && cfg.OnDemand {
+	if s.cameras != nil {
+		if cam := s.cameras.GetCamera(name); cam != nil && cam.OnDemand() {
 			return false
 		}
 	}
 	return s.recorder.Continuous(name)
 }
 
-// Wait several fragment intervals before alerting. A new recorder also
-// staggers connections by three seconds per camera.
+// Allow several fragment intervals for a recorder to flush its first video.
 func recordingState(end, now time.Time, starting bool) string {
 	switch {
 	case end.IsZero() && starting:
@@ -70,6 +69,31 @@ func recordingState(end, now time.Time, starting bool) string {
 	default:
 		return "recording"
 	}
+}
+
+type cameraRecording struct {
+	camera camera.CameraStatus
+	state  string
+	end    time.Time
+}
+
+// Health and Prometheus use the same flushed video timestamps. An open
+// segment's projected end can be several minutes ahead of the actual video.
+func (s *Server) cameraRecordings(statuses []camera.CameraStatus) []cameraRecording {
+	written := s.recorder.WrittenVideo()
+	var video []cameraRecording
+	now := time.Now()
+	starting := now.Sub(startTime) < 30*time.Second
+	for _, st := range statuses {
+		if st.Stopped || st.Sleeping || !s.continuousCamera(st.Name) {
+			continue
+		}
+		progress := written[st.Name]
+		end := progress.EndTime
+		state := recordingState(end, now, starting || now.Sub(progress.SessionStart) < 30*time.Second)
+		video = append(video, cameraRecording{st, state, end})
+	}
+	return video
 }
 
 func segmentUsage(stats recording.StorageStats) (*int64, string) {
@@ -98,17 +122,9 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 
 	// Camera check — in-memory, never blocks
 	statuses := s.cameraStatuses()
-	written := s.recorder.WrittenVideo()
 	video := make(map[string]any)
-	now := time.Now()
-	starting := now.Sub(startTime) < 30*time.Second+time.Duration(len(statuses))*3*time.Second
-	for _, st := range statuses {
-		if st.Stopped || st.Sleeping || !s.continuousCamera(st.Name) {
-			continue
-		}
-		progress := written[st.Name]
-		end := progress.EndTime
-		state := recordingState(end, now, starting || now.Sub(progress.SessionStart) < 30*time.Second)
+	for _, recording := range s.cameraRecordings(statuses) {
+		st, state, end := recording.camera, recording.state, recording.end
 		row := map[string]any{"state": state, "online": st.Online}
 		if !end.IsZero() {
 			row["written_until"] = end
@@ -234,13 +250,11 @@ func (s *Server) GetHealthReady(w http.ResponseWriter, _ *http.Request) {
 	statusCode := http.StatusOK
 	status := "ready"
 
-	checks := map[string]any{
-		"initialized": s.ready.Load(),
-	}
-
-	if !s.ready.Load() {
-		status = "starting"
-		statusCode = http.StatusServiceUnavailable
+	initialized := s.ready.Load()
+	checks := map[string]any{"initialized": initialized}
+	if !initialized {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "starting", "checks": checks})
+		return
 	}
 
 	if err := s.db.Ping(); err != nil {
@@ -345,6 +359,18 @@ func (s *Server) GetMetrics(w http.ResponseWriter, r *http.Request) {
 		writePromScalar(&b, "gauge", "vedetta_disk_available_bytes", "Bytes available on the recording disk.", int64(storageStats.DiskAvailable))
 	}
 	writePromScalar(&b, "gauge", "vedetta_recording_paused", "Whether any recording is paused (1) or not (0).", int64(boolMetric(storageStats.RecordingPaused)))
+
+	recordings := s.cameraRecordings(cameraStatuses)
+	b.WriteString("# HELP vedetta_recording_video_state Current continuous recording state (starting, recording, missing, stale or clock_error).\n# TYPE vedetta_recording_video_state gauge\n")
+	for _, v := range recordings {
+		fmt.Fprintf(&b, "vedetta_recording_video_state{camera=%q,state=%q} 1\n", promLabel(v.camera.Name), v.state)
+	}
+	b.WriteString("# HELP vedetta_recording_written_timestamp_seconds End of the last flushed video in Unix seconds, absent until the first flush.\n# TYPE vedetta_recording_written_timestamp_seconds gauge\n")
+	for _, v := range recordings {
+		if !v.end.IsZero() {
+			fmt.Fprintf(&b, "vedetta_recording_written_timestamp_seconds{camera=%q} %.3f\n", promLabel(v.camera.Name), float64(v.end.UnixMilli())/1000)
+		}
+	}
 
 	// Per-camera labeled families — each emitted as a contiguous block.
 	fmt.Fprintf(&b, "# HELP vedetta_camera_online Whether the camera's RTSP source is connected (1) or not (0).\n# TYPE vedetta_camera_online gauge\n")

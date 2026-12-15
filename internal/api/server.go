@@ -614,6 +614,13 @@ func (s *Server) reconcileWarmHLS() {
 	s.hls.SetWarmURLs(s.cameras.RunningCameraDetectURLs())
 }
 
+// PrimeLiveHLS starts filling live playlists while startup probes the
+// cameras for PTZ support. SetSubsystems keeps the same segment rings.
+func (s *Server) PrimeLiveHLS(hub *rtsp.Hub, urls []string) {
+	s.hls = stream.NewHLSManager(hub)
+	s.hls.SetWarmURLs(urls)
+}
+
 func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Recorder, hub *rtsp.Hub, faceRecognizer *detect.FaceRecognizer, objectEmbedder *detect.ObjectEmbedder, snapshotPath string, cameraConfigs []config.CameraConfig, ptzClients map[string]*camera.PTZClient, webrtcCfg config.WebRTCConfig) {
 	s.cameras = cameras
 	s.recorder = recorder
@@ -623,7 +630,9 @@ func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Reco
 	s.streams = stream.NewStreamManager(hub, webrtcCfg.ICEServers)
 	s.talkback = stream.NewTalkbackManager(webrtcCfg.ICEServers)
 	s.mse = stream.NewMSEManager(hub, s.config.AllowedOrigins, s.config.TrustedProxies)
-	s.hls = stream.NewHLSManager(hub)
+	if s.hls == nil {
+		s.hls = stream.NewHLSManager(hub)
+	}
 	if faceRecognizer != nil {
 		s.faceRecognizer = faceRecognizer
 	} else {
@@ -651,7 +660,7 @@ func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Reco
 // endpoints until subsystems are initialized.
 func (s *Server) readyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.ready.Load() && !isHealthProbePath(r) && (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/partials/")) {
+		if !s.ready.Load() && !isHealthProbePath(r) && (r.URL.Path == "/metrics" || strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/partials/")) {
 			// This 503 is the gate working, not a fault, and it says so: the
 			// response carries Retry-After and a "starting" body. Without the
 			// mark, every restart writes one error line per API request for the

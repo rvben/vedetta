@@ -209,20 +209,14 @@ func (r *Recorder) StartContinuousRecording(ctx context.Context, stoppedCameras 
 		return
 	}
 
-	first := true
 	for name, url := range r.cameraURLs {
 		if stoppedCameras[name] {
 			continue
 		}
-		if !first {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(3 * time.Second):
-			}
+		if ctx.Err() != nil {
+			return
 		}
 		r.segments.StartRecording(ctx, name, url)
-		first = false
 	}
 
 	// Reconcile filesystem with database in the background to avoid blocking startup.

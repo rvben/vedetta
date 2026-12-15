@@ -368,3 +368,46 @@ func TestRecordingConsumer_DropBeforeFirstKeyframe_KeepsSegment(t *testing.T) {
 		t.Fatalf("empty segment was created and deleted again at the gap: %v", stub.removed)
 	}
 }
+
+func TestRecordingConsumerResumesOnFirstKeyframeAfterStalledOpen(t *testing.T) {
+	dir := t.TempDir()
+	rc := NewRecordingConsumer(dir, "porch", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), nil)
+	defer rc.Close()
+	block := make(chan struct{})
+	rc.createTimeout = 30 * time.Millisecond
+	realOpen := rc.newWriter
+	var calls atomic.Int64
+	rc.newWriter = func(root *os.Root, path string, video, audio *rtsp.TrackInfo) (*SegmentWriter, error) {
+		if calls.Add(1) == 1 {
+			<-block
+		}
+		return realOpen(root, path, video, audio)
+	}
+	send := func(i int) {
+		rc.dispatch(rtpMsg{pkt: h264TestPacket(uint16(i), uint32(i*3000), 0x65), video: true})
+	}
+	for i := 1; i <= 5; i++ {
+		send(i)
+	}
+	paused := rc.Paused()
+	close(block)
+	if !paused {
+		t.Fatal("stalled open did not pause recording")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for rc.SegmentCreatePending() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if rc.SegmentCreatePending() {
+		t.Fatal("late create did not finish")
+	}
+	send(6)
+	if rc.Paused() || rc.CurrentSegmentPath() == "" {
+		t.Fatal("lost the first keyframe after the volume recovered")
+	}
+	send(7)
+	send(8)
+	if _, ok := rc.WrittenVideo(); !ok {
+		t.Fatal("recording did not flush after recovery")
+	}
+}

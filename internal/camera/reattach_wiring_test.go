@@ -306,3 +306,28 @@ func TestSnapshotConsumerIsRebuiltAfterTheSourceDetachesIt(t *testing.T) {
 		t.Errorf("sub stream has %d consumers, want 1: the rebuild touched the wrong source", n)
 	}
 }
+
+func TestDelayedMainStreamStillProvidesSnapshots(t *testing.T) {
+	requireH264Decoder(t)
+	hub := rtsp.NewHub(t.Context())
+	defer hub.Close()
+	const mainURL = "rtsp://camera.invalid/main"
+	src := rtsp.NewSource(mainURL)
+	hub.SetSourceForTest(mainURL, src)
+	cam := NewTestCamera("porch")
+	cam.hub = hub
+	cam.config.RecordURL = mainURL
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); cam.startSnapshotConsumer(ctx) }()
+	defer func() { cancel(); <-done }()
+	// An unavailable RTSP peer can hold a connection slot for more than five seconds.
+	select {
+	case <-done:
+		t.Fatal("gave up on snapshots while waiting for the main stream")
+	case <-time.After(5200 * time.Millisecond):
+	}
+	// This camera sends parameter sets in-band after publishing its track.
+	src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", IsVideo: true, ClockRate: 90000})
+	waitFor(t, cam, "late main stream snapshot", func() bool { return src.ConsumerCount() == 1 })
+}

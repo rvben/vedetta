@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -51,6 +52,9 @@ func HLSPathInUse(path string) bool {
 // HLSCache shares immutable recording indexes between playback and timeline previews.
 // A chunk URL identifies the same fragment across all playlists.
 type HLSCache struct {
+	// IndexDir optionally retains recording metadata across restarts.
+	IndexDir     string
+	pendingSaves atomic.Int32
 	// OpenFile binds concurrent reads to the recorder's verified drive.
 	// The zero value uses os.Open.
 	OpenFile func(string) (*os.File, error)
@@ -78,6 +82,11 @@ func (c *HLSCache) index(f *os.File, info os.FileInfo) (*recordingIndex, error) 
 	}
 	c.mu.Unlock()
 
+	key := c.indexKey(f, info)
+	if idx := c.loadIndex(key, info); idx != nil {
+		c.storeIndex(idx)
+		return idx, nil
+	}
 	idx, err := indexRecording(f, info.Size())
 	if err != nil {
 		return nil, err
@@ -87,6 +96,7 @@ func (c *HLSCache) index(f *os.File, info os.FileInfo) (*recordingIndex, error) 
 	}
 	idx.info = info
 	c.storeIndex(idx)
+	c.saveIndex(key, idx)
 	return idx, nil
 }
 

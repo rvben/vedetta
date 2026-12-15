@@ -2,8 +2,11 @@ package rtsp
 
 import (
 	"context"
+	"net"
+	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // canceledHub returns a hub whose context is already done, so GetOrCreate's
@@ -237,4 +240,53 @@ func TestHubClose_ClearsAllSources(t *testing.T) {
 	if s := hub.Get("rtsp://test:554/stream1"); s != nil {
 		t.Fatal("source still present after Close")
 	}
+}
+
+func TestHubBoundsStartupBurst(t *testing.T) {
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	hub := NewHub(t.Context())
+	defer hub.Close()
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		hub.GetOrCreate("rtsp://" + ln.Addr().String() + "/" + name)
+	}
+	accept := func(wait time.Duration) (net.Conn, error) {
+		t.Helper()
+		if err := ln.SetDeadline(time.Now().Add(wait)); err != nil {
+			t.Fatal(err)
+		}
+		return ln.Accept()
+	}
+
+	for range 4 {
+		c, err := accept(2 * time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+
+	}
+	if c, err := accept(150 * time.Millisecond); err == nil {
+		c.Close()
+		t.Fatal("fifth simultaneous RTSP handshake")
+	} else if !os.IsTimeout(err) {
+		t.Fatal(err)
+	}
+	battery := "rtsp://" + ln.Addr().String() + "/battery"
+	hub.RegisterOnDemand(battery)
+	hub.GetOrCreate(battery)
+	short, err := accept(time.Second)
+	if err != nil {
+		t.Fatal("on-demand publication queued behind stalled cameras", err)
+	}
+	short.Close()
+
+	c, err := accept(2 * time.Second)
+	if err != nil {
+		t.Fatal("queued connection blocked behind unresponsive peers", err)
+	}
+	c.Close()
 }

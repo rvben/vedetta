@@ -788,6 +788,10 @@ func (sw *SegmentWriter) Close() (time.Duration, error) {
 	if gopErr != nil {
 		errs = append(errs, fmt.Errorf("flush final GOP: %w", gopErr))
 	}
+	var key string
+	if sw.index != nil && sw.playback != nil {
+		key = sw.playback.indexKey(sw.f, sw.index.info)
+	}
 	if err := sw.f.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("close segment: %w", err))
 	}
@@ -795,6 +799,9 @@ func (sw *SegmentWriter) Close() (time.Duration, error) {
 		errs = append(errs, fmt.Errorf("flush final video access unit: %w", flushErr))
 	}
 
+	if key != "" && len(errs) == 0 {
+		sw.playback.saveClosedIndex(key, sw.index)
+	}
 	return duration, errors.Join(errs...)
 }
 

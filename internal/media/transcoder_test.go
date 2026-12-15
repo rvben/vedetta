@@ -590,3 +590,16 @@ func TestTranscodeSegment_AudioTrackPreserved(t *testing.T) {
 		t.Errorf("output has %d audio tracks, want %d (same as source)", outAudioTracks, srcAudioTracks)
 	}
 }
+
+func TestTranscodeReusesScaledPlanes(t *testing.T) {
+	src := image.NewYCbCr(image.Rect(0, 0, 96, 64), image.YCbCrSubsampleRatio420)
+	dst := scaleYCbCr(src, 48, 32)
+	src.Y[0], src.Cb[0], src.Cr[0] = 45, 67, 89
+	allocs := testing.AllocsPerRun(10, func() { dst = scaleYCbCrInto(src, 48, 32, dst) })
+	if dst.Y[0] != 45 || dst.Cb[0] != 67 || dst.Cr[0] != 89 {
+		t.Fatal("stale pixels after reuse")
+	}
+	if allocs != 0 {
+		t.Fatalf("allocated %.0f times per picture with same-size buffers", allocs)
+	}
+}

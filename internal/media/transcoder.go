@@ -51,6 +51,10 @@ func fitDimensions(srcW, srcH, targetW, targetH int) (outW, outH int) {
 // The result is exactly the size asked for, because the same numbers are given
 // to the encoder as iPicWidth/iPicHeight and it reads the planes accordingly.
 func scaleYCbCr(src *image.YCbCr, outW, outH int) *image.YCbCr {
+	return scaleYCbCrInto(src, outW, outH, nil)
+}
+
+func scaleYCbCrInto(src *image.YCbCr, outW, outH int, dst *image.YCbCr) *image.YCbCr {
 	srcW := src.Rect.Dx()
 	srcH := src.Rect.Dy()
 
@@ -63,7 +67,9 @@ func scaleYCbCr(src *image.YCbCr, outW, outH int) *image.YCbCr {
 		outH = 2
 	}
 
-	dst := image.NewYCbCr(image.Rect(0, 0, outW, outH), image.YCbCrSubsampleRatio420)
+	if dst == nil || dst.Rect != image.Rect(0, 0, outW, outH) {
+		dst = image.NewYCbCr(image.Rect(0, 0, outW, outH), image.YCbCrSubsampleRatio420)
+	}
 
 	for dy := range outH {
 		sy := dy * srcH / outH
@@ -640,6 +646,9 @@ func transcodeFile(src, dst string, outW, outH int) error {
 	encSrcPicBuf := make([]byte, sourcePictureSize)
 	encInfoBuf := make([]byte, frameBSInfoSize)
 
+	// Decode and encoding are synchronous. Each picture is consumed and
+	// unpinned before the next GOP reuses the two sets of image planes.
+	var decoded, scaled *image.YCbCr
 	for gopIdx, blk := range blocks {
 		parts, err := readGOPBlock(in, blk, gopIdx)
 		if err != nil {
@@ -688,15 +697,16 @@ func transcodeFile(src, dst string, outW, outH int) error {
 			continue
 		}
 
-		frame := dec.Decode(idrAU)
+		frame := dec.DecodeInto(idrAU, decoded)
 		if frame == nil {
-			frame = dec.Flush()
+			frame = dec.flushInto(decoded)
 		}
 
 		if frame == nil {
 			tally.undecodable++
 		} else {
-			scaled := scaleYCbCr(frame, outW, outH)
+			decoded = frame
+			scaled = scaleYCbCrInto(frame, outW, outH, scaled)
 
 			// Defense-in-depth at the cgo encoder boundary: never hand the C
 			// encoder a plane shorter than the IStride*IPicHeight it will

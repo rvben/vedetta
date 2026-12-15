@@ -135,7 +135,8 @@ type RecordingConsumer struct {
 	createTimeout time.Duration
 	// createPending is true while a newWriter call is still outstanding after
 	// its timeout. Only one may be in flight per consumer.
-	createPending atomic.Bool
+	createPending  atomic.Bool
+	createTimedOut bool
 
 	// droppedPackets counts packets the nonblocking queue could not accept.
 	droppedPackets atomic.Int64
@@ -437,7 +438,9 @@ func (rc *RecordingConsumer) dispatch(msg rtpMsg) {
 
 	if rc.paused {
 		rc.handlePaused()
-		return
+		if rc.paused {
+			return
+		}
 	}
 	if rc.discontinuous.Swap(false) {
 		rc.rotateAtDiscontinuity()
@@ -510,7 +513,14 @@ func (rc *RecordingConsumer) removeSegment() {
 
 // handlePaused checks if disk space has recovered. Called with mu held.
 func (rc *RecordingConsumer) handlePaused() {
-	if time.Since(rc.pausedSince) < diskPauseRetryInterval {
+	// A completed late open is an immediate reason to recheck the drive.
+	// While the syscall is blocked, leave the recorder visibly paused.
+	if rc.createTimedOut {
+		if rc.createPending.Load() {
+			return
+		}
+		rc.createTimedOut = false
+	} else if time.Since(rc.pausedSince) < diskPauseRetryInterval {
 		return
 	}
 
@@ -713,6 +723,7 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 	if rc.createPending.Load() {
 		return fmt.Errorf("segment writer creation still outstanding after %s (stalled volume)", rc.createTimeout)
 	}
+	rc.createTimedOut = false
 
 	// Check disk space before creating a new segment
 	avail := rc.disk.Available()
@@ -792,6 +803,7 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 		}
 		rc.updateAudioError()
 	case <-time.After(rc.createTimeout):
+		rc.createTimedOut = true
 		// Stalled volume: os.Create is wedged in the kernel and will not
 		// return until the device errors or recovers. Abandon it (one
 		// orphaned goroutine, freed when the syscall finally fails) and
@@ -800,8 +812,8 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 		// createPending stays set until this reaper runs, so the retries do
 		// not stack up more stranded goroutines behind the same wedge.
 		go func() {
+			defer rc.createPending.Store(false)
 			res := <-resultCh
-			rc.createPending.Store(false)
 			if res.err == nil && res.w != nil {
 				_, _ = res.w.Close()
 				_ = res.dir.Remove(filepath.Base(path))

@@ -433,6 +433,13 @@ func (c *Camera) DetectURL() string {
 	return c.config.URL
 }
 
+// OnDemand reports the running configuration, independent of pending edits.
+func (c *Camera) OnDemand() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.config.OnDemand
+}
+
 func (c *Camera) RecordURL() string {
 	if c.config.RecordURL != "" {
 		return c.config.RecordURL
@@ -673,18 +680,9 @@ func (c *Camera) readFrames(ctx context.Context) {
 
 	source := c.hub.GetOrCreateWithTransport(c.config.URL, c.config.RTSPTransport)
 
-	// Wait for the source to connect and provide track info
-	var videoTrack *rtsp.TrackInfo
-	for {
-		videoTrack = source.VideoTrack()
-		if videoTrack != nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
+	videoTrack := waitVideoTrack(ctx, source)
+	if videoTrack == nil {
+		return
 	}
 
 	newConsumer := func() (*media.DetectConsumer, bool) {
@@ -720,7 +718,9 @@ func (c *Camera) readFrames(ctx context.Context) {
 	defer func() { source.RemoveConsumer(consumer) }()
 
 	// Attach the main stream for high-quality live, doorbell and cry snapshots.
-	c.startSnapshotConsumer(ctx)
+	var snapshots sync.WaitGroup
+	snapshots.Go(func() { c.startSnapshotConsumer(ctx) })
+	defer snapshots.Wait()
 
 	defer c.flushMotionBucket()
 
@@ -767,6 +767,22 @@ func (c *Camera) flushMotionBucket() {
 	}
 }
 
+// Both decoders can learn parameter sets from in-band packets. Wait for
+// the track itself even when an RTSP handshake is queued at startup.
+func waitVideoTrack(ctx context.Context, source *rtsp.Source) *rtsp.TrackInfo {
+	for ctx.Err() == nil {
+		if track := source.VideoTrack(); track != nil {
+			return track
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
 // startSnapshotConsumer attaches a decoder to the main stream that caches
 // the latest full-resolution frame for high-quality snapshot requests.
 func (c *Camera) startSnapshotConsumer(ctx context.Context) {
@@ -778,21 +794,8 @@ func (c *Camera) startSnapshotConsumer(ctx context.Context) {
 
 	mainSource := c.hub.GetOrCreateWithTransport(recordURL, c.config.RTSPTransport)
 
-	// Wait briefly for track info (main stream may already be connected for recording)
-	var videoTrack *rtsp.TrackInfo
-	for i := 0; i < 10; i++ {
-		videoTrack = mainSource.VideoTrack()
-		if videoTrack != nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
+	videoTrack := waitVideoTrack(ctx, mainSource)
 	if videoTrack == nil {
-		slog.Warn("snapshot consumer: main stream not available", "camera", c.config.Name)
 		return
 	}
 
@@ -803,38 +806,36 @@ func (c *Camera) startSnapshotConsumer(ctx context.Context) {
 
 	c.setSnapshotConsumer(sc)
 	mainSource.AddConsumer(sc)
-
-	go func() {
-		reattach := time.NewTicker(c.reattachEvery())
-		defer reattach.Stop()
-		current := sc
-		for {
-			select {
-			case <-ctx.Done():
-				mainSource.RemoveConsumer(current)
-				current.Close()
-				return
-			case <-reattach.C:
-				next, replaced := rtsp.ReattachIfDetached(mainSource, current, func() (*media.SnapshotConsumer, bool) {
-					track := mainSource.VideoTrack()
-					if track == nil {
-						return nil, false
-					}
-					rebuilt := media.NewSnapshotConsumer(c.config.Name, track)
-					return rebuilt, rebuilt != nil
-				})
-				if !replaced {
-					continue
+	defer c.setSnapshotConsumer(nil)
+	reattach := time.NewTicker(c.reattachEvery())
+	defer reattach.Stop()
+	current := sc
+	for {
+		select {
+		case <-ctx.Done():
+			mainSource.RemoveConsumer(current)
+			current.Close()
+			return
+		case <-reattach.C:
+			next, replaced := rtsp.ReattachIfDetached(mainSource, current, func() (*media.SnapshotConsumer, bool) {
+				track := mainSource.VideoTrack()
+				if track == nil {
+					return nil, false
 				}
-				slog.Warn("snapshot consumer was detached, rebuilt it",
-					"camera", c.config.Name)
-				old := current
-				current = next
-				c.setSnapshotConsumer(next)
-				old.Close()
+				rebuilt := media.NewSnapshotConsumer(c.config.Name, track)
+				return rebuilt, rebuilt != nil
+			})
+			if !replaced {
+				continue
 			}
+			slog.Warn("snapshot consumer was detached, rebuilt it",
+				"camera", c.config.Name)
+			old := current
+			current = next
+			c.setSnapshotConsumer(next)
+			old.Close()
 		}
-	}()
+	}
 }
 
 // snapshotConsumer returns the main-stream snapshot consumer, or nil when the

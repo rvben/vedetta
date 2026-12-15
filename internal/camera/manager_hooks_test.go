@@ -110,3 +110,13 @@ func TestDuplicateCameraNamesAreRejected(t *testing.T) {
 		t.Fatalf("kept camera URL = %q, want the first configured camera", got)
 	}
 }
+
+func TestManagerStartsActiveCamerasTogether(t *testing.T) {
+	m := newHookManager("porch", "stopped", "drive")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	m.Start(ctx, map[string]bool{"stopped": true})
+	if m.IsStopped("porch") || m.IsStopped("drive") || !m.IsStopped("stopped") {
+		t.Fatal("expected both active cameras before the deadline")
+	}
+}

@@ -32,3 +32,22 @@ func TestStartWarmHLSReconcileNilCtxNoPanic(t *testing.T) {
 	// dereferenced a nil s.ctx it would panic and crash the test process.
 	time.Sleep(20 * time.Millisecond)
 }
+
+func TestLiveHLSWarmsBeforeReadiness(t *testing.T) {
+	hub := rtsp.NewHub(t.Context())
+	defer hub.Close()
+	const url = "rtsp://camera.invalid/detect"
+	src := rtsp.NewSource(url)
+	hub.SetSourceForTest(url, src)
+	src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", IsVideo: true, SPS: []byte{0x67, 0x42, 0, 10}, PPS: []byte{0x68, 0xce, 0x38, 0x80}})
+	s := &Server{}
+	defer func() { _ = s.Shutdown(t.Context()) }()
+	s.PrimeLiveHLS(hub, []string{url})
+	deadline := time.Now().Add(time.Second)
+	for src.ConsumerCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if src.ConsumerCount() != 1 || s.ready.Load() {
+		t.Fatal("expected one warm consumer while API initialization is pending")
+	}
+}

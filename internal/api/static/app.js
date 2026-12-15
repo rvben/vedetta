@@ -2648,40 +2648,76 @@ function initTimeline() {
   timelineContainer.append(preview, cursorTime);
 
   var thumbTimer = null;
-  var lastThumbUrl = '';
   var lastThumbTime = 0;
   var thumbSecond = null;
+  var lastPct = null;
+  var ahead = null;
 
-  function requestThumbnail(pct) {
-    var totalSec = pctToSec(pct);
-    var h = Math.floor(totalSec / 3600);
-    var m = Math.floor((totalSec % 3600) / 60);
-    var s = Math.floor(totalSec % 60);
+  function thumbnailTime(pct) {
+    var d = new Date(timelineDate);
+    // The timeline uses browser-local seconds of day.
+    d.setHours(0, 0, Math.floor(pctToSec(pct)), 0);
+    return d;
+  }
+
+  function thumbnailURL(name, date) {
+    return '/api/cameras/' + encodeURIComponent(name) + '/thumbnail?t=' + encodeURIComponent(date.toISOString());
+  }
+
+  function discardPrediction() {
+    if (ahead) ahead.img.removeAttribute('src');
+    ahead = null;
+  }
+
+  function requestThumbnail(pct, delta) {
     var name = getCameraName();
     if (!name) return;
-
-    // The timeline is rendered in the browser's local timezone (mergedBlocks
-    // are derived from segment start_time via getHours()), so h/m/s are local.
-    // Build a Date with setHours and serialize via toISOString() to send true
-    // UTC to the server. Concatenating local fields with a "Z" suffix would
-    // misrepresent the time by the local UTC offset.
-    var d = new Date(timelineDate);
-    d.setHours(h, m, s, 0);
-    var url = '/api/cameras/' + encodeURIComponent(name) + '/thumbnail?t=' + encodeURIComponent(d.toISOString());
-    lastThumbUrl = url;
-    previewImg.onload = function() {
-      if (url !== lastThumbUrl) return;
+    var date = thumbnailTime(pct);
+    var url = thumbnailURL(name, date);
+    var hit = ahead && ahead.url === url && performance.now() < ahead.expires;
+    if (hit) {
+      previewImg.removeAttribute('src');
+      previewImg.replaceWith(ahead.img);
+      previewImg = ahead.img;
+      previewImg.className = 'timeline-preview-img';
+      previewImg.alt = '';
+      ahead = null;
+    } else {
+      discardPrediction();
+    }
+    // Reusing the visible element cancels its obsolete request on a miss.
+    var img = previewImg;
+    img.onload = function() {
+      if (img !== previewImg || thumbSecond === null) return;
+      img.onload = null;
       noteImageLoadSuccess('thumbnail:' + name);
       preview.style.display = '';
+
+      // Predict only the next small step, after the visible request succeeds.
+      // Never fetch across a gap, on a jump or when data saving is enabled.
+      var next = pct + delta;
+      if (!delta || next < 0 || next > 1 || !isOverSegment(next) ||
+          (navigator.connection && navigator.connection.saveData)) return;
+      var predicted = thumbnailTime(next);
+      var nextURL = thumbnailURL(name, predicted);
+      // The display merges nearby blocks, so check the unmerged interval.
+      if (nextURL === url || !cachedSegments.some(function(segment) {
+        return Date.parse(segment.start_time) <= Math.min(date, predicted) &&
+          Date.parse(segment.end_time) > Math.max(date, predicted);
+      })) return;
+      var pending = new Image();
+      pending.fetchPriority = 'low';
+      ahead = { url: nextURL, img: pending, expires: performance.now() + 1500 };
+      pending.onerror = function() { if (ahead && ahead.img === pending) ahead = null; };
+      pending.src = nextURL + '&v=' + Date.now();
     };
-    previewImg.onerror = function() {
-      if (url !== lastThumbUrl) return;
+    img.onerror = function() {
+      if (img !== previewImg) return;
       preview.style.display = 'none';
       noteImageLoadFailure('thumbnail:' + name, url);
     };
-    // A browser can reuse the decoded image for an identical src even with
-    // no-store. Revisit the recording when the pointer returns to this time.
-    previewImg.src = url + '&v=' + Date.now();
+    if (!hit) img.src = url + '&v=' + Date.now();
+    else if (img.complete && img.naturalWidth) img.onload();
   }
 
   function handleTrackHover(e) {
@@ -2712,17 +2748,20 @@ function initTimeline() {
     // Invalidate immediately. Only the network request is throttled.
     var second = recorded ? Math.floor(totalSec) : null;
     if (second === thumbSecond) return;
+    var delta = lastPct === null ? 0 : pct - lastPct;
+    if (Math.abs(delta) * rect.width > 8) delta = 0;
+    lastPct = recorded ? pct : null;
     thumbSecond = second;
-    lastThumbUrl = '';
+    previewImg.onload = previewImg.onerror = null;
     preview.style.display = 'none';
     clearTimeout(thumbTimer);
-    if (!recorded) return;
+    if (!recorded) { discardPrediction(); return; }
     var now = Date.now();
     if (now - lastThumbTime >= 150) {
       lastThumbTime = now;
-      requestThumbnail(pct);
+      requestThumbnail(pct, delta);
     } else {
-      thumbTimer = setTimeout(function() { lastThumbTime = Date.now(); requestThumbnail(pct); }, 150 - (now - lastThumbTime));
+      thumbTimer = setTimeout(function() { lastThumbTime = Date.now(); requestThumbnail(pct, delta); }, 150 - (now - lastThumbTime));
     }
   }
 
@@ -2730,7 +2769,9 @@ function initTimeline() {
     cursor.style.display = 'none';
     cursorTime.hidden = true;
     preview.style.display = 'none';
-    lastThumbUrl = '';
+    previewImg.onload = previewImg.onerror = null;
+    discardPrediction();
+    lastPct = null;
     thumbSecond = null;
     clearTimeout(thumbTimer);
     track.style.cursor = '';

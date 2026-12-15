@@ -5,26 +5,26 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/pion/rtp"
 )
 
-// Exercise the actual connection loop. A healthy camera that closes its TCP
-// socket produces a read error even after a successful PLAY and video.
-func TestReconnectAfterVideoLoss(t *testing.T) {
+func openVideoStream(t *testing.T) (*net.TCPListener, net.Conn, *Source) {
+	t.Helper()
 	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	t.Cleanup(func() { _ = ln.Close() })
 	url := "rtsp://" + ln.Addr().String() + "/video"
 	source := NewSourceWithTransport(url, "tcp")
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); source.Connect(ctx) }()
-	defer func() { cancel(); <-done }()
+	t.Cleanup(func() { cancel(); <-done })
 
 	if err := ln.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestReconnectAfterVideoLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	t.Cleanup(func() { _ = c.Close() })
 	if err := c.SetDeadline(time.Now().Add(12 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -64,15 +64,75 @@ func TestReconnectAfterVideoLoss(t *testing.T) {
 			break
 		}
 	}
-	for i := range 12 {
-		pkt := rtp.Packet{Header: rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: uint16(i), Timestamp: uint32(i * 45000), SSRC: 1, Marker: true}, Payload: []byte{0x65, 1}}
-		data, err := pkt.Marshal()
+	return ln, c, source
+}
+
+func sendTestIDR(t *testing.T, c net.Conn, sequence int) {
+	t.Helper()
+	packet := rtp.Packet{
+		Header: rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: uint16(sequence),
+			Timestamp: uint32(sequence * 45000), SSRC: 1, Marker: true},
+		Payload: []byte{0x65, 1},
+	}
+	data, err := packet.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write(append([]byte{'$', 0, 0, byte(len(data))}, data...)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFirstVideoTiming(t *testing.T) {
+	logs := captureSlog(t)
+	_, conn, source := openVideoStream(t)
+	waitFor := func(message string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for !strings.Contains(logs.String(), message) {
+			if time.Now().After(deadline) {
+				t.Fatalf("missing %q in %s", message, logs)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	waitFor("RTSP connected")
+	const event = "RTSP first video packet"
+	if strings.Contains(logs.String(), event) {
+		t.Fatal("PLAY was reported as video before a packet arrived")
+	}
+	time.Sleep(100 * time.Millisecond)
+	for i := range 2 {
+		sendTestIDR(t, conn, i)
+	}
+	waitFor(event)
+	if !source.Connected() || strings.Count(logs.String(), event) != 1 {
+		t.Fatalf("want one startup measurement per connection, got %s", logs)
+	}
+	elapsed := func(field string) time.Duration {
+		t.Helper()
+		_, value, ok := strings.Cut(logs.String(), field+"=")
+		if !ok || len(strings.Fields(value)) == 0 {
+			t.Fatalf("missing %s in %s", field, logs)
+		}
+		d, err := time.ParseDuration(strings.Fields(value)[0])
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Write(append([]byte{'$', 0, 0, byte(len(data))}, data...)); err != nil {
-			t.Fatal(err)
-		}
+		return d
+	}
+	describe, setup, play := elapsed("describe_elapsed"), elapsed("setup_elapsed"), elapsed("play_elapsed")
+	if describe <= 0 || describe > setup || setup > play || elapsed("first_video")-play < 100*time.Millisecond {
+		t.Fatalf("wrong startup timeline for video delayed after PLAY: %s", logs)
+	}
+}
+
+// Exercise the actual connection loop. A healthy camera that closes its TCP
+// socket produces a read error even after a successful PLAY and video.
+func TestReconnectAfterVideoLoss(t *testing.T) {
+	ln, c, source := openVideoStream(t)
+	for i := range 12 {
+		sendTestIDR(t, c, i)
 		time.Sleep(500 * time.Millisecond)
 	}
 	if !source.Connected() || len(source.LatestVideoGOP()) == 0 {

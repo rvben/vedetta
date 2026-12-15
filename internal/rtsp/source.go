@@ -569,6 +569,7 @@ func (s *Source) notifyDisconnect() {
 }
 
 func (s *Source) connectOnce(ctx context.Context) error {
+	started := time.Now()
 	u, err := base.ParseURL(s.url)
 	if err != nil {
 		return err
@@ -590,17 +591,24 @@ func (s *Source) connectOnce(ctx context.Context) error {
 		return err
 	}
 
+	described := time.Since(started)
 	s.extractTracks(desc, res.Body)
 
 	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
 		return err
 	}
+	configured := time.Since(started)
 
+	// UDP video can arrive before PLAY returns. Timestamp it on receipt and
+	// leave logging to the connection loop so disk I/O cannot delay fan-out.
+	firstVideo := make(chan time.Duration, 1)
+	var reportVideo sync.Once
 	// Register a single RTP handler that dispatches by media type.
 	// OnPacketRTPAny sets one global handler — calling it in a loop
 	// would replace the previous handler on each iteration.
 	client.OnPacketRTPAny(func(medi *description.Media, _ format.Format, pkt *rtp.Packet) {
 		if medi.Type == description.MediaTypeVideo {
+			reportVideo.Do(func() { firstVideo <- time.Since(started) })
 			s.fanOutVideo(pkt)
 		} else {
 			s.fanOutAudio(pkt)
@@ -611,6 +619,7 @@ func (s *Source) connectOnce(ctx context.Context) error {
 		return err
 	}
 
+	playing := time.Since(started)
 	s.mu.Lock()
 	s.connected = true
 	s.lastConnected = time.Now()
@@ -620,7 +629,9 @@ func (s *Source) connectOnce(ctx context.Context) error {
 	if transportLabel == "" {
 		transportLabel = "tcp"
 	}
-	slog.Info("RTSP connected", "url", SanitizeURL(s.url), "transport", transportLabel)
+	label := SanitizeURL(s.url)
+	slog.Info("RTSP connected", "url", label, "transport", transportLabel,
+		"describe_elapsed", described, "setup_elapsed", configured, "play_elapsed", playing)
 
 	// Wait blocks until the client encounters a fatal error or is closed
 	waitDone := make(chan error, 1)
@@ -628,11 +639,15 @@ func (s *Source) connectOnce(ctx context.Context) error {
 		waitDone <- client.Wait()
 	}()
 
-	select {
-	case <-ctx.Done():
-		return nil
-	case err := <-waitDone:
-		return err
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-waitDone:
+			return err
+		case elapsed := <-firstVideo:
+			slog.Info("RTSP first video packet", "url", label, "first_video", elapsed)
+		}
 	}
 }
 

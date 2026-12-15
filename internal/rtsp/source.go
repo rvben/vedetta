@@ -95,6 +95,11 @@ type Source struct {
 	gopBytes   int
 	gopHasIDR  bool
 	gopStartTS uint32
+
+	// Guarded by gopMu across all GOPs in one connection. PLAY alone
+	// does not prove that the camera ever delivered video.
+	firstVideo     time.Time
+	sustainedVideo bool
 }
 
 const (
@@ -438,8 +443,9 @@ func lastConnectedLabel(t time.Time) string {
 // Connect starts reading from the RTSP stream, reconnecting on failure.
 // Blocks until ctx is cancelled.
 func (s *Source) Connect(ctx context.Context) {
-	b := 5 * time.Second
+	const initialBackoff = 5 * time.Second
 	const maxBackoff = 2 * time.Minute
+	b := initialBackoff
 
 	for {
 		select {
@@ -454,15 +460,20 @@ func (s *Source) Connect(ctx context.Context) {
 			return
 		}
 		s.recordAttempt(attemptStart, err)
-		if err == nil {
-			// Successful connection ended cleanly (e.g., server closed).
-			// Reset backoff for quick reconnect.
-			b = time.Second
-		}
-
+		// A working stream also ends with an error on EOF. Give it one
+		// quick retry, then resume normal backoff if the camera stays down.
+		s.gopMu.RLock()
+		streamed := s.sustainedVideo
+		s.gopMu.RUnlock()
 		wait := b
-		if s.onDemand {
+		switch {
+		case s.onDemand:
 			wait = onDemandRetry
+		case streamed:
+			wait = time.Second
+			b = initialBackoff
+		default:
+			b = min(b+b/2, maxBackoff)
 		}
 
 		health := s.Health()
@@ -519,15 +530,6 @@ func (s *Source) Connect(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff.Jitter(wait, rand.Float64())):
-		}
-
-		if s.onDemand {
-			continue
-		}
-
-		b = time.Duration(float64(b) * 1.5)
-		if b > maxBackoff {
-			b = maxBackoff
 		}
 	}
 }
@@ -818,6 +820,8 @@ func (s *Source) clearLatestVideoGOP() {
 	s.gopBytes = 0
 	s.gopHasIDR = false
 	s.gopStartTS = 0
+	s.firstVideo = time.Time{}
+	s.sustainedVideo = false
 	s.gopMu.Unlock()
 }
 
@@ -860,6 +864,15 @@ func (s *Source) cacheVideoPacket(pkt *rtp.Packet) {
 	hasSPS, hasIDR := h264RandomAccessFlags(pkt)
 	s.gopMu.Lock()
 	defer s.gopMu.Unlock()
+
+	// A camera flapping immediately after PLAY still needs backoff.
+	if !s.sustainedVideo {
+		if s.firstVideo.IsZero() {
+			s.firstVideo = time.Now()
+		} else if time.Since(s.firstVideo) >= 5*time.Second {
+			s.sustainedVideo = true
+		}
+	}
 
 	// SPS normally precedes the IDR and is the best GOP boundary. A bare IDR
 	// is also valid; preserve same-timestamp SPS/PPS that arrived immediately

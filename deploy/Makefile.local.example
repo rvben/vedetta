@@ -6,8 +6,13 @@
 #
 # CODESIGN_IDENTITY is the certificate name shown by `security find-identity -v
 # -p codesigning`. CODESIGN_IDENTIFIER is the bundle identifier to sign under.
-# DEPLOY_HOST is anything ssh accepts, so an ~/.ssh/config alias works.
+# DEPLOY_HOST is the SSH destination for the running KeepAlive agent in
+# ~/vedetta. DEPLOY_PORT is its local HTTP port for /api/health/ready.
+# The host needs Python 3 and the tools installed with macOS.
+# Use make deploy-built to retry a verified build without signing it again.
+# A successful switch keeps the previous executable in the printed directory.
 
 CODESIGN_IDENTITY := Apple Development: you@example.com (XXXXXXXXXX)
 CODESIGN_IDENTIFIER := com.example.vedetta
 DEPLOY_HOST := vedetta-host
+DEPLOY_PORT := 5050

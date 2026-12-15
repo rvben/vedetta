@@ -1,4 +1,4 @@
-.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy release-patch release-minor release-major
+.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy deploy-built test-deploy release-patch release-minor release-major
 
 BINARY := vedetta
 BUILD_DIR := ./build
@@ -19,6 +19,7 @@ LDFLAGS := -ldflags="-X main.Version=$(VERSION)"
 CODESIGN_IDENTITY ?= UNSET
 CODESIGN_IDENTIFIER ?= UNSET
 DEPLOY_HOST ?= UNSET
+DEPLOY_PORT ?= 5050
 # Use the builder's patch level for native builds and standalone go installs.
 # The go directive sets the minimum, and upd tracks the Docker image tag.
 export GOTOOLCHAIN ?= go$(shell awk -F '[:-]' '/^FROM golang:/ {print $$2; exit}' Dockerfile)
@@ -56,13 +57,20 @@ build-deploy: require-deploy-config
 	codesign --force --sign "$(CODESIGN_IDENTITY)" --identifier "$(CODESIGN_IDENTIFIER)" $(BUILD_DIR)/$(BINARY)-arm64
 
 deploy: build-deploy
-	scp $(BUILD_DIR)/$(BINARY)-arm64 $(DEPLOY_HOST):/tmp/vedetta-new
-	ssh $(DEPLOY_HOST) 'launchctl unload ~/Library/LaunchAgents/com.vedetta.plist 2>/dev/null; \
-		sleep 2; \
-		rm ~/vedetta/vedetta; \
-		mv /tmp/vedetta-new ~/vedetta/vedetta; \
-		chmod +x ~/vedetta/vedetta; \
-		launchctl load ~/Library/LaunchAgents/com.vedetta.plist'
+
+# Keep the signed build intact when retries or a separate verification step
+# precede activation. The upload directory is private and on the target volume.
+deploy deploy-built: require-deploy-config
+	@set -eu; \
+	binary="$(BUILD_DIR)/$(BINARY)-arm64"; \
+	digest=$$(shasum -a 256 "$$binary"); \
+	stage=$$(ssh "$(DEPLOY_HOST)" 'cd vedetta && umask 077 && mktemp -d .deploy.XXXXXXXX'); \
+	case "$$stage" in *[!a-zA-Z0-9._-]*|'') echo "Invalid upload directory" >&2; exit 1;; esac; \
+	scp "$$binary" "$(DEPLOY_HOST):vedetta/$$stage/candidate"; \
+	ssh "$(DEPLOY_HOST)" "cd vedetta && /usr/bin/python3 - $$stage $${digest%% *} $(DEPLOY_PORT)" < deploy/activate.py
+
+test-deploy:
+	uv run --no-project --python $(PYTHON_VERSION) python -B -m unittest discover -s deploy -p 'test_*.py'
 
 # Binaries attached to the GitHub release. They carry the same -X main.Version
 # as every other build path, so a downloaded binary can name itself in a bug
@@ -243,7 +251,7 @@ check-generated:
 # the network and on advisories published after the code was written, so a
 # newly disclosed CVE would redden an unchanged tree and, because the release
 # job needs this target, silently block publication.
-check: lint vet test-js test-vendor-sync test-audio-bench test-race
+check: lint vet test-js test-vendor-sync test-audio-bench test-deploy test-race
 
 # Validate the proposed pins in an isolated tool directory. The updater
 # rejects changes to its proposal, so use read-only module and codegen checks.

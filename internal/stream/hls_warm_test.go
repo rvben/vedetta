@@ -2,9 +2,13 @@ package stream
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
+	"github.com/pion/rtp"
 
 	"github.com/rvben/vedetta/internal/rtsp"
 )
@@ -260,4 +264,121 @@ func TestWarmRebuildsConsumerPoisonedBeforeParams(t *testing.T) {
 		c, ok := m.consumers[url]
 		return ok && c != poisoned && c.h264Decoder != nil
 	})
+}
+
+// A viewer joins halfway through a two-second GOP. A continuous cached
+// prefix saves a full keyframe interval without shortening the live window.
+func TestHLSJoinDuringGOP(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		skip    int
+		jump    int
+		readyAt int
+	}{
+		{"continuous", -1, 0, 121},
+		{"missing packet", 4, 0, 141},
+		{"timestamp jump", -1, 175500, 141},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const url = "rtsp://camera.invalid/live"
+			hub := rtsp.NewHub(t.Context())
+			defer hub.Close()
+			src := rtsp.NewSource(url)
+			src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", SPS: lossTestSPS, PPS: lossTestPPS})
+			src.SetAudioTrack(&rtsp.TrackInfo{Codec: "AAC", ClockRate: 16000, ChannelCount: 1})
+			hub.SetSourceForTest(url, src)
+			m := NewHLSManager(hub)
+			defer m.Close()
+			for i := 0; i <= tc.readyAt; i++ {
+				if i == 10 {
+					m.Playlist(url)
+				}
+				if i == tc.skip {
+					continue
+				}
+				payload := seiTestP
+				if i%20 == 0 {
+					payload = seiTestIDR
+				}
+				ts := i*9000 - 45000
+				if i >= 5 {
+					ts += tc.jump
+				}
+				src.SimulateVideoRTPForTest(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(65530 + i), Timestamp: uint32(ts)}, Payload: payload})
+				src.SimulateAudioRTPForTest(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(i), Timestamp: uint32(i * 1024), Marker: true}, Payload: []byte{0, 16, 0, 8, 1}})
+				if i == tc.readyAt-1 {
+					ctx, cancel := context.WithCancel(t.Context())
+					cancel()
+					if _, ok := m.PlaylistWait(ctx, url); ok {
+						t.Fatal("published an incomplete live window")
+					}
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			pl, ok := m.PlaylistWait(ctx, url)
+			if !ok || strings.Count(pl, "#EXTINF:") != 6 {
+				t.Fatalf("expected six complete segments by frame %d", tc.readyAt)
+			}
+			data, ok := m.Segment(url, 0)
+			var parts fmp4.Parts
+			if !ok || parts.Unmarshal(data) != nil || len(parts) != 1 || len(parts[0].Tracks) != 2 {
+				t.Fatal("missing initial video or audio")
+			}
+			video, audio := parts[0].Tracks[0], parts[0].Tracks[1]
+			if len(video.Samples) != 20 || video.Samples[0].IsNonSyncSample {
+				t.Fatal("missing initial IDR or duplicate picture")
+			}
+			var want uint64
+			if tc.skip < 0 && tc.jump == 0 {
+				want = 16000
+			}
+			if audio.BaseTime != want {
+				t.Fatalf("audio starts at %d, want %d", audio.BaseTime, want)
+			}
+		})
+	}
+}
+
+func TestHLSJoinDuringGOPTranscodedAudio(t *testing.T) {
+	withFakeEncoder(t, func(int, int) (aacEncoder, error) { return &fakeAACEncoder{}, nil })
+	const url = "rtsp://camera.invalid/live"
+	hub := rtsp.NewHub(t.Context())
+	defer hub.Close()
+	src := rtsp.NewSource(url)
+	src.SetVideoTrack(&rtsp.TrackInfo{Codec: "H264", SPS: lossTestSPS, PPS: lossTestPPS})
+	src.SetAudioTrack(&rtsp.TrackInfo{Codec: "PCMU", ClockRate: 8000, ChannelCount: 1})
+	hub.SetSourceForTest(url, src)
+	m := NewHLSManager(hub)
+	defer m.Close()
+	// At two fps the decoder can receive half a second of audio before
+	// the next video packet releases the keyframe that cuts the segment.
+	for i := 0; i <= 9; i++ {
+		if i == 3 {
+			m.Playlist(url)
+		}
+		payload := seiTestP
+		if i%4 == 0 {
+			payload = seiTestIDR
+		}
+		src.SimulateVideoRTPForTest(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(i), Timestamp: uint32(i * 45000)}, Payload: payload})
+		src.SimulateAudioRTPForTest(&rtp.Packet{Header: rtp.Header{SequenceNumber: uint16(i), Timestamp: uint32(i * 4000)}, Payload: make([]byte, 4000)})
+	}
+	audio := func(id uint64) *fmp4.PartTrack {
+		t.Helper()
+		data, ok := m.Segment(url, id)
+		var parts fmp4.Parts
+		if !ok || parts.Unmarshal(data) != nil || len(parts) != 1 || len(parts[0].Tracks) != 2 {
+			t.Fatalf("missing audio in segment %d", id)
+		}
+		return parts[0].Tracks[1]
+	}
+	first, second := audio(0), audio(1)
+	end := first.BaseTime
+	for _, s := range first.Samples {
+		end += uint64(s.Duration)
+	}
+	if first.BaseTime == 0 || end > second.BaseTime || second.BaseTime != 2*hlsTranscodeSampleRate {
+		t.Fatalf("first audio [%d,%d), next starts at %d", first.BaseTime, end, second.BaseTime)
+	}
 }

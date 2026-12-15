@@ -2,6 +2,7 @@ package media
 
 import (
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -409,5 +410,38 @@ func TestRecordingConsumerResumesOnFirstKeyframeAfterStalledOpen(t *testing.T) {
 	send(8)
 	if _, ok := rc.WrittenVideo(); !ok {
 		t.Fatal("recording did not flush after recovery")
+	}
+}
+
+func TestRecordingConsumerIdentifiesStalledOperation(t *testing.T) {
+	for _, stage := range []string{"opening segment directory", "creating segment file"} {
+		t.Run(stage, func(t *testing.T) {
+			rc := NewRecordingConsumer(t.TempDir(), "porch", time.Minute, recordingSource(reliabilityVideoTrack(), nil), testDiskNoFloor(t), nil)
+			defer rc.Close()
+			rc.createTimeout = 100 * time.Millisecond
+			release := make(chan struct{})
+			if stage == "opening segment directory" {
+				rc.SetSegmentDirectory(func() (*os.Root, error) { <-release; return nil, os.ErrNotExist })
+			} else {
+				rc.newWriter = func(*os.Root, string, *rtsp.TrackInfo, *rtsp.TrackInfo) (*SegmentWriter, error) {
+					<-release
+					return nil, os.ErrPermission
+				}
+			}
+			rc.mu.Lock()
+			err := rc.openSegment(time.Now())
+			rc.mu.Unlock()
+			close(release)
+			deadline := time.Now().Add(2 * time.Second)
+			for rc.SegmentCreatePending() && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if rc.SegmentCreatePending() {
+				t.Fatal("failed open was never released")
+			}
+			if err == nil || !strings.Contains(err.Error(), stage) {
+				t.Fatalf("timeout should identify %s, got %v", stage, err)
+			}
+		})
 	}
 }

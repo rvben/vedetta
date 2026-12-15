@@ -546,3 +546,21 @@ func TestFanOutVideo_SlowConsumerDoesNotBlockMembership(t *testing.T) {
 	}
 	close(bc.release)
 }
+
+// Every packet needs an owned header and payload. The subscriber list can
+// stay shared across packets while the set of consumers is unchanged.
+func TestFanOutAllocatesOnlyTheOwnedPacket(t *testing.T) {
+	s := NewSource("rtsp://camera.invalid/main")
+	c1, c2 := &mockConsumer{}, &mockConsumer{}
+	s.AddConsumer(c1)
+	s.AddConsumer(c2)
+	pkt := &rtp.Packet{Payload: make([]byte, 1200)}
+	pkt.Payload[0] = 0x41
+	n := testing.AllocsPerRun(100, func() { s.SimulateVideoRTPForTest(pkt) })
+	if c1.videoPkts != 101 || c2.videoPkts != 101 || c1.lastVideoPkt == pkt || &c2.lastVideoPkt.Payload[0] == &pkt.Payload[0] {
+		t.Fatal("consumers must receive every packet independently of the input buffer")
+	}
+	if n > 2 {
+		t.Fatalf("fan-out allocated %.1f objects per packet, want at most two", n)
+	}
+}

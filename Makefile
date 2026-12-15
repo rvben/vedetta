@@ -155,6 +155,7 @@ test-race:
 
 bench:
 	go test ./internal/detect/ -bench=. -benchmem -count=1
+	go test ./internal/stream/ -run '^$$' -bench '^BenchmarkRepublish$$' -benchmem -count=1
 
 # Convert the ONNX detection model into the archive the coreml backend loads
 # (macOS only: the conversion is ONNX Runtime's Core ML translation). Two

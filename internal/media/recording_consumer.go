@@ -249,10 +249,8 @@ func (rc *RecordingConsumer) DroppedPackets() int64 {
 	return rc.droppedPackets.Load()
 }
 
-// SegmentCreatePending reports whether a segment-file creation is still
-// outstanding after having timed out, which means the storage volume is wedged
-// in the kernel. Recording stays paused and skips further create attempts while
-// this holds.
+// SegmentCreatePending includes directory validation, writer creation and
+// cleanup of a writer that returned after its deadline.
 func (rc *RecordingConsumer) SegmentCreatePending() bool {
 	return rc.createPending.Load()
 }
@@ -714,12 +712,7 @@ func (rc *RecordingConsumer) ensureSegment() error {
 // openSegment starts a segment whose first frame arrived at start. Called
 // with mu held and no segment open.
 func (rc *RecordingConsumer) openSegment(start time.Time) error {
-	// A create that timed out is still wedged in the kernel, holding two
-	// goroutines: the one blocked in os.Create and the one waiting to reap it.
-	// Recording retries every diskPauseRetryInterval for as long as the volume
-	// is out, so starting a fresh attempt each time makes that leak unbounded.
-	// One outstanding create is enough to tell whether the volume has come
-	// back.
+	// Bound outstanding work even when a filesystem call never returns.
 	if rc.createPending.Load() {
 		return fmt.Errorf("segment writer creation still outstanding after %s (stalled volume)", rc.createTimeout)
 	}
@@ -771,12 +764,15 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 	// timestamp gap. Include parameters learned since the previous file.
 	video, audio := rc.source.Tracks()
 	openDir := rc.openDir
+	started := time.Now()
+	var directoryOpened atomic.Bool
 	go func() {
 		dir, err := openDir()
 		if err != nil {
 			resultCh <- writerResult{err: err}
 			return
 		}
+		directoryOpened.Store(true)
 		w, err := rc.newWriter(dir, path, video, audio)
 		if err != nil || w == nil {
 			dir.Close()
@@ -804,23 +800,24 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 		rc.updateAudioError()
 	case <-time.After(rc.createTimeout):
 		rc.createTimedOut = true
-		// Stalled volume: os.Create is wedged in the kernel and will not
-		// return until the device errors or recovers. Abandon it (one
-		// orphaned goroutine, freed when the syscall finally fails) and
-		// surface a write error so handleWriteError pauses recording; the
-		// pause/resume path then retries and self-heals once I/O works.
-		// createPending stays set until this reaper runs, so the retries do
-		// not stack up more stranded goroutines behind the same wedge.
+		stage := "opening segment directory"
+		if directoryOpened.Load() {
+			stage = "creating segment file"
+		}
+		// The deadline does not cancel filesystem calls. Keep the pending
+		// flag set until a late writer has closed and released its path.
 		go func() {
 			defer rc.createPending.Store(false)
 			res := <-resultCh
+			elapsed := time.Since(started)
 			if res.err == nil && res.w != nil {
-				_, _ = res.w.Close()
-				_ = res.dir.Remove(filepath.Base(path))
-				res.dir.Close()
+				_, closeErr := res.w.Close()
+				res.err = errors.Join(closeErr, res.dir.Remove(filepath.Base(path)), res.dir.Close())
 			}
+			slog.Info("timed-out recording open finished", "camera", rc.camera,
+				"stage_at_timeout", stage, "open_elapsed", elapsed, "total_elapsed", time.Since(started), "error", res.err)
 		}()
-		return fmt.Errorf("segment writer creation timed out after %s (stalled volume)", rc.createTimeout)
+		return fmt.Errorf("segment writer creation timed out after %s while %s", rc.createTimeout, stage)
 	}
 	rc.currentPath = rc.segPath
 

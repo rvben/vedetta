@@ -69,6 +69,7 @@ type hlsConsumer struct {
 	mu sync.Mutex
 
 	sourceAttachment
+	startupSource *rtsp.Source
 
 	videoSPS    []byte
 	muxVideoSPS []byte // normalized SPS used by both init and media samples
@@ -236,6 +237,27 @@ func (c *hlsConsumer) OnVideoRTP(pkt *rtp.Packet) {
 	if c.h264Decoder == nil {
 		return
 	}
+	if src := c.startupSource; src != nil {
+		c.startupSource = nil
+		if gop := startupGOP(src, pkt); len(gop) != 0 {
+			// Audio starts live. Place its first sample after the cached
+			// video prefix, then keep the usual per-segment clock.
+			ticks := pkt.Timestamp - gop[0].Timestamp
+			for _, p := range gop {
+				c.decodeVideo(p)
+			}
+			c.mu.Lock()
+			if c.hasAudio && c.hasFirstKeyframe {
+				c.audioDTS = uint64(ticks) * uint64(c.audioTimeScale) / 90000
+			}
+			c.mu.Unlock()
+			return
+		}
+	}
+	c.decodeVideo(pkt)
+}
+
+func (c *hlsConsumer) decodeVideo(pkt *rtp.Packet) {
 	au, rtpTimestamp, err := c.h264Decoder.Decode(pkt)
 	if err != nil {
 		return
@@ -392,7 +414,13 @@ func (c *hlsConsumer) closeSegmentLocked() {
 	}
 	if c.hasAudio && len(c.segAudio) > 0 {
 		audioBase := c.audioDTS
-		if c.aacEnc != nil {
+		if c.aacEnc != nil && c.videoDTS == 0 && audioBase > 0 {
+			// The decoder releases the closing keyframe on the following
+			// picture. Account for audio received in that interval so the
+			// live suffix cannot overlap the next video-locked fragment.
+			end := uint64(c.segVideoTicks) * uint64(c.audioTimeScale) / 90000
+			audioBase = min(audioBase, end-min(end, uint64(c.segAudioTicks)))
+		} else if c.aacEnc != nil {
 			// The G.711->AAC encoder emits fixed 1024-sample frames whose
 			// running count is independent of the camera's video RTP clock.
 			// Accumulating audio sample ticks therefore lets the audio
@@ -659,8 +687,9 @@ func (m *HLSManager) createOrCurrentLocked(rtspURL string) *hlsConsumer {
 	}
 	video, audio := source.Tracks()
 	c := newHLSConsumer(video, audio)
-	c.attachToSource(source, c)
+	c.startupSource = source
 	c.label = rtsp.SanitizeURL(rtspURL)
+	c.attachToSource(source, c)
 	audioCodec, audioRate := "none", 0
 	if audio != nil {
 		audioCodec, audioRate = audio.Codec, audio.ClockRate

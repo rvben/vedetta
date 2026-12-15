@@ -261,6 +261,11 @@ scrape `/metrics` without access to recordings, snapshots, or identities.
   continuous cameras, `checks.recording_video` reports the last video time
   written to disk and flags 30 seconds without progress. A new session gets
   startup time. A stalled recording does not fail the readiness probe.
+- A recording open timeout identifies whether Vedetta was opening the
+  segment directory or creating the file. If the operation returns later,
+  `timed-out recording open finished` logs the time spent opening the
+  segment and the total time including cleanup. Check recording progress
+  separately to confirm that video is reaching disk again.
 - In `/api/health`, `checks.storage.used_bytes` counts indexed segments and
   `clip_bytes` counts event clips. Each is null when its measurement is
   unavailable. The dashboard and Settings show the combined total only
@@ -317,7 +322,7 @@ make build          # build the default binary
 make build-capi     # build with the C ONNX Runtime binding
 make test           # JavaScript unit tests and Go tests
 make test-browser   # Five browser/device projects and real Go API acceptance
-make bench          # detector benchmarks
+make bench          # detector and RTSP republishing benchmarks
 make lint           # golangci-lint
 make vet            # go vet
 make vulncheck      # govulncheck, reachable vulnerabilities only

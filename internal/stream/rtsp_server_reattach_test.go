@@ -9,13 +9,14 @@ import (
 
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
+	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/pion/rtp"
 
 	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/rtsp"
 )
 
-func silenceRepublisherLogs(t *testing.T) {
+func silenceRepublisherLogs(t testing.TB) {
 	t.Helper()
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -24,7 +25,7 @@ func silenceRepublisherLogs(t *testing.T) {
 
 // republisherRig starts a republisher for one camera whose source already has a
 // video track, so Start attaches a consumer the way it does in production.
-func republisherRig(t *testing.T, interval time.Duration) (*RTSPServer, *rtsp.Source, *cameraStream) {
+func republisherRig(t testing.TB, interval time.Duration) (*RTSPServer, *rtsp.Source, *cameraStream) {
 	t.Helper()
 	silenceRepublisherLogs(t)
 
@@ -200,5 +201,111 @@ func TestRepublisherIgnoresACameraThatWasNeverInitialized(t *testing.T) {
 	cs.mu.RUnlock()
 	if consumer != nil {
 		t.Fatal("the check invented a consumer for an uninitialized camera")
+	}
+}
+
+// Count writes at the server boundary. The library only counts packets
+// delivered to real sockets, even though it marshals every write.
+type countingPublisher struct {
+	*gortsplib.ServerStream
+	writes int
+}
+
+func (p *countingPublisher) WritePacketRTP(m *description.Media, pkt *rtp.Packet) error {
+	p.writes++
+	return p.ServerStream.WritePacketRTP(m, pkt)
+}
+
+func countPublisherWrites(cs *cameraStream) *countingPublisher {
+	p := &countingPublisher{ServerStream: cs.stream}
+	cs.consumer.stream = p
+	return p
+}
+
+func setupViewer(t testing.TB, rs *RTSPServer, session *gortsplib.ServerSession) {
+	t.Helper()
+	resp, _, err := rs.OnSetup(&gortsplib.ServerHandlerOnSetupCtx{Session: session, Path: "/cam1/trackID=0", Request: &base.Request{}})
+	if err != nil || resp.StatusCode != base.StatusOK {
+		t.Fatalf("SETUP: %v, %v", resp, err)
+	}
+}
+
+func TestRepublisherOnlyPacketizesForViewers(t *testing.T) {
+	rs, source, cs := republisherRig(t, time.Hour)
+	out := countPublisherWrites(cs)
+	var seq uint16
+	check := func(want bool) {
+		t.Helper()
+		before := out.writes
+		for range 3 {
+			seq++
+			source.SimulateVideoRTPForTest(videoRTP(seq))
+		}
+		if sent := out.writes - before; (sent > 0) != want {
+			t.Fatalf("published %d packets, expected active=%v", sent, want)
+		}
+	}
+	check(false)
+	a, b := &gortsplib.ServerSession{}, &gortsplib.ServerSession{}
+	setupViewer(t, rs, a)
+	setupViewer(t, rs, a)
+	setupViewer(t, rs, b)
+	check(true)
+	rs.OnSessionClose(&gortsplib.ServerHandlerOnSessionCloseCtx{Session: a})
+	source.RemoveConsumer(cs.consumer)
+	rs.reattachDetached()
+	check(true)
+	rs.OnSessionClose(&gortsplib.ServerHandlerOnSessionCloseCtx{Session: b})
+	check(false)
+	setupViewer(t, rs, &gortsplib.ServerSession{})
+	check(true)
+}
+
+func BenchmarkRepublish(b *testing.B) {
+	for _, name := range []string{"idle", "watching"} {
+		b.Run(name, func(b *testing.B) {
+			rs, source, cs := republisherRig(b, time.Hour)
+			out := countPublisherWrites(cs)
+			if name == "watching" {
+				setupViewer(b, rs, &gortsplib.ServerSession{})
+			}
+			p := videoRTP(0)
+			p.Payload = make([]byte, 1200)
+			p.Payload[0] = 0x7c
+			b.SetBytes(16 * 1198)
+			b.ReportAllocs()
+			for b.Loop() {
+				p.Timestamp += 3000
+				for i := range 16 {
+					p.SequenceNumber++
+					p.Payload[1] = 1
+					if i == 0 {
+						p.Payload[1] |= 0x80
+					}
+					p.Marker = i == 15
+					if p.Marker {
+						p.Payload[1] |= 0x40
+					}
+					source.SimulateVideoRTPForTest(p)
+				}
+			}
+			if name == "watching" && b.N > 1 && out.writes == 0 {
+				b.Fatal("no published packets")
+			}
+		})
+	}
+}
+
+// For passthrough tracks, the camera advances the sequence numbers even
+// while idle. The server needs those packets to populate RTP-Info on PLAY.
+func TestRepublisherKeepsPassthroughSequenceCurrent(t *testing.T) {
+	stream, video, audio := newTestServerStream(t)
+	p := &countingPublisher{ServerStream: stream}
+	cs := &cameraStream{}
+	c := &rtspServerConsumer{stream: p, viewers: &cs.viewers, videoMedia: video, audioMedia: audio, videoPT: 96, audioPT: 0}
+	c.OnVideoRTP(videoRTP(11))
+	c.OnAudioRTP(videoRTP(12))
+	if p.writes != 2 {
+		t.Fatalf("passed through %d packets while idle, want both", p.writes)
 	}
 }

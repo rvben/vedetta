@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5"
@@ -25,6 +26,7 @@ import (
 
 // cameraStream holds the gortsplib ServerStream and consumer for one camera.
 type cameraStream struct {
+	viewers  atomic.Int64
 	mu       sync.RWMutex
 	name     string
 	rtspURL  string
@@ -48,6 +50,7 @@ type rtpStreamWriter interface {
 // since some cameras (Tapo C200) send oversized RTP packets over TCP that exceed
 // gortsplib's server-side MaxPacketSize (1472 bytes).
 type rtspServerConsumer struct {
+	viewers    *atomic.Int64
 	stream     rtpStreamWriter
 	videoMedia *description.Media
 	audioMedia *description.Media
@@ -90,7 +93,8 @@ func (c *rtspServerConsumer) OnVideoRTP(pkt *rtp.Packet) {
 		return
 	}
 
-	// If no decoder is set up, forward raw (works for cameras with standard-sized packets).
+	// Pass through camera sequence numbers even while idle so RTP-Info
+	// stays current for both video and audio when a viewer joins.
 	if c.rtpDecoder == nil {
 		c.writeRTP(c.videoMedia, pkt, c.videoPT)
 		return
@@ -126,6 +130,12 @@ func (c *rtspServerConsumer) OnVideoRTP(pkt *rtp.Packet) {
 		c.stream.ReloadDesc()
 	}
 
+	// Keep learning parameters for DESCRIBE while idle. The server marshals
+	// every packet even when there are no readers to send it to.
+	if !c.hasViewers() {
+		return
+	}
+
 	// Re-packetize into properly-sized RTP packets.
 	pkts, err := c.rtpEncoder.Encode(au)
 	if err != nil {
@@ -141,6 +151,10 @@ func (c *rtspServerConsumer) OnVideoRTP(pkt *rtp.Packet) {
 		// consumer, which would silence the republished stream permanently.
 		c.writeRTP(c.videoMedia, outPkt, c.videoPT)
 	}
+}
+
+func (c *rtspServerConsumer) hasViewers() bool {
+	return c.viewers == nil || c.viewers.Load() > 0
 }
 
 func (c *rtspServerConsumer) OnAudioRTP(pkt *rtp.Packet) {
@@ -330,7 +344,9 @@ func (rs *RTSPServer) reattachDetached() {
 
 		source := rs.hub.Get(cs.rtspURL)
 		next, replaced := rtsp.ReattachIfDetached(source, current, func() (*rtspServerConsumer, bool) {
-			return newServerConsumer(current.stream, current.videoMedia, current.audioMedia), true
+			next := newServerConsumer(current.stream, current.videoMedia, current.audioMedia)
+			next.viewers = &cs.viewers
+			return next, true
 		})
 		if !replaced {
 			continue
@@ -358,6 +374,7 @@ func (rs *RTSPServer) initCameraStream(cs *cameraStream, desc *description.Sessi
 	}
 
 	consumer := newServerConsumer(serverStream, videoMedia, audioMedia)
+	consumer.viewers = &cs.viewers
 
 	cs.mu.Lock()
 	if cs.stream != nil {
@@ -532,7 +549,10 @@ func (rs *RTSPServer) OnSessionOpen(_ *gortsplib.ServerHandlerOnSessionOpenCtx) 
 	slog.Debug("RTSP server: session opened")
 }
 
-func (rs *RTSPServer) OnSessionClose(_ *gortsplib.ServerHandlerOnSessionCloseCtx) {
+func (rs *RTSPServer) OnSessionClose(ctx *gortsplib.ServerHandlerOnSessionCloseCtx) {
+	if cs, ok := ctx.Session.UserData().(*cameraStream); ok {
+		cs.viewers.Add(-1)
+	}
 	slog.Debug("RTSP server: session closed")
 }
 
@@ -594,6 +614,12 @@ func (rs *RTSPServer) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Res
 		return &base.Response{StatusCode: base.StatusNotFound}, nil, nil
 	}
 
+	// SETUP runs per track. Count the session once, before PLAY needs
+	// sequence and timing information, and keep it through PAUSE.
+	if ctx.Session.UserData() == nil {
+		ctx.Session.SetUserData(cs)
+		cs.viewers.Add(1)
+	}
 	return &base.Response{StatusCode: base.StatusOK}, stream, nil
 }
 

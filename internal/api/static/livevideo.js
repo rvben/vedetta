@@ -10,6 +10,8 @@ function watchVideoFrames(video, {
   var hasFrame = false;
   var lastFrameAt = performance.now();
   var frameID = null;
+  const checkPresented = receiver && video.requestVideoFrameCallback && video.getVideoPlaybackQuality;
+  var presentedAtLastUpdate = null;
   // Callers with their own signaling deadline can omit the startup timer.
   var timer = onStartupTimeout ? setTimeout(check, startupTimeout) : null;
 
@@ -22,6 +24,8 @@ function watchVideoFrames(video, {
     if (document.hidden || isPaused() ||
         (hasFrame && video.paused && !video.error && !video.ended && video.readyState >= 2)) {
       resetDeadline();
+    } else if (checkPresented) {
+      checkProgress();
     } else if (!video.requestVideoFrameCallback && !receiver) {
       // WebKit can deliver timeupdate sparsely. Sample the element once
       // more before declaring a stall, without waiting on WebRTC stats.
@@ -39,6 +43,7 @@ function watchVideoFrames(video, {
   function frame() {
     if (stopped) return;
     resetDeadline();
+    if (checkPresented) presentedAtLastUpdate = presentedCount();
     if (!hasFrame) {
       hasFrame = true;
       clearTimeout(timer);
@@ -49,6 +54,22 @@ function watchVideoFrames(video, {
   }
 
   var lastFrameCount = 0;
+  function presentedCount() {
+    const q = video.getVideoPlaybackQuality();
+    return q && Number.isFinite(q.totalVideoFrames) && Number.isFinite(q.droppedVideoFrames)
+      ? q.totalVideoFrames - q.droppedVideoFrames : null;
+  }
+
+  // WebKit can delay a frame callback beyond the stall deadline. Once
+  // playback has started, a rising count of non-dropped pictures also
+  // proves progress. Never extend the deadline on media time alone.
+  function checkProgress() {
+    if (stopped || !hasFrame || video.readyState < 2 || video.paused || video.ended || video.error) return;
+    const count = presentedCount();
+    if (presentedAtLastUpdate !== null && count !== null && count > presentedAtLastUpdate) resetDeadline();
+    presentedAtLastUpdate = count;
+  }
+
   function countFrame(count) {
     if (!Number.isFinite(count) || count <= lastFrameCount) return;
     lastFrameCount = count;
@@ -80,10 +101,7 @@ function watchVideoFrames(video, {
   function sampleElement() {
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
     if (video.getVideoPlaybackQuality) {
-      var quality = video.getVideoPlaybackQuality();
-      if (quality && Number.isFinite(quality.totalVideoFrames) && Number.isFinite(quality.droppedVideoFrames)) {
-        countFrame(quality.totalVideoFrames - quality.droppedVideoFrames);
-      }
+      countFrame(presentedCount());
       return;
     }
     // Only browsers without frame telemetry need the media clock. A
@@ -97,6 +115,7 @@ function watchVideoFrames(video, {
   function resumeWatch(event) {
     // The first play request is part of startup, not a viewer resume.
     if (event.type === 'play' && !hasFrame) return;
+    if (checkPresented) presentedAtLastUpdate = presentedCount();
     // Movement before the pause cannot prove the picture advanced after it.
     if (lastMediaTime !== null && Number.isFinite(video.currentTime)) {
       lastMediaTime = video.currentTime;
@@ -110,6 +129,7 @@ function watchVideoFrames(video, {
     video.addEventListener('playing', legacyFrame);
     video.addEventListener('timeupdate', legacyFrame);
   }
+  if (checkPresented) video.addEventListener('timeupdate', checkProgress);
   document.addEventListener('visibilitychange', resumeWatch);
   video.addEventListener('play', resumeWatch);
   return function() {
@@ -119,6 +139,7 @@ function watchVideoFrames(video, {
     video.removeEventListener('loadeddata', legacyFrame);
     video.removeEventListener('playing', legacyFrame);
     video.removeEventListener('timeupdate', legacyFrame);
+    video.removeEventListener('timeupdate', checkProgress);
     document.removeEventListener('visibilitychange', resumeWatch);
     video.removeEventListener('play', resumeWatch);
   };

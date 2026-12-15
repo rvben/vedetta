@@ -378,3 +378,59 @@ func TestScanAccountsForInterruptedFirstFragmentWithoutAdvertisingVideo(t *testi
 		t.Fatalf("unreclaimed incomplete file: %+v, %v", res, err)
 	}
 }
+
+func TestStartupScanWaitsForRetention(t *testing.T) {
+	r, db := newTestRecorder(t)
+	r.RegisterCamera("porch", "rtsp://camera.invalid/main")
+	dir := filepath.Join(r.config.Path, "porch", "segments")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(dir, "keep.mp4")
+	expired := filepath.Join(dir, "expired.mp4")
+	writeProbeableSegment(t, keep)
+	writeProbeableSegment(t, expired)
+	info, err := os.Stat(expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveSegment(storage.SegmentRecord{Camera: "porch", Path: expired,
+		StartTime: time.Now().Add(-241 * time.Hour), EndTime: time.Now().Add(-240 * time.Hour), SizeBytes: info.Size()}); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the same critical section used by retention. A stopped camera
+	// still needs its files reconciled but must not start a new writer.
+	r.segmentOpMu.Lock()
+	r.StartContinuousRecording(t.Context(), map[string]bool{"porch": true})
+	defer r.Close()
+	// Check a separate file to detect a scan overlapping the deletion.
+	deadline := time.Now().Add(150 * time.Millisecond)
+	var early bool
+	for time.Now().Before(deadline) {
+		row, err := db.GetSegmentByPath(keep)
+		if err != nil {
+			r.segmentOpMu.Unlock()
+			t.Fatal(err)
+		}
+		if row != nil {
+			early = true
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	err = r.segments.RemoveSegment("porch", expired)
+	r.segmentOpMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if early {
+		t.Fatal("scan imported footage during retention")
+	}
+	r.segments.Wait()
+	if row, err := db.GetSegmentByPath(keep); err != nil || row == nil {
+		t.Fatalf("missing retained footage after scan: %v", err)
+	}
+	if row, err := db.GetSegmentByPath(expired); err != nil || row != nil {
+		t.Fatalf("expired footage still indexed: %v", err)
+	}
+}

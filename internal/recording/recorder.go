@@ -219,17 +219,23 @@ func (r *Recorder) StartContinuousRecording(ctx context.Context, stoppedCameras 
 		r.segments.StartRecording(ctx, name, url)
 	}
 
-	// Reconcile filesystem with database in the background to avoid blocking startup.
-	go func() {
+	// Retention starts concurrently. Keep each directory listing and its
+	// imports together so cleanup cannot delete files between the two.
+	r.segments.wg.Go(func() {
 		for name := range r.cameraURLs {
+			if ctx.Err() != nil {
+				return
+			}
 			segDir, err := safepath.Join(r.config.Path, name, "segments")
 			if err != nil {
 				slog.Error("invalid segment scan directory", "camera", name, "error", err)
 				continue
 			}
+			r.segmentOpMu.Lock()
 			r.segments.ScanExistingSegments(name, segDir)
+			r.segmentOpMu.Unlock()
 		}
-	}()
+	})
 
 	slog.Info("continuous recording started", "cameras", len(r.cameraURLs))
 }

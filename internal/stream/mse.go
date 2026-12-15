@@ -275,30 +275,46 @@ func (mc *mseConsumer) OnVideoRTP(pkt *rtp.Packet) {
 			return
 		}
 		mc.startupSource = nil
-		if mc.primeVideo(src.LatestVideoGOP(), pkt) {
+		if mc.primeVideo(startupGOP(src, pkt), pkt) {
 			return
 		}
 	}
 	mc.decodeVideo(pkt, false)
 }
 
-// The source caches each packet before fan-out. Replay the GOP through
-// the current packet as a single fragment. A gap or a clock reset
-// means we must wait for a fresh keyframe.
-func (mc *mseConsumer) primeVideo(gop []*rtp.Packet, current *rtp.Packet) bool {
+// The source caches each packet before fan-out. Replay only an unbroken
+// prefix ending at this packet, within three seconds of its keyframe.
+func startupGOP(src *rtsp.Source, current *rtp.Packet) []*rtp.Packet {
+	gop := src.LatestVideoGOP()
 	if len(gop) < 2 {
-		return false
+		return nil
 	}
 	tip := gop[len(gop)-1]
 	ticks := current.Timestamp - gop[0].Timestamp
 	if tip.SequenceNumber != current.SequenceNumber || tip.Timestamp != current.Timestamp || ticks > 3*90000 {
-		return false
+		return nil
 	}
 	for i, p := range gop {
 		if p.SSRC != current.SSRC || p.SequenceNumber != gop[0].SequenceNumber+uint16(i) {
-			return false
+			return nil
+		}
+		// The sample timer substitutes a nominal frame for a clock jump.
+		// The audio offset calculated from the prefix would then be wrong.
+		if i > 0 {
+			delta := int32(p.Timestamp - gop[i-1].Timestamp)
+			if delta > 2*90000 || delta < -2*90000 {
+				return nil
+			}
 		}
 	}
+	return gop
+}
+
+func (mc *mseConsumer) primeVideo(gop []*rtp.Packet, current *rtp.Packet) bool {
+	if len(gop) == 0 {
+		return false
+	}
+	ticks := current.Timestamp - gop[0].Timestamp
 	// Audio starts live. Place its first sample on the same timeline
 	// as the end of the video prefix.
 	mc.mu.Lock()

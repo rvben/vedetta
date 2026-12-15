@@ -293,24 +293,59 @@ async function serveWebRTC(page, { audio = false, preferWebRTC = true } = {}) {
 }
 
 test('a moving WebRTC picture stays live past the startup deadlines', async ({ page }) => {
-  await page.clock.install();
   const camera = await serveWebRTC(page);
   await page.goto('/camera?name=test');
   const video = page.locator('#live-video');
   await expect.poll(() => video.evaluate(v => v.currentTime), { timeout: 10000 }).toBeGreaterThan(0.25);
   await expect(page.locator('#stream-connecting')).toBeHidden();
-  // WebKit's media clock can advance without a new picture. Wait for
-  // presentation before each jump so two jumps cannot mimic a stall.
-  for (let i = 0; i < 5; i++) {
-    const position = await video.evaluate(v => new Promise(resolve => {
-      v.requestVideoFrameCallback(() => resolve(v.currentTime));
-    }));
-    await page.clock.fastForward(4000);
-    await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(position + 0.25);
-  }
+  // WebRTC encoding and presentation run in real time. Advancing only the
+  // JavaScript clock can fire the stall timer between two healthy pictures.
+  const progress = await video.evaluate(v => new Promise(resolve => {
+    const start = performance.now();
+    const position = v.currentTime;
+    function presented(now) {
+      if (now - start >= 20000) resolve(v.currentTime - position);
+      else v.requestVideoFrameCallback(presented);
+    }
+    v.requestVideoFrameCallback(presented);
+  }));
+  expect(progress).toBeGreaterThan(15);
   expect(camera.liveRequests.filter(url => url.endsWith('/webrtc/offer'))).toHaveLength(1);
   await expect(page.locator('#vc-time')).toHaveText('Live');
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+  expect(camera.liveRequests.some(url => url.endsWith('/live.m3u8'))).toBe(false);
+});
+
+test('late frame callbacks do not interrupt advancing WebRTC pictures', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Needs WebRTC playback quality counters');
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback;
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function(callback) {
+      return request.call(this, (...args) => {
+        if (!window.holdCallbacks) callback(...args);
+      });
+    };
+  });
+  const camera = await serveWebRTC(page);
+  await page.route('**/api/cameras/test/live.m3u8', () => {});
+  await page.goto('/camera?name=test');
+  const video = page.locator('#live-video');
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+  // The watchdog must also work if timeupdate and frame callbacks
+  // are both delayed past the deadline.
+  const before = await video.evaluate(v => {
+    window.holdCallbacks = true;
+    document.addEventListener('timeupdate', e => e.stopImmediatePropagation(), true);
+    return v.getVideoPlaybackQuality().totalVideoFrames;
+  });
+  await expect.poll(() => video.evaluate(v => {
+    const q = v.getVideoPlaybackQuality();
+    return q.totalVideoFrames - q.droppedVideoFrames;
+  })).toBeGreaterThan(before + 2);
+  await page.clock.fastForward(7000);
+  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
+  expect(camera.liveRequests.filter(url => url.endsWith('/webrtc/offer'))).toHaveLength(1);
   expect(camera.liveRequests.some(url => url.endsWith('/live.m3u8'))).toBe(false);
 });
 

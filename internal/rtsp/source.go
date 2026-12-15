@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -258,7 +259,9 @@ func (s *Source) RemoveConsumer(c Consumer) {
 	defer s.mu.Unlock()
 	for i, existing := range s.consumers {
 		if existing == c {
-			s.consumers = append(s.consumers[:i], s.consumers[i+1:]...)
+			// A delivery can still be iterating the old slice. Add only
+			// appends, but deletion would overwrite an existing entry.
+			s.consumers = slices.Delete(slices.Clone(s.consumers), i, i+1)
 			break
 		}
 	}
@@ -527,8 +530,7 @@ func (s *Source) notifyDisconnect() {
 	wasConnected := s.connected && !s.onDemand
 	s.connected = false
 	s.tracksStale = true
-	consumers := make([]Consumer, len(s.consumers))
-	copy(consumers, s.consumers)
+	consumers := s.consumers
 	var sinks []*atomic.Int64
 	if wasConnected {
 		sinks = make([]*atomic.Int64, len(s.reconnectSinks))
@@ -871,15 +873,12 @@ func (s *Source) cacheVideoPacket(pkt *rtp.Packet) {
 	s.gopHasIDR = s.gopHasIDR || hasIDR
 }
 
-// snapshotConsumers returns a copy of the current consumer set so the per-packet
-// fan-out can run without holding s.mu.
+// snapshotConsumers returns an immutable view. Membership changes never
+// overwrite a published element, so callbacks run without holding s.mu.
 func (s *Source) snapshotConsumers() []Consumer {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if len(s.consumers) == 0 {
-		return nil
-	}
-	return append([]Consumer(nil), s.consumers...)
+	return s.consumers
 }
 
 // maybeLearnParameterSets scans an inbound H.264 RTP payload for SPS (NAL 7)

@@ -1744,6 +1744,8 @@ async function startWebRTC() {
       if (!stopWatching) {
         stopWatching = watchLiveVideo(video, {
           receiver: event.receiver,
+          startupTimeout: WEBRTC_WATCHDOG_TIMEOUT_MS,
+          onStartupTimeout: () => fallbackToNextVideo('WebRTC produced no video frames'),
           onFirstFrame: markWebRTCVideoLive,
           onStall: recoverWebRTC,
         });
@@ -1793,11 +1795,12 @@ async function startWebRTC() {
     }
     updateMuteButton(hasAudio);
 
-    // Give the decoder its full startup window after signaling completes.
+    // The video watcher owns first-picture and stall deadlines. An answer
+    // without a video track never installs it, so bound that wait separately.
     clearTimeout(session.watchdog);
-    if (!session.hasFrame) {
+    if (!stopWatching) {
       session.watchdog = setTimeout(function() {
-        fallbackToNextVideo('WebRTC produced no video frames');
+        if (!stopWatching) fallbackToNextVideo('WebRTC produced no video track');
       }, WEBRTC_WATCHDOG_TIMEOUT_MS);
     }
   } catch (err) {

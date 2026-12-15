@@ -11,7 +11,7 @@ function watchVideoFrames(video, {
   var lastFrameAt = performance.now();
   var frameID = null;
   const checkPresented = receiver && video.requestVideoFrameCallback && video.getVideoPlaybackQuality;
-  var presentedAtLastUpdate = null;
+  var presentedAtLastUpdate = checkPresented ? presentedCount() : null;
   // Callers with their own signaling deadline can omit the startup timer.
   var timer = onStartupTimeout ? setTimeout(check, startupTimeout) : null;
 
@@ -21,6 +21,7 @@ function watchVideoFrames(video, {
 
   function check() {
     if (stopped) return;
+    const hadFrame = hasFrame;
     if (document.hidden || isPaused() ||
         (hasFrame && video.paused && !video.error && !video.ended && video.readyState >= 2)) {
       resetDeadline();
@@ -29,11 +30,10 @@ function watchVideoFrames(video, {
     } else if (!video.requestVideoFrameCallback && !receiver) {
       // WebKit can deliver timeupdate sparsely. Sample the element once
       // more before declaring a stall, without waiting on WebRTC stats.
-      const hadFrame = hasFrame;
       sampleElement();
-      // The first picture starts its own stall timer.
-      if (!hadFrame && hasFrame) return;
     }
+    // The first picture starts its own stall timer.
+    if (!hadFrame && hasFrame) return;
     var remaining = (hasFrame ? timeout : startupTimeout) - (performance.now() - lastFrameAt);
     if (remaining > 0) timer = setTimeout(check, remaining);
     else if (hasFrame) onStall();
@@ -42,15 +42,19 @@ function watchVideoFrames(video, {
 
   function frame() {
     if (stopped) return;
-    resetDeadline();
     if (checkPresented) presentedAtLastUpdate = presentedCount();
+    observedPicture();
+    if (video.requestVideoFrameCallback) frameID = video.requestVideoFrameCallback(frame);
+  }
+
+  function observedPicture() {
+    resetDeadline();
     if (!hasFrame) {
       hasFrame = true;
       clearTimeout(timer);
       timer = setTimeout(check, timeout);
       onFirstFrame();
     }
-    if (video.requestVideoFrameCallback) frameID = video.requestVideoFrameCallback(frame);
   }
 
   var lastFrameCount = 0;
@@ -60,13 +64,13 @@ function watchVideoFrames(video, {
       ? q.totalVideoFrames - q.droppedVideoFrames : null;
   }
 
-  // WebKit can delay a frame callback beyond the stall deadline. Once
-  // playback has started, a rising count of non-dropped pictures also
-  // proves progress. Never extend the deadline on media time alone.
+  // WebKit can delay even the first callback. Require a rise since attachment
+  // so a previous stream's pictures cannot make a new connection look live.
   function checkProgress() {
-    if (stopped || !hasFrame || video.readyState < 2 || video.paused || video.ended || video.error) return;
+    if (stopped || video.readyState < 2 || video.paused || video.ended || video.error ||
+        !video.videoWidth || !video.videoHeight) return;
     const count = presentedCount();
-    if (presentedAtLastUpdate !== null && count !== null && count > presentedAtLastUpdate) resetDeadline();
+    if (presentedAtLastUpdate !== null && count !== null && count > presentedAtLastUpdate) observedPicture();
     presentedAtLastUpdate = count;
   }
 

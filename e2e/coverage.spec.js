@@ -30,10 +30,18 @@ test('coverage and health distinguish an interrupted recorder from an on-demand 
   await expect(marker).toHaveCount(1);
   const bounds = await marker.evaluate(node => {
     const bar=node.parentElement.getBoundingClientRect(), mark=node.getBoundingClientRect();
-    return {fraction:(mark.left-bar.left)/bar.width,height:bar.height,overflow:document.documentElement.scrollWidth-innerWidth};
+    return {
+      fraction:(mark.left-bar.left)/bar.width,
+      layoutHeight:parseFloat(getComputedStyle(node.parentElement).height),
+      height:bar.height,
+      overflow:document.documentElement.scrollWidth-innerWidth,
+    };
   });
   expect(bounds.fraction).toBeCloseTo(724/1440,2);
-  expect(bounds.height).toBeGreaterThanOrEqual(page.viewportSize().width<=680 ? 44 : 20);
+  const minHeight=page.viewportSize().width<=680 ? 44 : 20;
+  expect(bounds.layoutHeight).toBeGreaterThanOrEqual(minHeight);
+  // Fractional screen coordinates can make a 44px layout box measure 43.99997px.
+  expect(bounds.height).toBeGreaterThanOrEqual(minHeight - 0.001);
   expect(bounds.overflow).toBe(0);
   await page.locator('.conn-status').first().click();
   const issues=page.locator('#health-detail-popover');

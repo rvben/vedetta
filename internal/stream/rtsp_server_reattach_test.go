@@ -4,12 +4,15 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/bluenviron/gortsplib/v5"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
+	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/pion/rtp"
 
 	"github.com/rvben/vedetta/internal/config"
@@ -26,6 +29,11 @@ func silenceRepublisherLogs(t testing.TB) {
 // republisherRig starts a republisher for one camera whose source already has a
 // video track, so Start attaches a consumer the way it does in production.
 func republisherRig(t testing.TB, interval time.Duration) (*RTSPServer, *rtsp.Source, *cameraStream) {
+	t.Helper()
+	return startRepublisherRig(t, interval, nil)
+}
+
+func startRepublisherRig(t testing.TB, interval time.Duration, listen func(string, string) (net.Listener, error)) (*RTSPServer, *rtsp.Source, *cameraStream) {
 	t.Helper()
 	silenceRepublisherLogs(t)
 
@@ -53,6 +61,7 @@ func republisherRig(t testing.TB, interval time.Duration) (*RTSPServer, *rtsp.So
 	rs.server.RTSPAddress = "127.0.0.1:0"
 	rs.server.UDPRTPAddress = ""
 	rs.server.UDPRTCPAddress = ""
+	rs.server.Listen = listen
 	rs.reattachInterval = interval
 
 	if err := rs.Start(); err != nil {
@@ -307,5 +316,110 @@ func TestRepublisherKeepsPassthroughSequenceCurrent(t *testing.T) {
 	c.OnAudioRTP(videoRTP(12))
 	if p.writes != 2 {
 		t.Fatalf("passed through %d packets while idle, want both", p.writes)
+	}
+}
+
+// A TCP writer can be descheduled for the duration of a single encoder
+// burst. Hold the first interleaved write until the whole picture is queued.
+type burstListener struct {
+	net.Listener
+	release <-chan struct{}
+}
+
+func (l burstListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return burstConn{conn, l.release}, nil
+}
+
+type burstConn struct {
+	net.Conn
+	release <-chan struct{}
+}
+
+func (c burstConn) Write(data []byte) (int, error) {
+	if len(data) > 0 && data[0] == '$' {
+		<-c.release
+	}
+	return c.Conn.Write(data)
+}
+
+func TestRepublisherDeliversLargeKeyframeBurst(t *testing.T) {
+	release := make(chan struct{})
+	var addr string
+	_, src, _ := startRepublisherRig(t, time.Hour, func(network, address string) (net.Listener, error) {
+		l, err := net.Listen(network, address)
+		if err != nil {
+			return nil, err
+		}
+		addr = l.Addr().String()
+		return burstListener{l, release}, nil
+	})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	u, err := base.ParseURL("rtsp://" + addr + "/cam1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	protocol := gortsplib.ProtocolTCP
+	client := &gortsplib.Client{Scheme: u.Scheme, Host: u.Host, Protocol: &protocol}
+	if err := client.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	desc, _, err := client.Describe(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
+		t.Fatal(err)
+	}
+	var video *format.H264
+	media := desc.FindFormat(&video)
+	if media == nil {
+		t.Fatal("no H264 track")
+	}
+	decoder, err := video.CreateDecoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizes := make(chan int, 2)
+	client.OnPacketRTP(media, video, func(pkt *rtp.Packet) {
+		if au, err := decoder.Decode(pkt); err == nil && len(au) > 0 {
+			sizes <- len(au[0])
+		}
+	})
+	if _, err := client.Play(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 480 input fragments form a 562 KiB IDR. Repacketizing releases
+	// the entire picture in one call when the next timestamp arrives.
+	const fragments = 480
+	for i := range fragments {
+		p := videoRTP(uint16(i + 1))
+		p.Timestamp = 3000
+		p.Payload = make([]byte, 1200)
+		p.Payload[0], p.Payload[1] = 0x7c, 5
+		if i == 0 {
+			p.Payload[1] |= 0x80
+		}
+		p.Marker = i == fragments-1
+		if p.Marker {
+			p.Payload[1] |= 0x40
+		}
+		src.SimulateVideoRTPForTest(p)
+	}
+	src.SimulateVideoRTPForTest(videoRTP(fragments + 1))
+	unblock()
+	select {
+	case n := <-sizes:
+		if n != 1+fragments*1198 {
+			t.Fatalf("incomplete IDR, got %d bytes", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader could not reconstruct the keyframe after the burst")
 	}
 }

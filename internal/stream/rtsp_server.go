@@ -227,6 +227,10 @@ func NewRTSPServer(hub *rtsp.Hub, cfg config.RTSPServerConfig, authChecker *auth
 		RTSPAddress:    fmt.Sprintf(":%d", cfg.Port),
 		UDPRTPAddress:  ":8000",
 		UDPRTCPAddress: ":8001",
+		// Repacketizing a high-resolution IDR can enqueue hundreds of
+		// packets before the writer runs. Allow about 720 KiB per reader
+		// at full payload size while keeping slow clients bounded.
+		WriteQueueSize: 512,
 	}
 
 	for _, cam := range cameras {

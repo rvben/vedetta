@@ -298,18 +298,19 @@ test('a moving WebRTC picture stays live past the startup deadlines', async ({ p
   const video = page.locator('#live-video');
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/, { timeout: 10000 });
   await expect(page.locator('#stream-connecting')).toBeHidden();
-  // The loopback sender alternates red and blue. Count seconds with visible
-  // changes because WebKit's MediaStream clock can move backwards.
-  const movingSeconds = await video.evaluate(v => new Promise(resolve => {
+  // Sample the alternating picture independently of WebKit's MediaStream
+  // clock and frame callbacks, which can lag behind the displayed video.
+  const movingSeconds = await video.evaluate(async v => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 1;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const start = performance.now();
     const changes = new Set();
     let previous;
-    function presented() {
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, 100));
       const elapsed = performance.now() - start;
-      if (elapsed >= 20000) return resolve(changes.size);
+      if (elapsed >= 20000) return changes.size;
       ctx.drawImage(v, 0, 0, 1, 1);
       const [red, , blue] = ctx.getImageData(0, 0, 1, 1).data;
       if (Math.abs(red - blue) > 100) {
@@ -317,15 +318,13 @@ test('a moving WebRTC picture stays live past the startup deadlines', async ({ p
         if (previous && color !== previous) changes.add(Math.floor(elapsed / 1000));
         previous = color;
       }
-      v.requestVideoFrameCallback(presented);
     }
-    v.requestVideoFrameCallback(presented);
-  }));
-  expect(movingSeconds).toBeGreaterThan(15);
+  });
   expect(camera.liveRequests.filter(url => url.endsWith('/webrtc/offer'))).toHaveLength(1);
   await expect(page.locator('#vc-time')).toHaveText('Live');
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);
   expect(camera.liveRequests.some(url => url.endsWith('/live.m3u8'))).toBe(false);
+  expect(movingSeconds).toBeGreaterThan(15);
 });
 
 test('late frame callbacks do not interrupt advancing WebRTC pictures', async ({ page, browserName }) => {

@@ -8,7 +8,9 @@ async function answerWebRTC(page, url, { audio = false, video = true } = {}) {
       const context = canvas.getContext('2d');
       let count = 0;
       setInterval(() => {
-        context.fillStyle = count++ % 2 ? 'red' : 'blue';
+        // Hold each color for three frames so capturing every other frame
+        // still shows both colors.
+        context.fillStyle = Math.floor(count++ / 3) % 2 ? 'red' : 'blue';
         context.fillRect(0, 0, canvas.width, canvas.height);
       }, 100);
       const stream = canvas.captureStream(10);

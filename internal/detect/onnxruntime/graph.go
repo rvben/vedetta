@@ -7,7 +7,6 @@ import (
 
 // Session holds a loaded ONNX model ready for inference.
 type Session struct {
-	model       *ModelProto
 	inputNames  []string
 	outputNames []string
 	// Execution order: optimized nodes (fused ops applied).
@@ -53,7 +52,6 @@ func NewSession(modelData []byte) (*Session, error) {
 	}
 
 	s := &Session{
-		model:        model,
 		initializers: make(map[string]*Tensor),
 		tensorIDs:    make(map[string]int),
 	}
@@ -89,6 +87,9 @@ func NewSession(modelData []byte) (*Session, error) {
 			return nil, fmt.Errorf("node %q (%s): %w", node.Name, node.OpType, err)
 		}
 		s.cachedAttrs[i] = attrs
+		// String and tensor attributes are slices of modelData, and one of them
+		// is enough to keep the whole file in memory.
+		node.Attrs = nil
 		fn, ok := Registry[node.OpType]
 		if !ok {
 			return nil, fmt.Errorf("unsupported operator %q", node.OpType)

@@ -162,10 +162,7 @@ func scanZones(rows *sql.Rows) ([]camera.Zone, error) {
 		if err := decodeZonePoints(&z, pointsJSON); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(labelsJSON), &z.Labels); err != nil {
-			slog.Warn("corrupted zone labels JSON", "zone", z.Name, "camera", z.Camera, "error", err)
-			z.Labels = nil
-		}
+		decodeZoneLabels(&z, labelsJSON)
 		zones = append(zones, z)
 	}
 	return zones, rows.Err()
@@ -182,9 +179,19 @@ func scanZone(row *sql.Row) (*camera.Zone, error) {
 	if err := decodeZonePoints(&z, pointsJSON); err != nil {
 		return nil, err
 	}
+	decodeZoneLabels(&z, labelsJSON)
+	return &z, nil
+}
+
+// decodeZoneLabels reads a zone's stored labels. A zone without labels, which
+// matches every label, gets an empty list rather than nil, so the API answers
+// with the array its contract promises. Corrupt JSON is treated the same way.
+func decodeZoneLabels(z *camera.Zone, labelsJSON string) {
 	if err := json.Unmarshal([]byte(labelsJSON), &z.Labels); err != nil {
 		slog.Warn("corrupted zone labels JSON", "zone", z.Name, "camera", z.Camera, "error", err)
 		z.Labels = nil
 	}
-	return &z, nil
+	if z.Labels == nil {
+		z.Labels = []string{}
+	}
 }

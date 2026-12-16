@@ -17,6 +17,7 @@ import (
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/rvben/vedetta/internal/auth"
+	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/recording"
 	"github.com/rvben/vedetta/internal/storage"
@@ -577,6 +578,44 @@ func TestContract_ListZones(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	cv.validate(req, rec)
+}
+
+func TestContract_CreateZoneReturnsStoredID(t *testing.T) {
+	srv, db := newTestServer(t)
+	cv := newContractValidator(t)
+
+	srv.cameras.AddCamera(config.CameraConfig{Name: "test_cam", URL: "rtsp://localhost/stream"})
+	// An earlier zone makes the new row's ID differ from the first ID an
+	// empty table would hand out.
+	if err := db.SaveZone(camera.Zone{Camera: "test_cam", Name: "first", Points: [][]float64{{0, 0}, {0.5, 0}, {0.5, 0.5}}, Enabled: true}); err != nil {
+		t.Fatalf("seed zone: %v", err)
+	}
+
+	body := `{"name":"path","points":[[0,0.75],[0.62,0.75],[0.62,1],[0,1]],"labels":["person"],"track_presence":true}`
+	req := httptest.NewRequest(http.MethodPost, "/api/cameras/test_cam/zones", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	cv.validate(req, rec)
+
+	var got camera.Zone
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	stored, err := db.GetZone("test_cam", "path")
+	if err != nil || stored == nil {
+		t.Fatalf("GetZone: zone=%v err=%v", stored, err)
+	}
+	if got.ID == 0 || got.ID != stored.ID {
+		t.Fatalf("response id = %d, stored id = %d", got.ID, stored.ID)
+	}
+	if got.Name != "path" || !got.TrackPresence || len(got.Points) != 4 {
+		t.Fatalf("response zone = %+v", got)
+	}
 }
 
 func TestContract_ListEvents(t *testing.T) {

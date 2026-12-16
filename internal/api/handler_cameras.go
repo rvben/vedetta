@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"image/jpeg"
 	"log/slog"
 	"net/http"
@@ -399,11 +400,21 @@ func (s *Server) CreateZone(w http.ResponseWriter, r *http.Request, name string)
 		s.serverError(w, r, err)
 		return
 	}
+	// SaveZone does not report the row's ID, so answer with the stored row.
+	stored, err := s.db.GetZone(name, payload.Name)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if stored == nil {
+		s.serverError(w, r, fmt.Errorf("zone %q on camera %q missing after save", payload.Name, name))
+		return
+	}
 
 	// Reload zones into camera
 	s.reloadCameraZones(name, cam)
 
-	writeJSON(w, http.StatusCreated, z)
+	writeJSON(w, http.StatusCreated, stored)
 }
 
 func (s *Server) UpdateZone(w http.ResponseWriter, r *http.Request, name string, zone string) {

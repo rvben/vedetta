@@ -28,13 +28,19 @@ type Session struct {
 	// Per-node: precomputed input/output indices into values slice.
 	nodeInputIDs  [][]int
 	nodeOutputIDs [][]int
-	// Tracks which tensor IDs are safe to recycle (pooled, not output/init/input).
-	recyclable []bool
+	// releaseAfter lists, per node, the tensor IDs no later node reads. Graph
+	// outputs are absent: the caller reads them after the run.
+	releaseAfter [][]int
 	// Pre-resolved op functions — avoids map lookup during inference.
 	nodeFuncs []OpFunc
 	// Pre-allocated buffers reused across Run() calls.
 	values   []*Tensor
 	inputBuf []*Tensor
+	// owner maps a tensor ID to the ID whose pooled buffer it reads, or -1 when
+	// its data is not pooled. Reshape-like operators return views, so several
+	// IDs can share one owner. refs counts, per owner, the IDs still in use.
+	owner []int
+	refs  []int
 	// Previous run's output tensors — returned to free list at start of next run.
 	prevOutputs [][]float32
 }
@@ -158,20 +164,66 @@ func (s *Session) buildTensorIndex() {
 		s.outputIDs = append(s.outputIDs, id(name))
 	}
 
-	// Determine which tensor IDs are recyclable (not init, not input, not output)
-	s.recyclable = make([]bool, s.numTensors)
-	for i := range s.recyclable {
-		s.recyclable[i] = true
+	// A tensor is released after the last node that reads it, or after the node
+	// that produces it when nothing does.
+	last := make([]int, s.numTensors)
+	for i := range last {
+		last[i] = -1
 	}
-	for _, idx := range s.initIDs {
-		s.recyclable[idx] = false
+	for i := range s.execOrder {
+		for _, ids := range [][]int{s.nodeInputIDs[i], s.nodeOutputIDs[i]} {
+			for _, tid := range ids {
+				if tid >= 0 {
+					last[tid] = i
+				}
+			}
+		}
 	}
-	for _, idx := range s.inputIDs {
-		s.recyclable[idx] = false
+	for _, tid := range s.outputIDs {
+		last[tid] = -1
 	}
-	for _, idx := range s.outputIDs {
-		s.recyclable[idx] = false
+	s.releaseAfter = make([][]int, len(s.execOrder))
+	for tid, i := range last {
+		if i >= 0 {
+			s.releaseAfter[i] = append(s.releaseAfter[i], tid)
+		}
 	}
+}
+
+// trackOwner records which pooled buffer the tensor just stored under tid
+// reads: its own, or that of the node input it is a view of.
+func (s *Session) trackOwner(tid int, t *Tensor, inIDs []int) {
+	for _, in := range inIDs {
+		if in >= 0 && s.owner[in] >= 0 && sharesBuffer(t.Data, s.values[in].Data) {
+			s.owner[tid] = s.owner[in]
+			s.refs[s.owner[in]]++
+			return
+		}
+	}
+	if t.pooled {
+		s.owner[tid] = tid
+		s.refs[tid] = 1
+	}
+}
+
+// release drops tid's claim on its pooled buffer and returns the buffer to the
+// free list once no other tensor reads it.
+func (s *Session) release(tid int) {
+	owner := s.owner[tid]
+	if owner < 0 {
+		return
+	}
+	s.owner[tid] = -1
+	s.refs[owner]--
+	if s.refs[owner] == 0 {
+		putTensorData(s.values[owner].Data)
+	}
+}
+
+// sharesBuffer reports whether a and b are slices of one allocation. Slicing
+// keeps the end of the capacity, so this also holds for views at an offset.
+func sharesBuffer(a, b []float32) bool {
+	return cap(a) > 0 && cap(b) > 0 && &a[:cap(a)][cap(a)-1] == &b[:cap(b)][cap(b)-1]
 }
 
 // InputNames returns the model input tensor names.
@@ -203,10 +255,13 @@ func (s *Session) Run(inputs map[string]*Tensor) (map[string]*Tensor, error) {
 	if s.values == nil {
 		s.values = make([]*Tensor, s.numTensors)
 		s.inputBuf = make([]*Tensor, 8)
+		s.owner = make([]int, s.numTensors)
+		s.refs = make([]int, s.numTensors)
 	}
 	values := s.values
 	for i := range values {
 		values[i] = nil
+		s.owner[i] = -1
 	}
 
 	// Pre-populate initializers
@@ -253,7 +308,14 @@ func (s *Session) Run(inputs map[string]*Tensor) (map[string]*Tensor, error) {
 		for j, tid := range outIDs {
 			if tid >= 0 && j < len(outputs) {
 				values[tid] = outputs[j]
+				s.trackOwner(tid, outputs[j], inIDs)
 			}
+		}
+
+		// Hand finished buffers to the next nodes: the free lists then hold the
+		// tensors alive at once rather than every intermediate of the graph.
+		for _, tid := range s.releaseAfter[i] {
+			s.release(tid)
 		}
 	}
 
@@ -265,18 +327,11 @@ func (s *Session) Run(inputs map[string]*Tensor) (map[string]*Tensor, error) {
 			return nil, fmt.Errorf("output %q not produced by graph", name)
 		}
 		result[name] = t
-		// Track output buffers for recycling on next run
-		if t.pooled {
-			s.prevOutputs = append(s.prevOutputs, t.Data)
-			t.pooled = false
-		}
-	}
-
-	// Return pooled intermediate tensor buffers
-	for idx, t := range values {
-		if t != nil && t.pooled && s.recyclable[idx] {
-			putTensorData(t.Data)
-			t.pooled = false
+		// The caller reads the outputs until the next run, so their buffers go
+		// back then. Outputs that share a buffer return it once.
+		if owner := s.owner[s.outputIDs[i]]; owner >= 0 && s.refs[owner] > 0 {
+			s.prevOutputs = append(s.prevOutputs, values[owner].Data)
+			s.refs[owner] = 0
 		}
 	}
 

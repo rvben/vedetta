@@ -81,30 +81,44 @@ func (d *Detector) Available() bool {
 // Safe for concurrent use — serializes access to the backend.
 // Recovers from panics in the inference backend to prevent server crashes.
 func (d *Detector) Detect(img *image.RGBA) []Detection {
-	return d.detectImage(img, false)
+	detections, _ := d.detectImage(img, false)
+	return detections
 }
 
 // TryDetect performs optional background analysis only when the inference
 // backend is idle. Recording/detection work already in progress takes priority.
-func (d *Detector) TryDetect(img *image.RGBA) []Detection {
+// ran is false when no inference ran (backend busy or unavailable, inference
+// failed), so an empty result with ran true means the model saw nothing.
+func (d *Detector) TryDetect(img *image.RGBA) (detections []Detection, ran bool) {
 	return d.detectImage(img, true)
 }
 
-func (d *Detector) detectImage(img *image.RGBA, bestEffort bool) (result []Detection) {
+// Allows reports whether detections of label pass the label filter. It waits
+// for an inference in progress, so it is not for the detection loop.
+func (d *Detector) Allows(label string) bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.labelAllowed == nil || d.labelAllowed[label]
+}
+
+func (d *Detector) detectImage(img *image.RGBA, bestEffort bool) (result []Detection, ran bool) {
 	if !d.Available() || img == nil {
-		return nil
+		return nil, false
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("inference panic recovered", "error", r)
-			result = nil
+			result, ran = nil, false
 		}
 	}()
 
 	if bestEffort {
 		if !d.mu.TryLock() {
-			return nil
+			return nil, false
 		}
 	} else {
 		d.mu.Lock()
@@ -119,11 +133,11 @@ func (d *Detector) detectImage(img *image.RGBA, bestEffort bool) (result []Detec
 	output, err := d.backend.Run(inputData)
 	if err != nil {
 		slog.Error("inference failed", "error", err)
-		return nil
+		return nil, false
 	}
 
 	bounds := img.Bounds()
-	return d.filterLabels(processOutput(output, d.config.ScoreThreshold, scale, padX, padY, bounds.Dx(), bounds.Dy()))
+	return d.filterLabels(processOutput(output, d.config.ScoreThreshold, scale, padX, padY, bounds.Dx(), bounds.Dy())), true
 }
 
 // DetectRGB24 runs object detection directly on RGB24 frame data,

@@ -25,13 +25,25 @@ const doorbellSampleInterval = 500 * time.Millisecond
 const doorbellMotionHold = 30 * time.Second
 
 type doorbellFrameJob struct {
-	frame      *image.RGBA
-	at         time.Time
+	// frame is the detection-stream frame, copied when it shows a person or
+	// when the worker can look for one in it.
+	frame *image.RGBA
+	at    time.Time
+	// detections are the detection loop's results for frame, nil when the loop
+	// ran no detection on it or saw no person.
 	detections []detect.Detection
 	// mainSource supplies the main-stream frame when the job is analysed:
 	// asking for it can decode a full-resolution keyframe, which must not hold
 	// up the detection loop that queues the job. Nil without a main stream.
 	mainSource *media.SnapshotConsumer
+}
+
+// doorbellDetector is the object detection the doorbell worker uses;
+// *detect.Detector implements it.
+type doorbellDetector interface {
+	Available() bool
+	Allows(label string) bool
+	TryDetect(img *image.RGBA) ([]detect.Detection, bool)
 }
 
 type doorbellSnapshots struct {
@@ -40,12 +52,23 @@ type doorbellSnapshots struct {
 	active    atomic.Bool
 	mu        sync.Mutex
 	lastOffer time.Time
-	detector  *detect.Detector
-	faces     *detect.FaceRecognizer
+	// detector is nil when the camera has no object detector.
+	detector doorbellDetector
+	faces    *detect.FaceRecognizer
 }
 
 func newDoorbellSnapshots(detector *detect.Detector, faces *detect.FaceRecognizer) *doorbellSnapshots {
-	return &doorbellSnapshots{pending: make(chan doorbellFrameJob, 1), detector: detector, faces: faces}
+	d := &doorbellSnapshots{pending: make(chan doorbellFrameJob, 1), faces: faces}
+	// A nil *Detector stays a nil interface, so "no detector" is one check.
+	if detector != nil {
+		d.detector = detector
+	}
+	return d
+}
+
+// detects reports whether the worker can run object detection at all.
+func (d *doorbellSnapshots) detects() bool {
+	return d.detector != nil && d.detector.Available()
 }
 
 func (d *doorbellSnapshots) run(ctx context.Context) {
@@ -76,31 +99,70 @@ func (d *doorbellSnapshots) run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			var main *image.RGBA
-			var mainAt time.Time
-			if job.mainSource != nil {
-				main, mainAt = job.mainSource.LastFrameAt()
-			}
-			// Analyse a main-stream image only once, using detections from that image
-			// itself. Detection-stream boxes must never be applied to an older frame.
-			if main != nil && mainAt.After(lastMain) && job.at.Sub(mainAt) <= snapshot.DoorbellWindow {
-				lastMain = mainAt
-				var detections []detect.Detection
-				if d.detector.Available() {
-					detections = d.detector.TryDetect(main)
-				}
-				d.buffer.Add(main, mainAt, d.subjects(main, detections))
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			// Substream candidates reuse the detections already computed for these
-			// exact pixels, adding half-second choices between main-stream keyframes.
-			if job.frame != nil && len(job.detections) > 0 {
-				d.buffer.Add(job.frame, job.at, d.subjects(job.frame, job.detections))
-			}
+			d.analyse(ctx, job, &lastMain)
 		}
 	}
+}
+
+// analyse adds the visitor candidates of one job to the buffer. lastMain is
+// the arrival time of the newest main-stream frame already analysed.
+func (d *doorbellSnapshots) analyse(ctx context.Context, job doorbellFrameJob, lastMain *time.Time) {
+	detections := job.detections
+	// Decoding, detecting and face scanning a main-stream keyframe costs about
+	// ten times a detection on the detection-stream frame, and an active scene
+	// mostly shows passers-by too far away to be detected at either resolution.
+	// So a frame the detection loop did not find a person in is checked here
+	// first, and the main stream is analysed only when someone is in view.
+	// The check is skipped, and the main stream analysed as before, when its
+	// answer would not mean "nobody there": no detector, a filter that drops
+	// people, or a busy or failed inference.
+	if !hasPerson(detections) && job.frame != nil && d.detects() && d.detector.Allows("person") {
+		found, ran := d.detector.TryDetect(job.frame)
+		if ran && !hasPerson(found) {
+			return
+		}
+		if ran {
+			detections = found
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	var main *image.RGBA
+	var mainAt time.Time
+	if job.mainSource != nil {
+		main, mainAt = job.mainSource.LastFrameAt()
+	}
+	// Analyse a main-stream image only once, using detections from that image
+	// itself. Detection-stream boxes must never be applied to an older frame.
+	if main != nil && mainAt.After(*lastMain) && job.at.Sub(mainAt) <= snapshot.DoorbellWindow {
+		*lastMain = mainAt
+		var mainDetections []detect.Detection
+		if d.detects() {
+			mainDetections, _ = d.detector.TryDetect(main)
+		}
+		d.buffer.Add(main, mainAt, d.subjects(main, mainDetections))
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	// Detection-stream candidates reuse the detections already computed for
+	// these exact pixels, adding half-second choices between main-stream
+	// keyframes.
+	if job.frame != nil && hasPerson(detections) {
+		d.buffer.Add(job.frame, job.at, d.subjects(job.frame, detections))
+	}
+}
+
+// hasPerson reports whether detections include a person the doorbell counts.
+func hasPerson(detections []detect.Detection) bool {
+	for _, detection := range detections {
+		if detection.Label == "person" && detection.Score >= 0.5 && boxArea(detection.Box) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *doorbellSnapshots) subjects(img *image.RGBA, detections []detect.Detection) []snapshot.Subject {
@@ -182,13 +244,7 @@ func (c *Camera) offerDoorbellFrame(frame *detectFrame, at time.Time, detections
 	if d == nil || !d.active.Load() {
 		return
 	}
-	person := false
-	for _, detection := range detections {
-		if detection.Label == "person" && detection.Score >= 0.5 && boxArea(detection.Box) > 0 {
-			person = true
-			break
-		}
-	}
+	person := hasPerson(detections)
 	if !sceneActive && !person {
 		return
 	}
@@ -199,9 +255,13 @@ func (c *Camera) offerDoorbellFrame(frame *detectFrame, at time.Time, detections
 	}
 	d.lastOffer = at
 	job := doorbellFrameJob{at: at, mainSource: c.snapshotConsumer()}
-	if person {
+	// The worker looks for a person in a frame without one before it decodes
+	// the main stream, so it needs the frame whenever it can detect.
+	if person || d.detects() {
 		// Raw detection buffers are reused by the decoder: own the copied pixels.
 		job.frame = rawToRGBA(frame.RGB24(), frame.w, frame.h)
+	}
+	if person {
 		job.detections = append([]detect.Detection(nil), detections...)
 	}
 	select {

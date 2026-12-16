@@ -289,3 +289,86 @@ func TestDoorbellSceneActive(t *testing.T) {
 		t.Fatal("a camera without detection never analyses a frame")
 	}
 }
+
+// stubDoorbellDetector answers every detection with found, reporting ran, and
+// counts the detections asked of it.
+type stubDoorbellDetector struct {
+	allowsPerson bool
+	ran          bool
+	found        []detect.Detection
+	calls        int
+}
+
+func (*stubDoorbellDetector) Available() bool            { return true }
+func (s *stubDoorbellDetector) Allows(label string) bool { return label != "person" || s.allowsPerson }
+func (s *stubDoorbellDetector) TryDetect(*image.RGBA) ([]detect.Detection, bool) {
+	s.calls++
+	return s.found, s.ran
+}
+
+// The main stream is decoded and analysed only when the detection-stream frame
+// shows a person, or when the check could not tell that nobody is there.
+func TestDoorbellAnalysesTheMainStreamOnlyForAPerson(t *testing.T) {
+	person := []detect.Detection{{Label: "person", Score: 0.9, Box: [4]int{100, 100, 300, 450}}}
+	weak := []detect.Detection{{Label: "person", Score: 0.3, Box: [4]int{100, 100, 300, 450}}}
+	cases := []struct {
+		name           string
+		detector       *stubDoorbellDetector
+		loopDetections []detect.Detection
+		wantChecks     int
+		wantDecode     bool
+		wantCandidate  bool
+	}{
+		{"nobody in view", &stubDoorbellDetector{allowsPerson: true, ran: true}, nil, 1, false, false},
+		{"only a doubtful person", &stubDoorbellDetector{allowsPerson: true, ran: true, found: weak}, nil, 1, false, false},
+		{"a person found by the check", &stubDoorbellDetector{allowsPerson: true, ran: true, found: person}, nil, 1, true, true},
+		{"detector busy", &stubDoorbellDetector{allowsPerson: true, ran: false}, nil, 1, true, false},
+		{"people filtered out", &stubDoorbellDetector{ran: true}, nil, 0, true, false},
+		{"loop already saw a person", &stubDoorbellDetector{allowsPerson: true, ran: true}, person, 0, true, true},
+		{"no detector", nil, nil, 0, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDoorbellSnapshots(nil, nil)
+			if tc.detector != nil {
+				d.detector = tc.detector
+			}
+			dec := signallingDecoder{decodes: make(chan struct{}, 4)}
+			frame := image.NewRGBA(image.Rect(0, 0, 640, 480))
+			job := doorbellFrameJob{frame: frame, at: time.Now(), detections: tc.loopDetections, mainSource: media.NewTestSnapshotConsumerWithKeyframe(dec)}
+			var lastMain time.Time
+			d.analyse(context.Background(), job, &lastMain)
+			if tc.detector != nil && tc.detector.calls != tc.wantChecks {
+				t.Fatalf("detection-stream checks = %d, want %d", tc.detector.calls, tc.wantChecks)
+			}
+			if got := len(dec.decodes) > 0; got != tc.wantDecode {
+				t.Fatalf("main stream decoded = %v, want %v", got, tc.wantDecode)
+			}
+			got, _, kind := d.buffer.Best(job.at)
+			if gotCandidate := got == frame && kind == "person"; gotCandidate != tc.wantCandidate {
+				t.Fatalf("detection-stream candidate = %v, want %v", gotCandidate, tc.wantCandidate)
+			}
+		})
+	}
+}
+
+// The worker can only look for a person in a frame it was given.
+func TestOfferDoorbellFrameCarriesTheFrameToCheck(t *testing.T) {
+	for _, withDetector := range []bool{true, false} {
+		cam := NewTestCamera("door")
+		d := newDoorbellSnapshots(nil, nil)
+		if withDetector {
+			d.detector = &stubDoorbellDetector{allowsPerson: true, ran: true}
+		}
+		cam.doorbellSnapshots = d
+		d.active.Store(true)
+		cam.offerDoorbellFrame(rgbFrame(make([]byte, 32*32*3), 32, 32), time.Now(), nil, true)
+		job := <-d.pending
+		if got := job.frame != nil; got != withDetector {
+			t.Fatalf("detector %v: frame queued = %v", withDetector, got)
+		}
+		if job.detections != nil {
+			t.Fatal("a frame without a person carried detections")
+		}
+	}
+}

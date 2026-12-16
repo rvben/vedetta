@@ -27,7 +27,13 @@ func TestSnapshotObjectAnalysisSkipsBusyDetector(t *testing.T) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	done := make(chan []Detection, 1)
-	go func() { done <- d.TryDetect(image.NewRGBA(image.Rect(0, 0, 100, 100))) }()
+	go func() {
+		got, ran := d.TryDetect(image.NewRGBA(image.Rect(0, 0, 100, 100)))
+		if ran {
+			t.Error("busy detector reported that inference ran")
+		}
+		done <- got
+	}()
 	select {
 	case got := <-done:
 		if len(got) != 0 {

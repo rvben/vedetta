@@ -55,7 +55,7 @@ func (sw *SegmentWriter) spillAudio() error {
 	}
 	return sw.drainDeferredAudio(func(tracks []*fmp4.PartTrack) error {
 		part := fmp4.Part{Tracks: tracks}
-		if err := part.Marshal(sw.audioSpill); err != nil {
+		if err := writeFragment(sw.audioSpill, &part); err != nil {
 			return fmt.Errorf("buffer pending audio: %w", err)
 		}
 		// Exclude a torn final write from the replay. The corresponding

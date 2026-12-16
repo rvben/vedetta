@@ -905,7 +905,7 @@ func transcodeFile(src, dst string, outW, outH int) error {
 			continue
 		}
 		part := fmp4.Part{SequenceNumber: gop.seqNum, Tracks: tracks}
-		if err := part.Marshal(out); err != nil {
+		if err := writeFragment(out, &part); err != nil {
 			return fmt.Errorf("write part %d: %w", gop.seqNum, err)
 		}
 	}

@@ -3,6 +3,7 @@ package media
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
+	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4/seekablebuffer"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mp4/codecs"
 	"github.com/pion/rtp"
 
@@ -860,9 +862,28 @@ func (sw *SegmentWriter) flushPart(videoCount, audioCount int) error {
 	return nil
 }
 
+// writeFragment writes part to w in a single call. Part.Marshal issues a write
+// per header field and seeks back to fill in box sizes, which on a file is
+// hundreds of system calls per GOP.
+func writeFragment(w io.Writer, part *fmp4.Part) error {
+	size := 1024
+	for _, track := range part.Tracks {
+		for _, s := range track.Samples {
+			size += 16 + len(s.Payload) // a trun entry is at most 16 bytes
+		}
+	}
+	var buf seekablebuffer.Buffer
+	buf.Grow(size)
+	if err := part.Marshal(&buf); err != nil {
+		return err
+	}
+	_, err := w.Write(buf.Bytes())
+	return err
+}
+
 func (sw *SegmentWriter) writePart(tracks []*fmp4.PartTrack) error {
 	part := fmp4.Part{SequenceNumber: sw.seqNum, Tracks: tracks}
-	if err := part.Marshal(sw.f); err != nil {
+	if err := writeFragment(sw.f, &part); err != nil {
 		sw.index = nil
 		return fmt.Errorf("marshal fmp4 GOP: %w", err)
 	}

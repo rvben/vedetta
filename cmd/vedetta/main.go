@@ -979,6 +979,10 @@ func syncConfigZones(db *storage.DB, cameras []config.CameraConfig, manager *cam
 				TrackPresence:   cfgZone.TrackPresence,
 				FaceRecognition: cfgZone.FaceRecognition,
 				Enabled:         true,
+				EnterDelayMS:    int(camera.DefaultZoneEnterDelay.Milliseconds()),
+			}
+			if cfgZone.EnterDelay != nil {
+				z.EnterDelayMS = int(cfgZone.EnterDelay.Milliseconds())
 			}
 			if err := db.SaveZone(z); err != nil {
 				slog.Error("failed to save config zone", "camera", camCfg.Name, "zone", cfgZone.Name, "error", err)

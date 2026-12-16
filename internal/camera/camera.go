@@ -400,11 +400,12 @@ func (c *Camera) SetTrackName(trackID int, name string) {
 	c.mu.Unlock()
 }
 
-// SetZones replaces the camera's zone list and returns the old zones.
+// SetZones replaces the camera's zones and gives presence their enter delays.
 func (c *Camera) SetZones(zones []Zone) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.zones = zones
+	c.mu.Unlock()
+	c.presenceTracker.SetEnterDelays(zones)
 }
 
 // Zones returns the current zones for this camera.

@@ -371,6 +371,7 @@ func (s *Server) CreateZone(w http.ResponseWriter, r *http.Request, name string)
 		TrackPresence   bool        `json:"track_presence"`
 		FaceRecognition bool        `json:"face_recognition"`
 		Enabled         *bool       `json:"enabled"`
+		EnterDelayMS    *int        `json:"enter_delay_ms"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
@@ -386,6 +387,14 @@ func (s *Server) CreateZone(w http.ResponseWriter, r *http.Request, name string)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid points: expected at least 3 polygon points in normalized 0.0-1.0 coordinates"})
 		return
 	}
+	enterDelayMS := int(camera.DefaultZoneEnterDelay.Milliseconds())
+	if payload.EnterDelayMS != nil {
+		enterDelayMS = *payload.EnterDelayMS
+	}
+	if !camera.ValidZoneEnterDelayMS(enterDelayMS) {
+		writeZoneEnterDelayError(w)
+		return
+	}
 
 	z := camera.Zone{
 		Camera:          name,
@@ -395,6 +404,7 @@ func (s *Server) CreateZone(w http.ResponseWriter, r *http.Request, name string)
 		TrackPresence:   payload.TrackPresence,
 		FaceRecognition: payload.FaceRecognition,
 		Enabled:         payload.Enabled == nil || *payload.Enabled,
+		EnterDelayMS:    enterDelayMS,
 	}
 	if err := s.db.SaveZone(z); err != nil {
 		s.serverError(w, r, err)
@@ -445,6 +455,7 @@ func (s *Server) UpdateZone(w http.ResponseWriter, r *http.Request, name string,
 		TrackPresence   *bool       `json:"track_presence"`
 		FaceRecognition *bool       `json:"face_recognition"`
 		Enabled         *bool       `json:"enabled"`
+		EnterDelayMS    *int        `json:"enter_delay_ms"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
@@ -482,6 +493,13 @@ func (s *Server) UpdateZone(w http.ResponseWriter, r *http.Request, name string,
 	}
 	if patch.Enabled != nil {
 		z.Enabled = *patch.Enabled
+	}
+	if patch.EnterDelayMS != nil {
+		if !camera.ValidZoneEnterDelayMS(*patch.EnterDelayMS) {
+			writeZoneEnterDelayError(w)
+			return
+		}
+		z.EnterDelayMS = *patch.EnterDelayMS
 	}
 
 	if !validZonePoints(z.Points) {
@@ -609,6 +627,13 @@ func zoneBoundsFromPoints(points [][]float64) (x1, y1, x2, y2 float64) {
 		}
 	}
 	return x1, y1, x2, y2
+}
+
+// writeZoneEnterDelayError answers a request whose enter_delay_ms is out of range.
+func writeZoneEnterDelayError(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{
+		"error": fmt.Sprintf("invalid enter_delay_ms: expected 0-%d", camera.MaxZoneEnterDelay.Milliseconds()),
+	})
 }
 
 // reloadCameraZones loads zones from DB and updates the camera's zone list.

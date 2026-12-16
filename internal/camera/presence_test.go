@@ -538,3 +538,75 @@ func TestPresence_UnknownRecoversToPresentWhenSeenAgain(t *testing.T) {
 		t.Errorf("car seen again after unknown: state = %v, want present", state)
 	}
 }
+
+// A zone with no enter delay reports the first frame that sees the object in
+// it, while a zone left at the default still waits. The front-door path relies
+// on this: the display should show a visitor before the bell rings.
+func TestPresence_PerZoneEnterDelay(t *testing.T) {
+	pt := NewPresenceTracker() // production default, not the test helper's
+	now := time.Date(2026, 12, 16, 17, 0, 0, 0, time.UTC)
+	pt.now = func() time.Time { return now }
+
+	zones := map[int]string{1: "driveway", 6: "front_path"}
+	pt.SetEnterDelays([]Zone{
+		{ID: 1, Name: "driveway", EnterDelayMS: int(DefaultZoneEnterDelay / time.Millisecond)},
+		{ID: 6, Name: "front_path", EnterDelayMS: 0},
+	})
+	path := PresenceKey{ZoneID: 6, Label: "person"}
+	drive := PresenceKey{ZoneID: 1, Label: "person"}
+	both := map[PresenceKey]bool{path: true, drive: true}
+
+	events := pt.Update(both, zones)
+	if len(events) != 1 || events[0].ZoneName != "front_path" || events[0].Type != EventZoneEnter {
+		t.Fatalf("first frame: events = %+v, want one zone_enter for front_path", events)
+	}
+
+	now = now.Add(DefaultZoneEnterDelay - time.Millisecond)
+	if events := pt.Update(both, zones); len(events) != 0 {
+		t.Fatalf("just under the default delay: events = %+v, want none", events)
+	}
+
+	now = now.Add(time.Millisecond)
+	events = pt.Update(both, zones)
+	if len(events) != 1 || events[0].ZoneName != "driveway" || events[0].Type != EventZoneEnter {
+		t.Fatalf("at the default delay: events = %+v, want one zone_enter for driveway", events)
+	}
+}
+
+// A zone the tracker has no delay for, such as one created before its delay
+// reached the tracker, keeps the default debounce.
+func TestPresence_UnknownZoneUsesDefaultEnterDelay(t *testing.T) {
+	pt := NewPresenceTracker()
+	now := time.Date(2026, 12, 16, 17, 0, 0, 0, time.UTC)
+	pt.now = func() time.Time { return now }
+	pt.SetEnterDelays([]Zone{{ID: 6, EnterDelayMS: 0}})
+
+	zones := map[int]string{2: "doorbell"}
+	key := PresenceKey{ZoneID: 2, Label: "person"}
+	seen := map[PresenceKey]bool{key: true}
+
+	if events := pt.Update(seen, zones); len(events) != 0 {
+		t.Fatalf("first frame in a zone without a configured delay: events = %+v, want none", events)
+	}
+	now = now.Add(DefaultZoneEnterDelay)
+	if events := pt.Update(seen, zones); len(events) != 1 {
+		t.Fatalf("after the default delay: got %d events, want 1", len(events))
+	}
+}
+
+// Camera.SetZones is the only way zones reach a running camera, from config at
+// startup and from the API at runtime, so it must hand the delays to presence.
+func TestCamera_SetZonesAppliesEnterDelays(t *testing.T) {
+	cam := NewTestCamera("front_door")
+	cam.SetZones([]Zone{{ID: 6, Name: "front_path", EnterDelayMS: 0}, {ID: 5, Name: "doorbell", EnterDelayMS: 1500}})
+
+	pt := cam.PresenceTracker()
+	pt.mu.Lock()
+	defer pt.mu.Unlock()
+	if got := pt.enterDelay(6); got != 0 {
+		t.Errorf("front_path enter delay = %v, want 0", got)
+	}
+	if got := pt.enterDelay(5); got != 1500*time.Millisecond {
+		t.Errorf("doorbell enter delay = %v, want 1.5s", got)
+	}
+}

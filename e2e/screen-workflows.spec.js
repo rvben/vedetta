@@ -86,6 +86,33 @@ test('editing one polygon corner preserves every other coordinate and supports c
   await expect.poll(() => saved?.points).toEqual([points[0], [points[1][0], points[1][1] - 0.01], points[2]]);
 });
 
+test('the zone form shows and saves the presence delay in seconds', async ({ page }) => {
+  const points = [[0, 0.75], [0.62, 0.75], [0.62, 1], [0, 1]];
+  await page.route('**/api/cameras/front_door/zones', route => route.fulfill({
+    json: { items: [{ name: 'Path', enabled: true, points, labels: ['person'], enter_delay_ms: 0 }] }
+  }));
+  const saves = [];
+  await page.route('**/api/cameras/front_door/zones/Path', route => {
+    saves.push(route.request().postDataJSON());
+    return route.fulfill({ json: { status: 'ok' } });
+  });
+  await page.goto('/camera?name=front_door#zones');
+  await expect(page.locator('polygon.zone-rect')).toHaveCount(1);
+  await page.evaluate(() => zoneSelect('Path'));
+  const delay = page.locator('#zone-enter-delay');
+  await expect(delay).toHaveValue('0');
+
+  await delay.fill('-1');
+  await page.locator('#zone-form').getByText('Save', { exact: true }).click();
+  await expect(page.getByText('Presence delay must be between 0 and 60 seconds')).toBeVisible();
+  expect(saves).toHaveLength(0);
+
+  await delay.fill('1.5');
+  await page.locator('#zone-form').getByText('Save', { exact: true }).click();
+  await expect.poll(() => saves.length).toBe(1);
+  expect(saves[0].enter_delay_ms).toBe(1500);
+});
+
 test('a thumbnail change needs confirmation and only submits the chosen reference', async ({ page }) => {
   const writes = [];
   await page.route('**/api/objects/1/references', route => route.fulfill({ json: { items: [{ id: 8 }] } }));

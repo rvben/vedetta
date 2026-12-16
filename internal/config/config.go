@@ -269,7 +269,14 @@ type Zone struct {
 	Labels          []string    `yaml:"labels"`
 	TrackPresence   bool        `yaml:"track_presence"`
 	FaceRecognition bool        `yaml:"face_recognition"`
+	// EnterDelay is how long an object must stay in the zone before presence
+	// reports it entered. Unset means the 3 s default.
+	EnterDelay *time.Duration `yaml:"enter_delay"`
 }
+
+// MaxZoneEnterDelay bounds a zone's enter delay. An object that has stayed in
+// a zone for a minute is present by any reading; a longer delay only hides it.
+const MaxZoneEnterDelay = time.Minute
 
 type DetectConfig struct {
 	ModelPath            string       `yaml:"model_path"`
@@ -813,6 +820,9 @@ func validateCameras(cfg *Config) error {
 				if point[0] < 0 || point[0] > 1 || point[1] < 0 || point[1] > 1 {
 					return fmt.Errorf("camera %q: zone %q: points must be between 0.0 and 1.0", cam.Name, z.Name)
 				}
+			}
+			if z.EnterDelay != nil && (*z.EnterDelay < 0 || *z.EnterDelay > MaxZoneEnterDelay) {
+				return fmt.Errorf("camera %q: zone %q: enter_delay must be between 0s and %s", cam.Name, z.Name, MaxZoneEnterDelay)
 			}
 		}
 	}

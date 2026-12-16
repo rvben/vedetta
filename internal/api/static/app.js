@@ -8533,6 +8533,7 @@ function showZoneForm(z) {
   el('zone-track-presence').checked = !!z.track_presence;
   el('zone-face-recognition').checked = !!z.face_recognition;
   el('zone-enabled').checked = z.enabled !== false;
+  el('zone-enter-delay').value = String((typeof z.enter_delay_ms === 'number' ? z.enter_delay_ms : 3000) / 1000);
 
   form.dataset.points = JSON.stringify(z.points || zoneRectPoints(z.x1 || 0, z.y1 || 0, z.x2 || 0, z.y2 || 0));
 
@@ -8575,13 +8576,21 @@ function zoneSave() {
   var labelsRaw = el('zone-labels').value.trim();
   var labels = labelsRaw ? labelsRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean) : [];
 
+  var enterDelayRaw = el('zone-enter-delay').value.trim();
+  var enterDelaySeconds = Number(enterDelayRaw);
+  if (enterDelayRaw === '' || !isFinite(enterDelaySeconds) || enterDelaySeconds < 0 || enterDelaySeconds > 60) {
+    toast('Presence delay must be between 0 and 60 seconds', 'error');
+    return;
+  }
+
   var payload = {
     name: zoneName,
     points: JSON.parse(form.dataset.points || '[]'),
     labels: labels,
     track_presence: el('zone-track-presence').checked,
     face_recognition: el('zone-face-recognition').checked,
-    enabled: el('zone-enabled').checked
+    enabled: el('zone-enabled').checked,
+    enter_delay_ms: Math.round(enterDelaySeconds * 1000)
   };
 
   var url, method;

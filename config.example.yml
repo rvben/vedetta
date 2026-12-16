@@ -48,6 +48,7 @@ cameras:
         labels: [person, car]
         track_presence: true
         face_recognition: false
+        # enter_delay: 3s      # time in the zone before presence reports it entered (0s to 1m). Like the fields above, it seeds the zone once; later edits go through the web UI or API.
 
 detect:
   model_path: ""  # path to ONNX model (e.g., yolov8n.onnx)

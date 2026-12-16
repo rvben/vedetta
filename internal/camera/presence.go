@@ -74,7 +74,8 @@ type PresenceEvent struct {
 type PresenceTracker struct {
 	mu            sync.Mutex
 	states        map[PresenceKey]*presenceState
-	debounceEnter time.Duration
+	debounceEnter time.Duration // enter delay of a zone with none in enterDelays
+	enterDelays   map[int]time.Duration
 	debounceExit  time.Duration
 	debounceLeave time.Duration    // retained: how long a lost object waits before Unknown
 	now           func() time.Time // injectable clock for testing
@@ -98,7 +99,7 @@ const lostReconfirms = 3
 func NewPresenceTracker() *PresenceTracker {
 	return &PresenceTracker{
 		states:        make(map[PresenceKey]*presenceState),
-		debounceEnter: 3 * time.Second,
+		debounceEnter: DefaultZoneEnterDelay,
 		debounceExit:  3 * time.Second,
 		debounceLeave: lostReconfirms * stationaryReconfirmInterval,
 		now:           time.Now,
@@ -182,9 +183,10 @@ func (pt *PresenceTracker) UpdateObserved(
 		}
 		if state.enteringSince.IsZero() {
 			state.enteringSince = now
-			continue
 		}
-		if now.Sub(state.enteringSince) >= pt.debounceEnter {
+		// A zone without an enter delay reports the first frame that sees
+		// the object inside it.
+		if now.Sub(state.enteringSince) >= pt.enterDelay(key.ZoneID) {
 			state.status = PresencePresent
 			state.lastChanged = now
 			state.enteringSince = time.Time{}
@@ -252,6 +254,27 @@ func (pt *PresenceTracker) UpdateObserved(
 	}
 
 	return events
+}
+
+// SetEnterDelays takes each zone's enter delay, keyed by zone ID. A zone that
+// is not among them gets the tracker's default.
+func (pt *PresenceTracker) SetEnterDelays(zones []Zone) {
+	delays := make(map[int]time.Duration, len(zones))
+	for _, z := range zones {
+		delays[z.ID] = z.EnterDelay()
+	}
+	pt.mu.Lock()
+	pt.enterDelays = delays
+	pt.mu.Unlock()
+}
+
+// enterDelay returns how long an object must stay in a zone before it entered.
+// The caller holds pt.mu.
+func (pt *PresenceTracker) enterDelay(zoneID int) time.Duration {
+	if d, ok := pt.enterDelays[zoneID]; ok {
+		return d
+	}
+	return pt.debounceEnter
 }
 
 // membersStillDetected reports whether any track that established a zone's

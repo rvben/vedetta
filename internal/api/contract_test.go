@@ -1065,3 +1065,79 @@ func TestContract_CameraTimeline(t *testing.T) {
 		t.Error("response missing 'activity' field")
 	}
 }
+
+// zoneRequest sends a zone write and validates it against the contract.
+func zoneRequest(t *testing.T, srv *Server, cv *contractValidator, method, path, body string) (*httptest.ResponseRecorder, camera.Zone) {
+	t.Helper()
+	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.mux.ServeHTTP(rec, req)
+	cv.validate(req, rec)
+	var z camera.Zone
+	if rec.Code < 300 {
+		if err := json.Unmarshal(rec.Body.Bytes(), &z); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+	}
+	return rec, z
+}
+
+func TestContract_ZoneEnterDelay(t *testing.T) {
+	srv, db := newTestServer(t)
+	cv := newContractValidator(t)
+	srv.cameras.AddCamera(config.CameraConfig{Name: "test_cam", URL: "rtsp://localhost/stream"})
+	const points = `"points":[[0,0.75],[0.62,0.75],[0.62,1],[0,1]]`
+
+	// Omitted on create: the 3 s every zone had before the setting existed.
+	rec, z := zoneRequest(t, srv, cv, http.MethodPost, "/api/cameras/test_cam/zones", `{"name":"drive",`+points+`}`)
+	if rec.Code != http.StatusCreated || z.EnterDelayMS != 3000 {
+		t.Fatalf("create without enter_delay_ms: status %d, enter_delay_ms %d, want 201 and 3000: %s", rec.Code, z.EnterDelayMS, rec.Body)
+	}
+
+	// An explicit 0 is a value, not an absent field.
+	rec, z = zoneRequest(t, srv, cv, http.MethodPost, "/api/cameras/test_cam/zones", `{"name":"path",`+points+`,"enter_delay_ms":0}`)
+	if rec.Code != http.StatusCreated || z.EnterDelayMS != 0 {
+		t.Fatalf("create with enter_delay_ms 0: status %d, enter_delay_ms %d, want 201 and 0: %s", rec.Code, z.EnterDelayMS, rec.Body)
+	}
+	if stored, _ := db.GetZone("test_cam", "path"); stored == nil || stored.EnterDelayMS != 0 {
+		t.Fatalf("stored zone = %+v, want enter_delay_ms 0", stored)
+	}
+
+	// A patch that names the delay changes it, and the running camera gets it.
+	rec, z = zoneRequest(t, srv, cv, http.MethodPut, "/api/cameras/test_cam/zones/drive", `{"enter_delay_ms":1500}`)
+	if rec.Code != http.StatusOK || z.EnterDelayMS != 1500 {
+		t.Fatalf("update enter_delay_ms: status %d, enter_delay_ms %d, want 200 and 1500: %s", rec.Code, z.EnterDelayMS, rec.Body)
+	}
+	running := map[string]int{}
+	for _, cz := range srv.cameras.GetCamera("test_cam").Zones() {
+		running[cz.Name] = cz.EnterDelayMS
+	}
+	if running["drive"] != 1500 || running["path"] != 0 {
+		t.Fatalf("running camera zone delays = %v, want drive 1500 and path 0", running)
+	}
+
+	// A patch that leaves it out keeps it.
+	rec, z = zoneRequest(t, srv, cv, http.MethodPut, "/api/cameras/test_cam/zones/path", `{"labels":["person"]}`)
+	if rec.Code != http.StatusOK || z.EnterDelayMS != 0 {
+		t.Fatalf("update without enter_delay_ms: status %d, enter_delay_ms %d, want 200 and 0: %s", rec.Code, z.EnterDelayMS, rec.Body)
+	}
+
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/cameras/test_cam/zones", `{"name":"bad",` + points + `,"enter_delay_ms":-1}`},
+		{http.MethodPost, "/api/cameras/test_cam/zones", `{"name":"bad",` + points + `,"enter_delay_ms":60001}`},
+		{http.MethodPut, "/api/cameras/test_cam/zones/path", `{"enter_delay_ms":-1}`},
+		{http.MethodPut, "/api/cameras/test_cam/zones/path", `{"enter_delay_ms":9223372036854775807}`},
+	} {
+		rec, _ := zoneRequest(t, srv, cv, tc.method, tc.path, tc.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s %s: status %d, want 400: %s", tc.method, tc.body, rec.Code, rec.Body)
+		}
+	}
+	if stored, _ := db.GetZone("test_cam", "path"); stored == nil || stored.EnterDelayMS != 0 {
+		t.Fatalf("after rejected writes, stored zone = %+v, want enter_delay_ms 0", stored)
+	}
+	if bad, _ := db.GetZone("test_cam", "bad"); bad != nil {
+		t.Fatalf("rejected zone was stored: %+v", bad)
+	}
+}

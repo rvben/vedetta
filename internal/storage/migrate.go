@@ -11,7 +11,7 @@ import (
 // currentSchemaVersion is the schema version this build expects. It is stored
 // in SQLite's PRAGMA user_version. A database reporting a lower version is
 // upgraded by migrate; databases created before versioning report 0.
-const currentSchemaVersion = 10
+const currentSchemaVersion = 11
 
 // baselineSchema creates every table and index for a fresh database. It is
 // idempotent (CREATE ... IF NOT EXISTS) and a cheap no-op for existing DBs.
@@ -122,6 +122,7 @@ const baselineSchema = `
 		track_presence BOOLEAN NOT NULL DEFAULT 0,
 		face_recognition BOOLEAN NOT NULL DEFAULT 0,
 		enabled BOOLEAN NOT NULL DEFAULT 1,
+		enter_delay_ms INTEGER NOT NULL DEFAULT 3000,
 		UNIQUE(camera, name)
 	);
 
@@ -502,6 +503,20 @@ var migrationSteps = []migrationStep{
 				if err := ensureColumn(tx, c.table, c.column, c.ddl); err != nil {
 					return 0, fmt.Errorf("backfill column %s.%s: %w", c.table, c.column, err)
 				}
+			}
+			return 0, nil
+		},
+	},
+	{
+		version: 11,
+		// Gives each zone its own presence enter delay. Existing zones keep
+		// the 3 s every zone had before, so no zone reports sooner unless an
+		// operator asks it to.
+		name: "zone enter delay",
+		run: func(tx *sql.Tx) (int, error) {
+			if err := ensureColumn(tx, "zones", "enter_delay_ms",
+				"ALTER TABLE zones ADD COLUMN enter_delay_ms INTEGER NOT NULL DEFAULT 3000"); err != nil {
+				return 0, fmt.Errorf("backfill column zones.enter_delay_ms: %w", err)
 			}
 			return 0, nil
 		},

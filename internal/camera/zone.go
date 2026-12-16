@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/detect"
 )
 
@@ -70,6 +71,29 @@ type Zone struct {
 	TrackPresence   bool        `json:"track_presence"`
 	FaceRecognition bool        `json:"face_recognition"`
 	Enabled         bool        `json:"enabled"`
+	// EnterDelayMS is how long, in milliseconds, an object must stay in the
+	// zone before presence reports it entered. Every stored zone carries a
+	// value; DefaultZoneEnterDelay applies where none was given.
+	EnterDelayMS int `json:"enter_delay_ms"`
+}
+
+// DefaultZoneEnterDelay is the enter delay of a zone that names none. It rides
+// out a detection that flickers into a zone for a frame or two.
+const DefaultZoneEnterDelay = 3 * time.Second
+
+// MaxZoneEnterDelay bounds a zone's enter delay.
+const MaxZoneEnterDelay = config.MaxZoneEnterDelay
+
+// EnterDelay returns the zone's enter delay as a duration.
+func (z Zone) EnterDelay() time.Duration {
+	return time.Duration(z.EnterDelayMS) * time.Millisecond
+}
+
+// ValidZoneEnterDelayMS reports whether ms is an enter delay, in milliseconds,
+// a zone may have. It checks the integer itself, before any conversion to a
+// duration could overflow.
+func ValidZoneEnterDelayMS(ms int) bool {
+	return ms >= 0 && int64(ms) <= MaxZoneEnterDelay.Milliseconds()
 }
 
 // ZonePresence tracks the presence state of a label within a zone.

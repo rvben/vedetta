@@ -13,7 +13,7 @@ import (
 // ListZones returns all zones for a camera.
 func (d *DB) ListZones(cameraName string) ([]camera.Zone, error) {
 	rows, err := d.db.Query(`
-		SELECT id, camera, name, points, x1, y1, x2, y2, labels, track_presence, face_recognition, enabled
+		SELECT id, camera, name, points, x1, y1, x2, y2, labels, track_presence, face_recognition, enabled, enter_delay_ms
 		FROM zones WHERE camera = ? ORDER BY name`, cameraName)
 	if err != nil {
 		return nil, err
@@ -26,7 +26,7 @@ func (d *DB) ListZones(cameraName string) ([]camera.Zone, error) {
 // GetZone returns a single zone by camera and name, or nil if not found.
 func (d *DB) GetZone(cameraName, name string) (*camera.Zone, error) {
 	row := d.db.QueryRow(`
-		SELECT id, camera, name, points, x1, y1, x2, y2, labels, track_presence, face_recognition, enabled
+		SELECT id, camera, name, points, x1, y1, x2, y2, labels, track_presence, face_recognition, enabled, enter_delay_ms
 		FROM zones WHERE camera = ? AND name = ?`, cameraName, name)
 
 	z, err := scanZone(row)
@@ -41,6 +41,9 @@ func (d *DB) GetZone(cameraName, name string) (*camera.Zone, error) {
 
 // SaveZone upserts a zone by camera+name.
 func (d *DB) SaveZone(z camera.Zone) error {
+	if !camera.ValidZoneEnterDelayMS(z.EnterDelayMS) {
+		return fmt.Errorf("zone %q: enter delay %dms outside 0-%dms", z.Name, z.EnterDelayMS, camera.MaxZoneEnterDelay.Milliseconds())
+	}
 	if len(z.Points) == 0 {
 		z.Points = [][]float64{
 			{z.X1, z.Y1},
@@ -60,8 +63,8 @@ func (d *DB) SaveZone(z camera.Zone) error {
 	x1, y1, x2, y2 := zoneBounds(z.Points)
 
 	_, err = d.db.Exec(`
-		INSERT INTO zones (camera, name, points, x1, y1, x2, y2, labels, track_presence, face_recognition, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO zones (camera, name, points, x1, y1, x2, y2, labels, track_presence, face_recognition, enabled, enter_delay_ms)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(camera, name) DO UPDATE SET
 			points = excluded.points,
 			x1 = excluded.x1,
@@ -71,9 +74,10 @@ func (d *DB) SaveZone(z camera.Zone) error {
 			labels = excluded.labels,
 			track_presence = excluded.track_presence,
 			face_recognition = excluded.face_recognition,
-			enabled = excluded.enabled`,
+			enabled = excluded.enabled,
+			enter_delay_ms = excluded.enter_delay_ms`,
 		z.Camera, z.Name, string(pointsJSON), x1, y1, x2, y2,
-		string(labelsJSON), z.TrackPresence, z.FaceRecognition, z.Enabled,
+		string(labelsJSON), z.TrackPresence, z.FaceRecognition, z.Enabled, z.EnterDelayMS,
 	)
 	return err
 }
@@ -155,7 +159,7 @@ func scanZones(rows *sql.Rows) ([]camera.Zone, error) {
 		var z camera.Zone
 		var pointsJSON, labelsJSON string
 		err := rows.Scan(&z.ID, &z.Camera, &z.Name, &pointsJSON, &z.X1, &z.Y1, &z.X2, &z.Y2,
-			&labelsJSON, &z.TrackPresence, &z.FaceRecognition, &z.Enabled)
+			&labelsJSON, &z.TrackPresence, &z.FaceRecognition, &z.Enabled, &z.EnterDelayMS)
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +176,7 @@ func scanZone(row *sql.Row) (*camera.Zone, error) {
 	var z camera.Zone
 	var pointsJSON, labelsJSON string
 	err := row.Scan(&z.ID, &z.Camera, &z.Name, &pointsJSON, &z.X1, &z.Y1, &z.X2, &z.Y2,
-		&labelsJSON, &z.TrackPresence, &z.FaceRecognition, &z.Enabled)
+		&labelsJSON, &z.TrackPresence, &z.FaceRecognition, &z.Enabled, &z.EnterDelayMS)
 	if err != nil {
 		return nil, err
 	}

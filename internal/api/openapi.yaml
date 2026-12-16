@@ -3340,7 +3340,7 @@ components:
 
     Zone:
       type: object
-      required: [id, camera, name, points, labels, track_presence, face_recognition, enabled]
+      required: [id, camera, name, points, labels, track_presence, face_recognition, enabled, enter_delay_ms]
       properties:
         id:
           type: integer
@@ -3364,6 +3364,11 @@ components:
           type: boolean
         enabled:
           type: boolean
+        enter_delay_ms:
+          type: integer
+          minimum: 0
+          maximum: 60000
+          description: How long, in milliseconds, an object must stay in the zone before presence reports it entered.
 
     CreateZoneRequest:
       type: object
@@ -3395,6 +3400,15 @@ components:
           type: boolean
         enabled:
           type: boolean
+        enter_delay_ms:
+          type: integer
+          minimum: 0
+          maximum: 60000
+          description: >-
+            How long, in milliseconds, an object must stay in the zone before
+            presence reports it entered. 0 reports the first frame that sees it
+            there. A new zone that omits it gets 3000; an update that omits it
+            keeps the zone's value.
 
     PTZRequest:
       type: object

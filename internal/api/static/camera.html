@@ -326,6 +326,9 @@
             <label class="zone-check-label">
               <input type="checkbox" id="zone-enabled" checked> Enabled
             </label>
+            <label class="zone-label">Presence delay <span class="zone-hint">(seconds in the zone before it counts)</span>
+              <input type="number" id="zone-enter-delay" class="zone-input" min="0" max="60" step="0.5" inputmode="decimal">
+            </label>
           </div>
           <div class="zone-form-actions">
             <button class="btn btn-sm btn-primary" data-action-click="zoneSave()">Save</button>

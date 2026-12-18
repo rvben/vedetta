@@ -127,8 +127,11 @@ offers an explicit retry.
 
 Consumers have bounded queues and protocol-specific drop/recovery behavior so a
 slow browser or downstream client cannot stall camera ingest. Native AAC is
-remuxed where possible; G.711-to-AAC conversion is limited to the HLS
-compatibility path and requires `libfdk-aac`.
+remuxed where possible. Conversion happens only where a protocol needs it:
+G.711 becomes AAC for HLS, which requires `libfdk-aac`, and AAC becomes Opus for
+WebRTC, which requires `libfdk-aac` and `libopus`. The Opus conversion runs once
+per camera stream, however many viewers share it, and only while one is
+connected.
 
 ## State and persistence
 

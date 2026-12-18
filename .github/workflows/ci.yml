@@ -24,12 +24,13 @@ jobs:
 
       - run: make lint-install
 
-      - name: Install native AAC and audio decoder test dependencies
-        run: sudo apt-get update && sudo apt-get install -y libfdk-aac2 ffmpeg
+      - name: Install native AAC, Opus and audio decoder test dependencies
+        run: sudo apt-get update && sudo apt-get install -y libfdk-aac2 libopus0 ffmpeg
 
       - run: make check
         env:
           VEDETTA_REQUIRE_AAC: '1'
+          VEDETTA_REQUIRE_OPUS: '1'
 
   # Dependency vulnerability scan. A separate job on purpose: its verdict turns
   # on advisories published upstream rather than on anything in this tree, so a

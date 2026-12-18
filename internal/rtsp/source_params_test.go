@@ -189,7 +189,7 @@ func TestAACExtensionTrack(t *testing.T) {
 	s.extractTracks(&description.Session{Medias: []*description.Media{{
 		Type: description.MediaTypeAudio, Formats: []format.Format{f},
 	}}}, nil)
-	if tr := s.AudioTrack(); tr == nil || tr.ClockRate != 24000 || tr.AACRTPRate != 48000 {
+	if tr := s.AudioTrack(); tr == nil || tr.ClockRate != 24000 || tr.AACRTPRate != 48000 || tr.AACFormat != f {
 		t.Fatalf("lost AAC core or extension clock for %s: %+v", f.RTPMap(), tr)
 	}
 }

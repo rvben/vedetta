@@ -74,8 +74,10 @@ make build
 Tapo and other mono G.711 cameras record audio as 48 kHz AAC-LC. Native
 installations need `libfdk-aac`: `brew install fdk-aac` on macOS, or
 `sudo apt install libfdk-aac2` on Ubuntu. Debian requires the `non-free`
-repository component. Both container variants include it. AAC camera audio
-passes through without this library. If audio encoding fails, video continues;
+repository component. Cameras that send AAC are recorded without this library,
+but hearing them in the WebRTC live view needs both it and `libopus`:
+`brew install opus` on macOS, or `sudo apt install libopus0` on Debian and
+Ubuntu. Both container variants include the two libraries. If audio encoding fails, video continues;
 `/api/health` reports the camera under `checks.recording_audio_errors` and
 `/metrics` exposes `vedetta_recording_audio_errors`. Existing recordings that
 omitted audio cannot be repaired retroactively.

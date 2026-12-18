@@ -19,7 +19,7 @@ updates.
 | --- | --- | --- |
 | RTSP H.264 video ingest | Supported | Detection, recording, and live paths use H.264. |
 | RTSP H.265/HEVC video ingest | Not supported | Discovery can report H.265, but the media pipeline cannot consume it. |
-| AAC audio | Supported | Recording, MSE/HLS playback, and RTSP republishing are supported. WebRTC does not pass AAC through. |
+| AAC audio | Supported | Recording, MSE/HLS playback, and RTSP republishing are supported. WebRTC cannot carry AAC, so it is converted to Opus when `libfdk-aac` and `libopus` are available; otherwise WebRTC stays silent. |
 | G.711 PCMA/PCMU audio | Supported | WebRTC and RTSP republishing can pass it through. HLS converts it to AAC when `libfdk-aac` is available; otherwise HLS remains video-only. |
 | Opus camera audio | Not supported | A probe can identify it, but production live/record paths do not consume it. |
 | Separate detect/record streams | Supported | Recommended for efficient detection and high-quality recording. |
@@ -34,7 +34,7 @@ updates.
 
 | Output | Level | Notes |
 | --- | --- | --- |
-| WebRTC | Supported | Lowest-latency browser path; PCMA/PCMU audio passthrough. |
+| WebRTC | Supported | Lowest-latency browser path; PCMA/PCMU audio passthrough and AAC-to-Opus conversion. |
 | MSE over WebSocket | Supported | Fragmented MP4; supports native AAC audio. |
 | HLS | Supported | Fragmented MP4 HLS with optional G.711-to-AAC conversion. |
 | MJPEG | Supported | Broad fallback at higher bandwidth. |

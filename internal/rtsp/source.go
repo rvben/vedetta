@@ -731,6 +731,7 @@ func (s *Source) extractTracks(desc *description.Session, body []byte) {
 					PayloadType:  f.PayloadType(),
 					ChannelCount: channels,
 					AACRTPRate:   aacRTPRate(body, i, f),
+					AACFormat:    f,
 				}
 
 			case *format.G711:

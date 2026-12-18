@@ -74,6 +74,7 @@ type peerState struct {
 	cameraName string
 	video      *trackState
 	audio      *trackState // nil if camera has no supported audio
+	audioOpus  bool        // audio was negotiated as Opus, converted from AAC
 
 	// Parameter sets cached from the RTSP SDP. When the first forwarded
 	// keyframe is a bare IDR (NAL type 5) — common for cameras that only
@@ -686,7 +687,14 @@ type webrtcConsumer struct {
 	cameraName string
 	mu         sync.RWMutex
 	peers      []*peerState
+	opus       opusTranscoder // converts AAC for the peers that negotiated Opus
 	sourceAttachment
+}
+
+// detach leaves the source and releases the audio codecs.
+func (wc *webrtcConsumer) detach() {
+	wc.detachFromSource(wc)
+	wc.opus.close()
 }
 
 func (wc *webrtcConsumer) OnVideoRTP(pkt *rtp.Packet) {
@@ -698,9 +706,20 @@ func (wc *webrtcConsumer) OnVideoRTP(pkt *rtp.Packet) {
 }
 
 func (wc *webrtcConsumer) OnAudioRTP(pkt *rtp.Packet) {
+	var converted []*rtp.Packet
+	transcoded := false
 	for _, p := range wc.snapshotPeers() {
-		if err := p.deliverAudio(pkt); err != nil {
-			slog.Debug("failed to write audio RTP to peer", "error", err)
+		packets := []*rtp.Packet{pkt}
+		if p.audioOpus {
+			if !transcoded {
+				converted, transcoded = wc.opus.transcode(pkt), true
+			}
+			packets = converted
+		}
+		for _, out := range packets {
+			if err := p.deliverAudio(out); err != nil {
+				slog.Debug("failed to write audio RTP to peer", "error", err)
+			}
 		}
 	}
 }
@@ -717,7 +736,7 @@ func (wc *webrtcConsumer) snapshotPeers() []*peerState {
 	return append([]*peerState(nil), wc.peers...)
 }
 
-func (wc *webrtcConsumer) OnDisconnect() {}
+func (wc *webrtcConsumer) OnDisconnect() { wc.opus.reset() }
 
 func (wc *webrtcConsumer) addPeer(peer *peerState) {
 	wc.mu.Lock()
@@ -800,8 +819,24 @@ func audioCodecForTrack(at *rtsp.TrackInfo) *webrtc.RTPCodecParameters {
 			},
 			PayloadType: 8,
 		}
+	case "AAC":
+		// Browsers do not receive AAC over WebRTC, so it is converted to Opus.
+		// RFC 7587 fixes the announced format at 48 kHz stereo; the packets
+		// themselves say that they are mono.
+		if err := checkOpusTranscode(at); err != nil {
+			slog.Warn("WebRTC viewers get no sound from this AAC camera, use MSE for audio", "error", err)
+			return nil
+		}
+		return &webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:  webrtc.MimeTypeOpus,
+				ClockRate: opusClockRate,
+				Channels:  2,
+			},
+			PayloadType: 111,
+		}
 	default:
-		slog.Info("audio codec not supported for WebRTC passthrough, use MSE for audio", "codec", at.Codec)
+		slog.Info("audio codec not supported for WebRTC", "codec", at.Codec)
 		return nil
 	}
 }
@@ -941,11 +976,11 @@ func (sm *StreamManager) HandleOffer(cameraName, rtspURL string, offer webrtc.Se
 	// on a dead port and the active video m-line is left with none — Chrome
 	// then never moves past iceConnectionState=new and the stream stalls.
 	//
-	// Use the camera's actual codec when it's G.711-compatible. Otherwise
-	// register PCMU as a placeholder: it keeps the m=audio negotiation alive
-	// (non-zero port, included in BUNDLE) without forcing us to transcode.
+	// Use the camera's actual codec when it's G.711, and Opus when its AAC can
+	// be converted. Otherwise register PCMU as a placeholder: it keeps the
+	// m=audio negotiation alive (non-zero port, included in BUNDLE).
 	audioCodec := audioCodecForTrack(audio)
-	audioPassthrough := audioCodec != nil
+	audioAvailable := audioCodec != nil
 	if audioCodec == nil {
 		audioCodec = &webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{
@@ -1024,12 +1059,12 @@ func (sm *StreamManager) HandleOffer(cameraName, rtspURL string, offer webrtc.Se
 		peer.pps = append([]byte(nil), video.PPS...)
 	}
 
-	// Add audio track if the camera's audio is browser-compatible (G.711).
-	// When it isn't (e.g. AAC), add an inactive audio transceiver instead so
+	// Add an audio track if there is audio the browser can play. When there
+	// isn't, add an inactive audio transceiver instead so
 	// the answer's m=audio is accepted (non-zero port) and stays inside the
 	// BUNDLE group — otherwise Chrome's ICE candidate pairing breaks. See
 	// the placeholder codec comment above.
-	if audioPassthrough {
+	if audioAvailable {
 		audioTrack, err := webrtc.NewTrackLocalStaticRTP(
 			audioCodec.RTPCodecCapability,
 			"audio",
@@ -1041,7 +1076,8 @@ func (sm *StreamManager) HandleOffer(cameraName, rtspURL string, offer webrtc.Se
 			slog.Warn("failed to add audio track, continuing without audio", "error", err)
 		} else {
 			peer.audio = &trackState{track: audioTrack}
-			slog.Info("WebRTC audio enabled", "camera", cameraName, "codec", audio.Codec)
+			peer.audioOpus = audioCodec.MimeType == webrtc.MimeTypeOpus
+			slog.Info("WebRTC audio enabled", "camera", cameraName, "codec", audio.Codec, "sentAs", audioCodec.MimeType)
 		}
 	} else {
 		if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{
@@ -1132,11 +1168,11 @@ func (sm *StreamManager) getOrCreateConsumer(cameraName, rtspURL string) *webrtc
 			}
 			return c
 		}
-		c.detachFromSource(c)
+		c.detach()
 		delete(sm.consumers, rtspURL)
 	}
 
-	c := &webrtcConsumer{cameraName: cameraName}
+	c := &webrtcConsumer{cameraName: cameraName, opus: opusTranscoder{cameraName: cameraName, track: source.AudioTrack}}
 	sm.consumers[rtspURL] = c
 
 	c.attachToSource(source, c)
@@ -1160,7 +1196,7 @@ func (sm *StreamManager) removeConsumerIfEmpty(rtspURL string, expected *webrtcC
 		return
 	}
 
-	expected.detachFromSource(expected)
+	expected.detach()
 	delete(sm.consumers, rtspURL)
 }
 
@@ -1190,7 +1226,7 @@ func (sm *StreamManager) Close() {
 		consumer.peers = nil
 		consumer.mu.Unlock()
 
-		consumer.detachFromSource(consumer)
+		consumer.detach()
 	}
 	sm.consumers = make(map[string]*webrtcConsumer)
 }

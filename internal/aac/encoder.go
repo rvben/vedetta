@@ -1,5 +1,6 @@
 // Package aac provides the shared native AAC-LC encoder for live playback
-// and recording. Calls on an encoder must be serialized by its owner.
+// and recording, and the AAC decoder for outputs that cannot carry AAC. Calls
+// on an encoder or decoder must be serialized by its owner.
 package aac
 
 type Encoder interface {

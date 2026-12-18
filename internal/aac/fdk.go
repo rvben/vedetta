@@ -13,10 +13,11 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// This file binds the encoder entry points of the Fraunhofer FDK AAC
-// library (libfdk-aac) via purego, mirroring the OpenH264 integration: the
+// This file loads the Fraunhofer FDK AAC library (libfdk-aac) via purego and
+// binds its encoder entry points, mirroring the OpenH264 integration: the
 // shared library is discovered and loaded once, lazily, and its absence
-// degrades gracefully to video-only HLS rather than failing the stream.
+// degrades gracefully to video without sound rather than failing the stream.
+// The decoder entry points are bound in decoder.go.
 //
 // Bind encoding, configuration and encoder-info symbols. Recording needs
 // aacEncInfo to remove codec priming before muxing its raw AAC-LC frames.
@@ -86,6 +87,7 @@ var (
 	fdkMu      sync.Mutex
 	fdkAttempt bool
 	fdkLoaded  bool
+	fdkLib     uintptr
 	fdkLoadErr error
 
 	fdkAacEncOpen         func(ph *uintptr, encModules uint32, maxChannels uint32) int32
@@ -147,7 +149,7 @@ func ensureFDK() bool {
 			attempts = append(attempts, fmt.Sprintf("%s: %v", path, err))
 			return false
 		}
-		fdkLoaded = true
+		fdkLoaded, fdkLib = true, lib
 		slog.Info("libfdk-aac loaded", "path", path, "source", source)
 		slog.Info("AAC audio codec provided by the Fraunhofer FDK AAC library")
 		return true
@@ -164,13 +166,13 @@ func ensureFDK() bool {
 		}
 	}
 
-	base := "libfdk-aac not found; G.711 cameras cannot encode AAC audio. Set FDKAAC_LIB or install fdk-aac"
+	base := "libfdk-aac not found; AAC audio cannot be encoded or decoded. Set FDKAAC_LIB or install fdk-aac"
 	if len(attempts) > 0 {
 		fdkLoadErr = fmt.Errorf("%s (attempts: %s)", base, strings.Join(attempts, "; "))
 	} else {
 		fdkLoadErr = errors.New(base)
 	}
-	slog.Warn("G.711->AAC transcode unavailable", "error", fdkLoadErr)
+	slog.Warn("AAC transcoding unavailable", "error", fdkLoadErr)
 	return false
 }
 

@@ -71,24 +71,55 @@ func scaleYCbCrInto(src *image.YCbCr, outW, outH int, dst *image.YCbCr) *image.Y
 		dst = image.NewYCbCr(image.Rect(0, 0, outW, outH), image.YCbCrSubsampleRatio420)
 	}
 
-	for dy := range outH {
-		sy := dy * srcH / outH
-		for dx := range outW {
-			sx := dx * srcW / outW
-			dst.Y[dy*dst.YStride+dx] = src.Y[sy*src.YStride+sx]
-		}
-	}
+	scalePlaneNearest(dst.Y, dst.YStride, src.Y, src.YStride, srcW, srcH, outW, outH)
 	// Chroma planes (half resolution for I420)
-	for dy := range outH / 2 {
-		sy := dy * (srcH / 2) / (outH / 2)
-		for dx := range outW / 2 {
-			sx := dx * (srcW / 2) / (outW / 2)
-			dst.Cb[dy*dst.CStride+dx] = src.Cb[sy*src.CStride+sx]
-			dst.Cr[dy*dst.CStride+dx] = src.Cr[sy*src.CStride+sx]
-		}
-	}
+	srcCW, srcCH := srcW/2, srcH/2
+	outCW, outCH := outW/2, outH/2
+	scalePlaneNearest(dst.Cb, dst.CStride, src.Cb, src.CStride, srcCW, srcCH, outCW, outCH)
+	scalePlaneNearest(dst.Cr, dst.CStride, src.Cr, src.CStride, srcCW, srcCH, outCW, outCH)
 
 	return dst
+}
+
+// scalePlaneNearest resamples one byte plane (srcW x srcH at srcStride) onto
+// dst (outW x outH at dstStride) by nearest neighbour. Source coordinates
+// advance by source/destination with an integer accumulator, avoiding a
+// multiply and divide per pixel while producing the same floor(dx*src/out)
+// sample indices.
+func scalePlaneNearest(dst []byte, dstStride int, src []byte, srcStride, srcW, srcH, outW, outH int) {
+	if srcW <= 0 || srcH <= 0 || outW <= 0 || outH <= 0 {
+		return
+	}
+	if srcW == outW && srcH == outH {
+		for y := range outH {
+			copy(dst[y*dstStride:y*dstStride+outW], src[y*srcStride:y*srcStride+srcW])
+		}
+		return
+	}
+
+	yq, yr := srcH/outH, srcH%outH
+	xq, xr := srcW/outW, srcW%outW
+	sy, yacc := 0, 0
+	for y := range outH {
+		srow := src[sy*srcStride : sy*srcStride+srcW]
+		drow := dst[y*dstStride : y*dstStride+outW]
+		sx, xacc := 0, 0
+		for x := range drow {
+			drow[x] = srow[sx]
+			sx += xq
+			xacc += xr
+			if xacc >= outW {
+				xacc -= outW
+				sx++
+			}
+		}
+		sy += yq
+		yacc += yr
+		if yacc >= outH {
+			yacc -= outH
+			sy++
+		}
+	}
 }
 
 // encoderInputValid reports whether the scaled I420 planes are large enough

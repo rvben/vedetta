@@ -95,30 +95,78 @@ func scaleToRawFrame(dst []byte, img *image.YCbCr, w, h int) RawFrame {
 	cb := data[w*h : w*h+cw*ch]
 	cr := data[w*h+cw*ch:]
 
-	for y := range h {
-		src := img.Y[(y*srcH/h)*img.YStride:]
-		out := luma[y*w : (y+1)*w]
-		if srcW == w {
-			copy(out, src[:w])
-			continue
-		}
-		for x := range out {
-			out[x] = src[x*srcW/w]
+	// Column map: xmap[x] = floor(x*srcW/w). Filling it once per frame keeps
+	// the inner loops free of divisions and of the serial carry chain an
+	// on-the-fly accumulator would need. Very wide targets fall back to the
+	// direct formula.
+	var xmapBuf [1024]int32
+	var xmap []int32
+	if srcW != w && w <= len(xmapBuf) {
+		xmap = xmapBuf[:w]
+		xq, xr := srcW/w, srcW%w
+		sx, xacc := 0, 0
+		for x := range xmap {
+			xmap[x] = int32(sx)
+			sx += xq
+			xacc += xr
+			if xacc >= w {
+				xacc -= w
+				sx++
+			}
 		}
 	}
+
+	yq, yr := srcH/h, srcH%h
+	sy, yacc := 0, 0
+	for y := range h {
+		src := img.Y[sy*img.YStride : sy*img.YStride+srcW]
+		out := luma[y*w : (y+1)*w]
+		switch {
+		case srcW == w:
+			copy(out, src)
+		case xmap != nil:
+			for x := range out {
+				out[x] = src[xmap[x]]
+			}
+		default:
+			for x := range out {
+				out[x] = src[x*srcW/w]
+			}
+		}
+		sy += yq
+		yacc += yr
+		if yacc >= h {
+			yacc -= h
+			sy++
+		}
+	}
+	sy, yacc = 0, 0
 	for cy := range ch {
-		row := (cy * srcH / h) * img.CStride
+		row := sy * img.CStride
 		cbOut := cb[cy*cw : (cy+1)*cw]
 		crOut := cr[cy*cw : (cy+1)*cw]
-		if srcW == w {
+		switch {
+		case srcW == w:
 			copy(cbOut, img.Cb[row:row+cw])
 			copy(crOut, img.Cr[row:row+cw])
-			continue
+		case xmap != nil:
+			for cx := range cw {
+				col := int(xmap[cx])
+				cbOut[cx] = img.Cb[row+col]
+				crOut[cx] = img.Cr[row+col]
+			}
+		default:
+			for cx := range cw {
+				col := cx * srcW / w
+				cbOut[cx] = img.Cb[row+col]
+				crOut[cx] = img.Cr[row+col]
+			}
 		}
-		for cx := range cw {
-			col := cx * srcW / w
-			cbOut[cx] = img.Cb[row+col]
-			crOut[cx] = img.Cr[row+col]
+		sy += yq
+		yacc += yr
+		if yacc >= h {
+			yacc -= h
+			sy++
 		}
 	}
 	return RawFrame{Data: data, Width: w, Height: h}

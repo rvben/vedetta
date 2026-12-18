@@ -127,6 +127,8 @@ func (idx *recordingIndex) thumbnailUnit(f *os.File, frag *fragment) ([]byte, er
 }
 
 // encodeJPEGThumbnail scales a YCbCr image to the target width and encodes as JPEG.
+// The scaled picture stays in YCbCr all the way into image/jpeg, which encodes
+// YCbCr directly; going through RGBA would convert YCbCr to RGB and then back.
 func encodeJPEGThumbnail(img *image.YCbCr, targetWidth, quality int) ([]byte, error) {
 	srcW := img.Rect.Dx()
 	srcH := img.Rect.Dy()
@@ -139,49 +141,15 @@ func encodeJPEGThumbnail(img *image.YCbCr, targetWidth, quality int) ([]byte, er
 		targetH = 1
 	}
 
-	rgba := image.NewRGBA(image.Rect(0, 0, targetWidth, targetH))
-	for dy := 0; dy < targetH; dy++ {
-		sy := dy * srcH / targetH
-		for dx := 0; dx < targetWidth; dx++ {
-			sx := dx * srcW / targetWidth
-
-			yi := sy*img.YStride + sx
-			ci := (sy/2)*img.CStride + (sx / 2)
-
-			yy := int(img.Y[yi])
-			cbb := int(img.Cb[ci]) - 128
-			crr := int(img.Cr[ci]) - 128
-
-			r := yy + ((91881*crr + 32768) >> 16)
-			g := yy - ((22554*cbb + 46802*crr + 32768) >> 16)
-			b := yy + ((116130*cbb + 32768) >> 16)
-
-			if r < 0 {
-				r = 0
-			} else if r > 255 {
-				r = 255
-			}
-			if g < 0 {
-				g = 0
-			} else if g > 255 {
-				g = 255
-			}
-			if b < 0 {
-				b = 0
-			} else if b > 255 {
-				b = 255
-			}
-
-			off := dy*rgba.Stride + dx*4
-			rgba.Pix[off] = byte(r)
-			rgba.Pix[off+1] = byte(g)
-			rgba.Pix[off+2] = byte(b)
-			rgba.Pix[off+3] = 255
-		}
-	}
+	out := image.NewYCbCr(image.Rect(0, 0, targetWidth, targetH), image.YCbCrSubsampleRatio420)
+	scalePlaneNearest(out.Y, out.YStride, img.Y, img.YStride, srcW, srcH, targetWidth, targetH)
+	srcCW, srcCH := (srcW+1)/2, (srcH+1)/2
+	outCW, outCH := (targetWidth+1)/2, (targetH+1)/2
+	scalePlaneNearest(out.Cb, out.CStride, img.Cb, img.CStride, srcCW, srcCH, outCW, outCH)
+	scalePlaneNearest(out.Cr, out.CStride, img.Cr, img.CStride, srcCW, srcCH, outCW, outCH)
 
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, rgba, &jpeg.Options{Quality: quality}); err != nil {
+	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, fmt.Errorf("encode JPEG: %w", err)
 	}
 	return buf.Bytes(), nil

@@ -2,7 +2,6 @@ package detect
 
 import (
 	"image"
-	"image/color"
 	"math"
 )
 
@@ -127,59 +126,47 @@ func alignFace(src *image.RGBA, landmarks [5][2]float32) *image.RGBA {
 	bounds := src.Bounds()
 	srcW := bounds.Dx()
 	srcH := bounds.Dy()
+	minX, minY := bounds.Min.X, bounds.Min.Y
+	stride := src.Stride
+	pix := src.Pix
+	outPix := dst.Pix
 
 	for y := range 112 {
+		yTermX := ib * float64(y)
+		yTermY := id * float64(y)
+		outRow := outPix[y*112*4 : (y+1)*112*4]
 		for x := range 112 {
 			// Map output (x,y) back to source coordinates
-			srcX := ia*float64(x) + ib*float64(y) + itx
-			srcY := ic*float64(x) + id*float64(y) + ity
+			srcX := ia*float64(x) + yTermX + itx
+			srcY := ic*float64(x) + yTermY + ity
 
 			// Bilinear interpolation
 			sx0 := int(math.Floor(srcX))
 			sy0 := int(math.Floor(srcY))
-			fx := srcX - float64(sx0)
-			fy := srcY - float64(sy0)
-
 			if sx0 < 0 || sy0 < 0 || sx0+1 >= srcW || sy0+1 >= srcH {
 				// Out of bounds — black pixel
 				continue
 			}
+			fx := srcX - float64(sx0)
+			fy := srcY - float64(sy0)
 
-			// Sample 4 corners
-			c00 := sampleRGBA(src, sx0, sy0)
-			c10 := sampleRGBA(src, sx0+1, sy0)
-			c01 := sampleRGBA(src, sx0, sy0+1)
-			c11 := sampleRGBA(src, sx0+1, sy0+1)
+			idx00 := (sy0-minY)*stride + (sx0-minX)*4
+			idx10 := idx00 + 4
+			idx01 := idx00 + stride
+			idx11 := idx01 + 4
 
-			// Interpolate
-			r := bilinear(float64(c00.R), float64(c10.R), float64(c01.R), float64(c11.R), fx, fy)
-			g := bilinear(float64(c00.G), float64(c10.G), float64(c01.G), float64(c11.G), fx, fy)
-			b := bilinear(float64(c00.B), float64(c10.B), float64(c01.B), float64(c11.B), fx, fy)
+			r := bilinear(float64(pix[idx00]), float64(pix[idx10]), float64(pix[idx01]), float64(pix[idx11]), fx, fy)
+			g := bilinear(float64(pix[idx00+1]), float64(pix[idx10+1]), float64(pix[idx01+1]), float64(pix[idx11+1]), fx, fy)
+			b := bilinear(float64(pix[idx00+2]), float64(pix[idx10+2]), float64(pix[idx01+2]), float64(pix[idx11+2]), fx, fy)
 
-			dst.SetRGBA(x, y, color.RGBA{
-				R: uint8(clamp(r, 0, 255)),
-				G: uint8(clamp(g, 0, 255)),
-				B: uint8(clamp(b, 0, 255)),
-				A: 255,
-			})
+			off := x * 4
+			outRow[off] = uint8(clamp(r, 0, 255))
+			outRow[off+1] = uint8(clamp(g, 0, 255))
+			outRow[off+2] = uint8(clamp(b, 0, 255))
+			outRow[off+3] = 255
 		}
 	}
-
 	return dst
-}
-
-func sampleRGBA(img *image.RGBA, x, y int) color.RGBA {
-	bounds := img.Bounds()
-	idx := (y-bounds.Min.Y)*img.Stride + (x-bounds.Min.X)*4
-	if idx < 0 || idx+3 >= len(img.Pix) {
-		return color.RGBA{}
-	}
-	return color.RGBA{
-		R: img.Pix[idx],
-		G: img.Pix[idx+1],
-		B: img.Pix[idx+2],
-		A: img.Pix[idx+3],
-	}
 }
 
 func bilinear(c00, c10, c01, c11, fx, fy float64) float64 {

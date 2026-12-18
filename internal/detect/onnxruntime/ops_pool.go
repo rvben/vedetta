@@ -82,6 +82,94 @@ func opMaxPool(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 		negInf := float32(math.Inf(-1))
 		hmax := getTensorData(H * outW)
 		defer putTensorData(hmax)
+		if kH == 5 && kW == 5 && padTop == 2 && padLeft == 2 && padBottom == 2 && padRight == 2 &&
+			outH == H && outW == W && H >= 5 && W >= 5 {
+			for n := range N {
+				for c := range C {
+					inBase := (n*C + c) * H * W
+					outBase := (n*C + c) * outH * outW
+					for iy := 0; iy < H; iy++ {
+						row := x.Data[inBase+iy*W : inBase+(iy+1)*W]
+						hrow := hmax[iy*W : (iy+1)*W]
+						for _, ox := range [4]int{0, 1, W - 2, W - 1} {
+							m := negInf
+							x0 := ox - 2
+							for k := max(0, -x0); k < min(5, W-x0); k++ {
+								if v := row[x0+k]; v > m {
+									m = v
+								}
+							}
+							hrow[ox] = m
+						}
+						for ox := 2; ox+2 < W; ox++ {
+							m := negInf
+							if v := row[ox-2]; v > m {
+								m = v
+							}
+							if v := row[ox-1]; v > m {
+								m = v
+							}
+							if v := row[ox]; v > m {
+								m = v
+							}
+							if v := row[ox+1]; v > m {
+								m = v
+							}
+							if v := row[ox+2]; v > m {
+								m = v
+							}
+							hrow[ox] = m
+						}
+					}
+					for _, oh := range [4]int{0, 1, H - 2, H - 1} {
+						dstRow := output.Data[outBase+oh*W : outBase+(oh+1)*W]
+						for i := range dstRow {
+							dstRow[i] = negInf
+						}
+						for kh := 0; kh < 5; kh++ {
+							iy := oh - 2 + kh
+							if iy < 0 || iy >= H {
+								continue
+							}
+							hrow := hmax[iy*W : (iy+1)*W]
+							for i, v := range hrow {
+								if v > dstRow[i] {
+									dstRow[i] = v
+								}
+							}
+						}
+					}
+					for oh := 2; oh+2 < H; oh++ {
+						r0 := hmax[(oh-2)*W : (oh-1)*W]
+						r1 := hmax[(oh-1)*W : oh*W]
+						r2 := hmax[oh*W : (oh+1)*W]
+						r3 := hmax[(oh+1)*W : (oh+2)*W]
+						r4 := hmax[(oh+2)*W : (oh+3)*W]
+						dstRow := output.Data[outBase+oh*W : outBase+(oh+1)*W]
+						for i := range dstRow {
+							m := negInf
+							if v := r0[i]; v > m {
+								m = v
+							}
+							if v := r1[i]; v > m {
+								m = v
+							}
+							if v := r2[i]; v > m {
+								m = v
+							}
+							if v := r3[i]; v > m {
+								m = v
+							}
+							if v := r4[i]; v > m {
+								m = v
+							}
+							dstRow[i] = m
+						}
+					}
+				}
+			}
+			return []*Tensor{output}, nil
+		}
 		for n := range N {
 			for c := range C {
 				inBase := (n*C + c) * H * W

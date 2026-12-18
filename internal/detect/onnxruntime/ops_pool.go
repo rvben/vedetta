@@ -75,7 +75,61 @@ func opMaxPool(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 	noPad := padTop == 0 && padLeft == 0 && padBottom == 0 && padRight == 0
 	noDil := dilH == 1 && dilW == 1
 
-	if noPad && noDil && ceilMode == 0 && kH == 2 && kW == 2 && strideH == 2 && strideW == 2 {
+	if noDil && ceilMode == 0 && strideH == 1 && strideW == 1 && H > 0 && W > 0 && outH > 0 && outW > 0 {
+		// Separable max pool: horizontal max into a row buffer, then vertical
+		// max over those rows. O(kH+kW) comparisons per output instead of
+		// O(kH*kW), with the same max semantics and padded regions as -Inf.
+		negInf := float32(math.Inf(-1))
+		hmax := getTensorData(H * outW)
+		defer putTensorData(hmax)
+		for n := range N {
+			for c := range C {
+				inBase := (n*C + c) * H * W
+				outBase := (n*C + c) * outH * outW
+
+				for iy := 0; iy < H; iy++ {
+					hrow := hmax[iy*outW : (iy+1)*outW]
+					for i := range hrow {
+						hrow[i] = negInf
+					}
+					rowBase := inBase + iy*W
+					for kw := 0; kw < kW; kw++ {
+						oxStart := max(0, padLeft-kw)
+						oxEnd := min(outW, W+padLeft-kw)
+						if oxStart >= oxEnd {
+							continue
+						}
+						src := x.Data[rowBase+oxStart-padLeft+kw : rowBase+oxEnd-padLeft+kw]
+						dst := hrow[oxStart:oxEnd]
+						for i, v := range src {
+							if v > dst[i] {
+								dst[i] = v
+							}
+						}
+					}
+				}
+
+				for oh := 0; oh < outH; oh++ {
+					dstRow := output.Data[outBase+oh*outW : outBase+(oh+1)*outW]
+					for i := range dstRow {
+						dstRow[i] = negInf
+					}
+					for kh := 0; kh < kH; kh++ {
+						iy := oh - padTop + kh
+						if iy < 0 || iy >= H {
+							continue
+						}
+						hrow := hmax[iy*outW : (iy+1)*outW]
+						for i, v := range hrow {
+							if v > dstRow[i] {
+								dstRow[i] = v
+							}
+						}
+					}
+				}
+			}
+		}
+	} else if noPad && noDil && ceilMode == 0 && kH == 2 && kW == 2 && strideH == 2 && strideW == 2 {
 		// Fast path for common 2×2 stride 2 max pool (no padding)
 		for n := range N {
 			for c := range C {

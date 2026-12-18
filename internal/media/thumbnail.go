@@ -143,10 +143,27 @@ func encodeJPEGThumbnail(img *image.YCbCr, targetWidth, quality int) ([]byte, er
 
 	out := image.NewYCbCr(image.Rect(0, 0, targetWidth, targetH), image.YCbCrSubsampleRatio420)
 	scalePlaneNearest(out.Y, out.YStride, img.Y, img.YStride, srcW, srcH, targetWidth, targetH)
-	srcCW, srcCH := (srcW+1)/2, (srcH+1)/2
+	// Match the JPEG encoder's 2x2 chroma subsampling: the old RGBA path
+	// converted each target pixel and let the encoder average four values per
+	// chroma block. Averaging the same four source chroma samples here keeps
+	// that smoothing and avoids losing within-block colour detail.
 	outCW, outCH := (targetWidth+1)/2, (targetH+1)/2
-	scalePlaneNearest(out.Cb, out.CStride, img.Cb, img.CStride, srcCW, srcCH, outCW, outCH)
-	scalePlaneNearest(out.Cr, out.CStride, img.Cr, img.CStride, srcCW, srcCH, outCW, outCH)
+	for cy := 0; cy < outCH; cy++ {
+		dy0 := cy * 2
+		dy1 := min(dy0+1, targetH-1)
+		row0 := (dy0 * srcH / targetH / 2) * img.CStride
+		row1 := (dy1 * srcH / targetH / 2) * img.CStride
+		for cx := 0; cx < outCW; cx++ {
+			dx0 := cx * 2
+			dx1 := min(dx0+1, targetWidth-1)
+			col0 := (dx0 * srcW / targetWidth) / 2
+			col1 := (dx1 * srcW / targetWidth) / 2
+			cb := int(img.Cb[row0+col0]) + int(img.Cb[row0+col1]) + int(img.Cb[row1+col0]) + int(img.Cb[row1+col1])
+			cr := int(img.Cr[row0+col0]) + int(img.Cr[row0+col1]) + int(img.Cr[row1+col0]) + int(img.Cr[row1+col1])
+			out.Cb[cy*out.CStride+cx] = byte((cb + 2) >> 2)
+			out.Cr[cy*out.CStride+cx] = byte((cr + 2) >> 2)
+		}
+	}
 
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: quality}); err != nil {

@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.3](https://github.com/rvben/vedetta/compare/v0.9.2...v0.9.3) - 2026-12-18
+
+### Added
+
+- **webrtc**: play AAC camera audio in the WebRTC live view ([6e64366](https://github.com/rvben/vedetta/commit/6e64366b8bab574b82241ddd13e4d721ed5b6512))
+- **zones**: set each zone's presence enter delay ([f7af1c1](https://github.com/rvben/vedetta/commit/f7af1c19419b33ec8a81f63f2439c3062ff6531c))
+- **rtsp**: log handshake and first video packet timings ([00c8070](https://github.com/rvben/vedetta/commit/00c807055a2bdcb3ff787f11c22be7b401502b39))
+- **recording**: resume promptly after stalls and report per-camera video progress ([9b07b0b](https://github.com/rvben/vedetta/commit/9b07b0b4a07697f4615aa21b233812c8f4ed7633))
+
+### Fixed
+
+- **api**: answer a zone without labels with an empty list ([47f5f92](https://github.com/rvben/vedetta/commit/47f5f922047f1b64e8c3c1db17197749110c7df6))
+- **api**: answer a created zone with its stored ID ([fae4474](https://github.com/rvben/vedetta/commit/fae4474cb488195234674454b44296bf953cdd0a))
+- **detect**: return inference buffers after their last reader ([bd5805e](https://github.com/rvben/vedetta/commit/bd5805eec8ae69ef9c397c1f29020b2d1ce0ab3f))
+- **web**: keep WebRTC live when the first frame callback is delayed ([56ad466](https://github.com/rvben/vedetta/commit/56ad46618a8a12c1a28b89b66aac34ded8c3ab6f))
+- **web**: keep tile sizing disabled until Firefox finishes loading the dashboard ([6f37dfe](https://github.com/rvben/vedetta/commit/6f37dfef2b15355534e7cdd702e22b4210ef3857))
+- **rtsp**: retry promptly after losing an established video stream ([195f51a](https://github.com/rvben/vedetta/commit/195f51ae26d16368b69dad58946f0b825a878008))
+- **stream**: start recording and live video sooner and reuse audio buffers ([7cfcba2](https://github.com/rvben/vedetta/commit/7cfcba2f15e6c0119bf83d21b2bfee30e08d325f))
+- **api**: keep expected startup probes out of the error log ([76e04ba](https://github.com/rvben/vedetta/commit/76e04ba2581cfa0360364e504ae046d6abb5aaba))
+- **deploy**: shorten recording interruptions during macOS upgrades ([e92b362](https://github.com/rvben/vedetta/commit/e92b362551417e4dcd4e5cf49f29beac6a99323f))
+- **stream**: show motion during HLS startup and recover cleanly on reconnect ([23be375](https://github.com/rvben/vedetta/commit/23be375ea7196d363eecdcc817900379ef5c658e))
+- **rtsp**: buffer a full high-resolution keyframe during republishing ([0852d3a](https://github.com/rvben/vedetta/commit/0852d3ab41a6dbd9f9065d496390caf61d2e5eac))
+- **stream**: keep moving WebRTC video live and reuse cached HLS keyframes ([40c2c71](https://github.com/rvben/vedetta/commit/40c2c71749528782238ab3e132032475a545d906))
+
+### Performance
+
+- **camera**: decode a doorbell main-stream frame only for a person in view ([6dba90d](https://github.com/rvben/vedetta/commit/6dba90d7b482cd1626145abc307c9fc4d5e813d9))
+- **recording**: write each fragment in one call ([ebb4862](https://github.com/rvben/vedetta/commit/ebb4862f50a104a51447fe438c208abe3bcf28fe))
+- **detect**: release model files once they are loaded ([0e6180b](https://github.com/rvben/vedetta/commit/0e6180b8f7d685bfde7ed21d0909004d684b4434))
+- **rtsp**: start queued streams as soon as video arrives ([31e5919](https://github.com/rvben/vedetta/commit/31e5919771b614553eeee8f0c8bafe2966e18a87))
+- **media**: index recordings as they are written and scan older files in pairs ([0989bc9](https://github.com/rvben/vedetta/commit/0989bc92c5358f5b5e128a64de9ddf1ff47d4b9d))
+- **media**: batch recording index reads and skip throttled picture copies ([229e47c](https://github.com/rvben/vedetta/commit/229e47c1c14739bcefbc30c7d92a27c0e6dbacd3))
+
 ## [0.9.2](https://github.com/rvben/vedetta/compare/v0.9.1...v0.9.2) - 2026-12-14
 
 ### Added

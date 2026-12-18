@@ -74,3 +74,17 @@ func TestUpsamplerRejectsSpectralImagesAndPreservesSpeech(t *testing.T) {
 		t.Fatal("first interpolation image exceeds -40 dB")
 	}
 }
+
+func BenchmarkUpsamplerAppendG711(b *testing.B) {
+	payload := make([]byte, 160)
+	for i := range payload {
+		payload[i] = byte(i * 13)
+	}
+	r := NewUpsampler(6)
+	dst := make([]int16, 0, 4096)
+	b.ReportAllocs()
+	for b.Loop() {
+		dst = r.AppendG711(dst[:0], payload, false)
+	}
+	_ = dst
+}

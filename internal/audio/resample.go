@@ -10,20 +10,21 @@ import (
 // of lookahead across calls; RTP packet boundaries never become audio edges.
 // Flush supplies only the lookahead, preserving exactly N*factor output samples.
 type Upsampler struct {
-	factor       int
-	coefficients [][64]float64
-	history      [128]float64
-	input        int64
-	flushed      bool
+	factor  int
+	coeffT  [64][6]float64 // transposed: coeffT[tap][phase]
+	history [128]float64
+	input   int64
+	flushed bool
 }
 
 func NewUpsampler(factor int) *Upsampler {
 	if factor < 1 || factor > 6 {
 		panic("audio upsample factor must be 1..6")
 	}
-	r := &Upsampler{factor: factor, coefficients: make([][64]float64, factor)}
+	r := &Upsampler{factor: factor}
+	var raw [6][64]float64
+	var sums [6]float64
 	for phase := range factor {
-		var sum float64
 		for tap := range 64 {
 			x := float64(tap-31) - float64(phase)/float64(factor)
 			v := 0.94
@@ -31,11 +32,13 @@ func NewUpsampler(factor int) *Upsampler {
 				v = math.Sin(math.Pi*0.94*x) / (math.Pi * x)
 			}
 			window := 0.42 - 0.5*math.Cos(2*math.Pi*float64(tap)/63) + 0.08*math.Cos(4*math.Pi*float64(tap)/63)
-			r.coefficients[phase][tap] = v * window
-			sum += v * window
+			raw[phase][tap] = v * window
+			sums[phase] += v * window
 		}
+	}
+	for phase := range factor {
 		for tap := range 64 {
-			r.coefficients[phase][tap] /= sum
+			r.coeffT[tap][phase] = raw[phase][tap] / sums[phase]
 		}
 	}
 	return r
@@ -82,16 +85,36 @@ func (r *Upsampler) appendSample(out []int16, sample int16) []int16 {
 		return out
 	}
 	window := r.history[pos+1 : pos+65]
-	for phase := range r.coefficients {
-		var value float64
-		for tap, coefficient := range &r.coefficients[phase] {
-			value += window[tap] * coefficient
+	if r.factor == 6 {
+		var s0, s1, s2, s3, s4, s5 float64
+		for tap, x := range window {
+			c := &r.coeffT[tap]
+			s0 += x * c[0]
+			s1 += x * c[1]
+			s2 += x * c[2]
+			s3 += x * c[3]
+			s4 += x * c[4]
+			s5 += x * c[5]
 		}
-		value = math.Round(value)
-		value = math.Max(-32768, math.Min(32767, value))
-		out = append(out, int16(value))
+		return append(out, clamp16(s0), clamp16(s1), clamp16(s2), clamp16(s3), clamp16(s4), clamp16(s5))
+	}
+	var sums [6]float64
+	for tap, x := range window {
+		c := &r.coeffT[tap]
+		for phase := range r.factor {
+			sums[phase] += x * c[phase]
+		}
+	}
+	for phase := range r.factor {
+		out = append(out, clamp16(sums[phase]))
 	}
 	return out
+}
+
+func clamp16(value float64) int16 {
+	value = math.Round(value)
+	value = math.Max(-32768, math.Min(32767, value))
+	return int16(value)
 }
 
 func (r *Upsampler) Flush() []int16 {

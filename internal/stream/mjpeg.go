@@ -154,14 +154,13 @@ func rgb24ToRGBA(src, dst []byte, n int) {
 	for ; i+3 < n; i += 4 {
 		si := i * 3
 		di := i * 4
-		v0 := uint32(src[si]) | uint32(src[si+1])<<8 | uint32(src[si+2])<<16 | 0xff000000
-		v1 := uint32(src[si+3]) | uint32(src[si+4])<<8 | uint32(src[si+5])<<16 | 0xff000000
-		v2 := uint32(src[si+6]) | uint32(src[si+7])<<8 | uint32(src[si+8])<<16 | 0xff000000
-		v3 := uint32(src[si+9]) | uint32(src[si+10])<<8 | uint32(src[si+11])<<16 | 0xff000000
-		binary.LittleEndian.PutUint32(dst[di:], v0)
-		binary.LittleEndian.PutUint32(dst[di+4:], v1)
-		binary.LittleEndian.PutUint32(dst[di+8:], v2)
-		binary.LittleEndian.PutUint32(dst[di+12:], v3)
+		w0 := binary.LittleEndian.Uint32(src[si : si+4])
+		w1 := binary.LittleEndian.Uint32(src[si+4 : si+8])
+		w2 := binary.LittleEndian.Uint32(src[si+8 : si+12])
+		binary.LittleEndian.PutUint32(dst[di:], (w0&0x00ffffff)|0xff000000)
+		binary.LittleEndian.PutUint32(dst[di+4:], (w0>>24)|((w1&0xffff)<<8)|0xff000000)
+		binary.LittleEndian.PutUint32(dst[di+8:], (w1>>16)|((w2&0xff)<<16)|0xff000000)
+		binary.LittleEndian.PutUint32(dst[di+12:], (w2>>8)|0xff000000)
 	}
 	for ; i < n; i++ {
 		si := i * 3

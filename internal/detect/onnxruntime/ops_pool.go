@@ -95,30 +95,15 @@ func opMaxPool(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 							m := negInf
 							x0 := ox - 2
 							for k := max(0, -x0); k < min(5, W-x0); k++ {
-								if v := row[x0+k]; v > m {
-									m = v
-								}
+								m = max(m, row[x0+k])
 							}
 							hrow[ox] = m
 						}
 						for ox := 2; ox+2 < W; ox++ {
-							m := negInf
-							if v := row[ox-2]; v > m {
-								m = v
-							}
-							if v := row[ox-1]; v > m {
-								m = v
-							}
-							if v := row[ox]; v > m {
-								m = v
-							}
-							if v := row[ox+1]; v > m {
-								m = v
-							}
-							if v := row[ox+2]; v > m {
-								m = v
-							}
-							hrow[ox] = m
+							m := max(row[ox-2], row[ox-1])
+							m = max(m, row[ox])
+							m = max(m, row[ox+1])
+							hrow[ox] = max(m, row[ox+2])
 						}
 					}
 					for _, oh := range [4]int{0, 1, H - 2, H - 1} {
@@ -133,9 +118,7 @@ func opMaxPool(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 							}
 							hrow := hmax[iy*W : (iy+1)*W]
 							for i, v := range hrow {
-								if v > dstRow[i] {
-									dstRow[i] = v
-								}
+								dstRow[i] = max(dstRow[i], v)
 							}
 						}
 					}
@@ -147,23 +130,10 @@ func opMaxPool(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 						r4 := hmax[(oh+2)*W : (oh+3)*W]
 						dstRow := output.Data[outBase+oh*W : outBase+(oh+1)*W]
 						for i := range dstRow {
-							m := negInf
-							if v := r0[i]; v > m {
-								m = v
-							}
-							if v := r1[i]; v > m {
-								m = v
-							}
-							if v := r2[i]; v > m {
-								m = v
-							}
-							if v := r3[i]; v > m {
-								m = v
-							}
-							if v := r4[i]; v > m {
-								m = v
-							}
-							dstRow[i] = m
+							m := max(r0[i], r1[i])
+							m = max(m, r2[i])
+							m = max(m, r3[i])
+							dstRow[i] = max(m, r4[i])
 						}
 					}
 				}
@@ -190,9 +160,7 @@ func opMaxPool(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 						src := x.Data[rowBase+oxStart-padLeft+kw : rowBase+oxEnd-padLeft+kw]
 						dst := hrow[oxStart:oxEnd]
 						for i, v := range src {
-							if v > dst[i] {
-								dst[i] = v
-							}
+							dst[i] = max(dst[i], v)
 						}
 					}
 				}
@@ -209,9 +177,7 @@ func opMaxPool(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 						}
 						hrow := hmax[iy*outW : (iy+1)*outW]
 						for i, v := range hrow {
-							if v > dstRow[i] {
-								dstRow[i] = v
-							}
+							dstRow[i] = max(dstRow[i], v)
 						}
 					}
 				}
@@ -233,17 +199,7 @@ func opMaxPool(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 						v1 := x.Data[r0+iw+1]
 						v2 := x.Data[r1+iw]
 						v3 := x.Data[r1+iw+1]
-						m := v0
-						if v1 > m {
-							m = v1
-						}
-						if v2 > m {
-							m = v2
-						}
-						if v3 > m {
-							m = v3
-						}
-						output.Data[outBase+oh*outW+ow] = m
+						output.Data[outBase+oh*outW+ow] = max(max(v0, v1), max(v2, v3))
 					}
 				}
 			}

@@ -233,9 +233,7 @@ func opSoftmax(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 			dst := out.Data[base : base+axisSize]
 			maxVal := float32(math.Inf(-1))
 			for _, v := range src {
-				if v > maxVal {
-					maxVal = v
-				}
+				maxVal = max(maxVal, v)
 			}
 			sum := float32(0)
 			for i, v := range src {
@@ -271,9 +269,7 @@ func opSoftmax(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 				off := outerBase + a*innerSize + start
 				row := x.Data[off : off+n]
 				for i, v := range row {
-					if v > maxs[i] {
-						maxs[i] = v
-					}
+					maxs[i] = max(maxs[i], v)
 				}
 			}
 

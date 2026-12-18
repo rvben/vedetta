@@ -3,6 +3,7 @@ package cry
 import (
 	"math"
 	"math/cmplx"
+	"sync"
 )
 
 // frontend holds what the feature extraction derives once from a bundle's
@@ -10,9 +11,12 @@ import (
 // it contributes to. A mel filterbank is triangular, so a bin feeds only a few
 // neighbouring bands and the rest of its row is zero.
 type frontend struct {
-	hann   [400]float64
-	melLow [257]uint8 // first band with a non-zero weight for the bin
-	melEnd [257]uint8 // one past the last such band; equal to melLow when none
+	hann     [400]float64
+	melLow   [257]uint8 // first band with a non-zero weight for the bin
+	melEnd   [257]uint8 // one past the last such band; equal to melLow when none
+	resample []float32
+	mel64    []float64
+	fft      *fftPlan
 }
 
 func newFrontend(meta manifest) frontend {
@@ -20,6 +24,15 @@ func newFrontend(meta manifest) frontend {
 	for i := range f.hann {
 		f.hann[i] = .5 - .5*math.Cos(2*math.Pi*float64(i)/400)
 	}
+	f.resample = make([]float32, len(meta.Resample))
+	for i, v := range meta.Resample {
+		f.resample[i] = float32(v)
+	}
+	f.mel64 = make([]float64, len(meta.Mel))
+	for i, v := range meta.Mel {
+		f.mel64[i] = float64(v)
+	}
+	f.fft = fftPlanFor(512)
 	for bin := range f.melLow {
 		row := meta.Mel[bin*64 : (bin+1)*64]
 		for band, weight := range row {
@@ -42,8 +55,13 @@ func (m *Model) features(pcm []int16) [][]float32 {
 	// Upsampling by two interleaves zeros with the samples, so only every other
 	// filter tap meets a sample: output n takes the taps j of n's parity, where
 	// tap j reads pcm[(n+20-j)/2].
+	f := &m.frontend
+	normalized := make([]float32, len(pcm))
+	for i, v := range pcm {
+		normalized[i] = float32(v) / 32768
+	}
 	wave := make([]float64, len(pcm)*2)
-	taps := m.manifest.Resample
+	taps := f.resample
 	for n := range wave {
 		var sample float32
 		first := n & 1
@@ -52,7 +70,7 @@ func (m *Model) features(pcm []int16) [][]float32 {
 		}
 		last := min(n+20, len(taps)-1)
 		for j := first; j <= last; j += 2 {
-			sample += float32(pcm[(n+20-j)/2]) / 32768 * float32(taps[j])
+			sample += normalized[(n+20-j)/2] * taps[j]
 		}
 		wave[n] = float64(sample)
 	}
@@ -62,20 +80,20 @@ func (m *Model) features(pcm []int16) [][]float32 {
 	copy(padded, wave)
 	frames := (len(padded)-400)/160 + 1
 	mel := make([]float32, frames*64)
-	f := &m.frontend
+	var bins [512]complex128
 	for frame := range frames {
-		var bins [512]complex128
 		window := padded[frame*160:][:len(f.hann)]
 		for i, h := range f.hann {
 			bins[i] = complex(window[i]*h, 0)
 		}
-		fft(bins[:])
+		clear(bins[len(f.hann):])
+		f.fft.transform(bins[:])
 		var sums [64]float64
 		for bin := 0; bin <= 256; bin++ {
 			magnitude := cmplx.Abs(bins[bin])
-			weights := m.manifest.Mel[bin*64 : (bin+1)*64]
+			weights := f.mel64[bin*64 : (bin+1)*64]
 			for band := int(f.melLow[bin]); band < int(f.melEnd[bin]); band++ {
-				sums[band] += magnitude * float64(weights[band])
+				sums[band] += magnitude * weights[band]
 			}
 		}
 		for band, v := range sums {
@@ -89,26 +107,72 @@ func (m *Model) features(pcm []int16) [][]float32 {
 	return patches
 }
 
+// fft applies an in-place radix-2 FFT using a cached plan for its length.
 func fft(a []complex128) {
-	for i, j := 1, 0; i < len(a); i++ {
-		bit := len(a) >> 1
+	fftPlanFor(len(a)).transform(a)
+}
+
+type fftSwap struct{ i, j int }
+
+type fftStage struct {
+	size int
+	tw   []complex128
+}
+
+type fftPlan struct {
+	swaps  []fftSwap
+	stages []fftStage
+}
+
+var fftPlanCache sync.Map // int -> *fftPlan
+
+func fftPlanFor(n int) *fftPlan {
+	if p, ok := fftPlanCache.Load(n); ok {
+		return p.(*fftPlan)
+	}
+	p := newFFTPlan(n)
+	actual, _ := fftPlanCache.LoadOrStore(n, p)
+	return actual.(*fftPlan)
+}
+
+func newFFTPlan(n int) *fftPlan {
+	p := &fftPlan{}
+	for i, j := 1, 0; i < n; i++ {
+		bit := n >> 1
 		for ; j&bit != 0; bit >>= 1 {
 			j ^= bit
 		}
 		j ^= bit
 		if i < j {
-			a[i], a[j] = a[j], a[i]
+			p.swaps = append(p.swaps, fftSwap{i, j})
 		}
 	}
-	for size := 2; size <= len(a); size *= 2 {
+	for size := 2; size <= n; size *= 2 {
 		step := cmplx.Exp(complex(0, -2*math.Pi/float64(size)))
+		tw := make([]complex128, size/2)
+		w := complex(1, 0)
+		for j := range tw {
+			tw[j] = w
+			w *= step
+		}
+		p.stages = append(p.stages, fftStage{size: size, tw: tw})
+	}
+	return p
+}
+
+func (p *fftPlan) transform(a []complex128) {
+	for _, s := range p.swaps {
+		a[s.i], a[s.j] = a[s.j], a[s.i]
+	}
+	for _, stage := range p.stages {
+		size := stage.size
+		half := size / 2
 		for base := 0; base < len(a); base += size {
-			w := complex(1, 0)
-			for j := 0; j < size/2; j++ {
-				u, v := a[base+j], a[base+j+size/2]*w
+			for j, w := range stage.tw {
+				u := a[base+j]
+				v := a[base+j+half] * w
 				a[base+j] = u + v
-				a[base+j+size/2] = u - v
-				w *= step
+				a[base+j+half] = u - v
 			}
 		}
 	}

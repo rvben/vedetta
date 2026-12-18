@@ -1,7 +1,9 @@
 package aac
 
 import (
+	"encoding/binary"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
@@ -21,21 +23,14 @@ func level(pcm []int16, rate int, freq float64) float64 {
 
 func TestDecoderReturnsMonoAudio(t *testing.T) {
 	ensureFDKForTest(t)
-	const aotHE = 5
 	for _, tc := range []struct {
 		name     string
-		aot      uint32
 		rate     int
 		channels int
 		config   mpeg4audio.AudioSpecificConfig
-		frame    int
 	}{
-		{"mono", fdkAOTAACLC, 16000, 1, mpeg4audio.AudioSpecificConfig{Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 16000, ChannelConfig: 1}, 1024},
-		{"stereo", fdkAOTAACLC, 44100, 2, mpeg4audio.AudioSpecificConfig{Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 44100, ChannelConfig: 2}, 1024},
-		{"spectral band replication", aotHE, 48000, 1, mpeg4audio.AudioSpecificConfig{
-			Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 24000, ChannelConfig: 1,
-			ExtensionType: mpeg4audio.ObjectTypeSBR, ExtensionSampleRate: 48000,
-		}, 2048},
+		{"mono", 16000, 1, mpeg4audio.AudioSpecificConfig{Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 16000, ChannelConfig: 1}},
+		{"stereo", 44100, 2, mpeg4audio.AudioSpecificConfig{Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 44100, ChannelConfig: 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var enc fdkAACEncoder
@@ -45,7 +40,7 @@ func TestDecoderReturnsMonoAudio(t *testing.T) {
 			defer enc.Close()
 			enc.out = make([]byte, 8192)
 			for _, kv := range [][2]uint32{
-				{fdkParamAOT, tc.aot}, {fdkParamSampleRate, uint32(tc.rate)},
+				{fdkParamAOT, fdkAOTAACLC}, {fdkParamSampleRate, uint32(tc.rate)},
 				{fdkParamChannelMode, uint32(tc.channels)}, {fdkParamBitrate, 48000}, {fdkParamTransmux, fdkTTMP4Raw},
 			} {
 				if rc := fdkAacEncoderSetParam(enc.handle, kv[0], kv[1]); rc != fdkAACEncOK {
@@ -64,34 +59,66 @@ func TestDecoderReturnsMonoAudio(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			asc, err := tc.config.Marshal()
-			if err != nil {
-				t.Fatal(err)
-			}
-			dec, err := NewDecoder(asc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer dec.Close()
-			var got []int16
-			for i, au := range aus {
-				out, rate, err := dec.Decode(au)
-				if err != nil {
-					t.Fatalf("access unit %d: %v", i, err)
-				}
-				if rate != tc.rate || len(out) != tc.frame {
-					t.Fatalf("access unit %d: %d samples at %d Hz, want %d at %d Hz", i, len(out), rate, tc.frame, tc.rate)
-				}
-				got = append(got, out...)
-			}
-			got = got[len(got)/2:]
-			if l := level(got, tc.rate, 1000); l < 0.4 || l > 0.6 {
-				t.Errorf("1 kHz level %.3f, want about 0.49", l)
-			}
-			if l := level(got, tc.rate, 3000); l > 0.02 {
-				t.Errorf("unexpected 3 kHz level %.3f", l)
-			}
+			decodeTone(t, tc.config, aus, map[int]int{tc.rate: 1024})
 		})
+	}
+}
+
+// Distributions such as Ubuntu and Fedora ship a build of the library without
+// spectral band replication. It decodes the core of an HE-AAC stream at half
+// the rate, which must still be the same sound.
+func TestDecoderPlaysHEAACWithEitherLibraryBuild(t *testing.T) {
+	ensureFDKForTest(t)
+	// One second of a 1 kHz tone at half of full scale, encoded by a full build
+	// as mono HE-AAC at 48 kHz. Each access unit follows its 16-bit length.
+	data, err := os.ReadFile("testdata/he-aac-1khz.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aus [][]byte
+	for len(data) > 0 {
+		n := int(binary.BigEndian.Uint16(data))
+		aus = append(aus, data[2:2+n])
+		data = data[2+n:]
+	}
+	decodeTone(t, mpeg4audio.AudioSpecificConfig{
+		Type: mpeg4audio.ObjectTypeAACLC, SampleRate: 24000, ChannelConfig: 1,
+		ExtensionType: mpeg4audio.ObjectTypeSBR, ExtensionSampleRate: 48000,
+	}, aus, map[int]int{48000: 2048, 24000: 1024})
+}
+
+// decodeTone decodes aus and expects a clean 1 kHz tone at half of full scale.
+// frames maps each acceptable output rate to its samples per access unit.
+func decodeTone(t *testing.T, config mpeg4audio.AudioSpecificConfig, aus [][]byte, frames map[int]int) {
+	t.Helper()
+	asc, err := config.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := NewDecoder(asc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	var got []int16
+	rate := 0
+	for i, au := range aus {
+		out, r, err := dec.Decode(au)
+		if err != nil {
+			t.Fatalf("access unit %d: %v", i, err)
+		}
+		if len(out) == 0 || len(out) != frames[r] || i > 0 && r != rate {
+			t.Fatalf("access unit %d: %d samples at %d Hz, want one of %v", i, len(out), r, frames)
+		}
+		rate = r
+		got = append(got, out...)
+	}
+	got = got[len(got)/2:]
+	if l := level(got, rate, 1000); l < 0.4 || l > 0.6 {
+		t.Errorf("1 kHz level %.3f, want about 0.49", l)
+	}
+	if l := level(got, rate, 3000); l > 0.02 {
+		t.Errorf("unexpected 3 kHz level %.3f", l)
 	}
 }
 

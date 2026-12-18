@@ -210,10 +210,10 @@ func resizeNearest(x, out *Tensor, n, c, inH, inW, outH, outW int64, srcY, srcX 
 			inBase := (ni*c + ci) * inH * inW
 			outBase := (ni*c + ci) * outH * outW
 			for y := int64(0); y < outH; y++ {
-				row := inBase + srcY[y]*inW
+				src := x.Data[inBase+srcY[y]*inW : inBase+(srcY[y]+1)*inW]
 				dst := out.Data[outBase+y*outW : outBase+(y+1)*outW]
-				for xi := range dst {
-					dst[xi] = x.Data[row+srcX[xi]]
+				for xi, sx := range srcX {
+					dst[xi] = src[sx]
 				}
 			}
 		}

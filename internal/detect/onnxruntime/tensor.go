@@ -269,18 +269,87 @@ func (t *Tensor) Transpose(perm []int64) *Tensor {
 		newShape[i] = t.Shape[p]
 	}
 
-	oldStrides := t.Strides()
 	result := newTensorUninit(newShape)
-	newSize := int(tensorSize(newShape))
-
-	newStrides := make([]int64, ndim)
-	if ndim > 0 {
-		newStrides[ndim-1] = 1
-		for i := ndim - 2; i >= 0; i-- {
-			newStrides[i] = newStrides[i+1] * newShape[i+1]
+	if ndim <= 4 {
+		if ndim == 0 {
+			copy(result.Data, t.Data[:1])
+			return result
 		}
+		var oldS [4]int
+		oldS[ndim-1] = 1
+		for i := ndim - 2; i >= 0; i-- {
+			oldS[i] = oldS[i+1] * int(t.Shape[i+1])
+		}
+		src := t.Data
+		dst := result.Data
+		s0 := oldS[perm[0]]
+		d0 := int(newShape[0])
+		outIdx := 0
+		switch ndim {
+		case 1:
+			for i := 0; i < d0; i++ {
+				dst[outIdx] = src[i*s0]
+				outIdx++
+			}
+		case 2:
+			s1 := oldS[perm[1]]
+			d1 := int(newShape[1])
+			for i := 0; i < d0; i++ {
+				ib := i * s0
+				for j := 0; j < d1; j++ {
+					dst[outIdx] = src[ib+j*s1]
+					outIdx++
+				}
+			}
+		case 3:
+			s1 := oldS[perm[1]]
+			s2 := oldS[perm[2]]
+			d1 := int(newShape[1])
+			d2 := int(newShape[2])
+			for i := 0; i < d0; i++ {
+				ib := i * s0
+				for j := 0; j < d1; j++ {
+					is := ib + j*s1
+					for k := 0; k < d2; k++ {
+						dst[outIdx] = src[is]
+						is += s2
+						outIdx++
+					}
+				}
+			}
+		case 4:
+			s1 := oldS[perm[1]]
+			s2 := oldS[perm[2]]
+			s3 := oldS[perm[3]]
+			d1 := int(newShape[1])
+			d2 := int(newShape[2])
+			d3 := int(newShape[3])
+			for i := 0; i < d0; i++ {
+				ib := i * s0
+				for j := 0; j < d1; j++ {
+					ic := ib + j*s1
+					for k := 0; k < d2; k++ {
+						is := ic + k*s2
+						for l := 0; l < d3; l++ {
+							dst[outIdx] = src[is]
+							is += s3
+							outIdx++
+						}
+					}
+				}
+			}
+		}
+		return result
 	}
 
+	// Higher ranks fall back to the generic odometer.
+	oldStrides := t.Strides()
+	newSize := int(tensorSize(newShape))
+	newStrides := make([]int64, ndim)
+	newStrides[ndim-1] = 1
+	for i := ndim - 2; i >= 0; i-- {
+		newStrides[i] = newStrides[i+1] * newShape[i+1]
+	}
 	for i := range newSize {
 		remaining := int64(i)
 		oldIdx := int64(0)

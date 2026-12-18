@@ -136,28 +136,32 @@ func (oe *ObjectEmbedder) prepareInput(img *image.RGBA) []float32 {
 	srcW := float64(bounds.Dx())
 	srcH := float64(bounds.Dy())
 
-	channelStride := reidInputH * reidInputW
+	const channelStride = reidInputH * reidInputW
 
+	var xoffBuf [reidInputW]int32
+	xoff := xoffBuf[:reidInputW]
+	for x := range xoff {
+		srcX := int(float64(x) * srcW / float64(reidInputW))
+		if srcX >= bounds.Dx() {
+			srcX = bounds.Dx() - 1
+		}
+		xoff[x] = int32(srcX * 4)
+	}
 	for y := range reidInputH {
 		srcY := int(float64(y) * srcH / float64(reidInputH))
 		if srcY >= bounds.Dy() {
 			srcY = bounds.Dy() - 1
 		}
+		srcBase := srcY * img.Stride
+		dstBase := y * reidInputW
+		dstR := buf[dstBase : dstBase+reidInputW]
+		dstG := buf[channelStride+dstBase : channelStride+dstBase+reidInputW]
+		dstB := buf[2*channelStride+dstBase : 2*channelStride+dstBase+reidInputW]
 		for x := range reidInputW {
-			srcX := int(float64(x) * srcW / float64(reidInputW))
-			if srcX >= bounds.Dx() {
-				srcX = bounds.Dx() - 1
-			}
-
-			srcIdx := srcY*img.Stride + srcX*4
-			r := (float32(img.Pix[srcIdx+0])/255.0 - reidMean[0]) / reidStd[0]
-			g := (float32(img.Pix[srcIdx+1])/255.0 - reidMean[1]) / reidStd[1]
-			b := (float32(img.Pix[srcIdx+2])/255.0 - reidMean[2]) / reidStd[2]
-
-			dstIdx := y*reidInputW + x
-			buf[0*channelStride+dstIdx] = r
-			buf[1*channelStride+dstIdx] = g
-			buf[2*channelStride+dstIdx] = b
+			si := srcBase + int(xoff[x])
+			dstR[x] = (float32(img.Pix[si+0])/255.0 - reidMean[0]) / reidStd[0]
+			dstG[x] = (float32(img.Pix[si+1])/255.0 - reidMean[1]) / reidStd[1]
+			dstB[x] = (float32(img.Pix[si+2])/255.0 - reidMean[2]) / reidStd[2]
 		}
 	}
 

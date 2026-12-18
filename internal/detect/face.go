@@ -287,40 +287,37 @@ func (fr *FaceRecognizer) prepareSCRFDInput(img *image.RGBA) ([]float32, float64
 	padY := (scrfdInputSize - newH) / 2
 
 	// Fill with normalized zero: (0 - 127.5) / 128.0 ≈ -0.9961
-	fillVal := float32(-127.5 / 128.0)
-	for i := range buf {
-		buf[i] = fillVal
+	const channelStride = scrfdInputSize * scrfdInputSize
+	fillLetterboxPadding(buf, scrfdInputSize, newW, newH, padX, padY, float32(-127.5/128.0))
+
+	var xoffBuf [scrfdInputSize]int32
+	xoff := xoffBuf[:newW]
+	for x := range xoff {
+		srcX := int(float64(x) / scale)
+		if srcX >= bounds.Dx() {
+			srcX = bounds.Dx() - 1
+		}
+		// img may be a SubImage crop: its Pix is already re-sliced to
+		// start at bounds.Min and its Rect.Min equals bounds.Min, so the
+		// crop-local (srcX,srcY) indexes Pix directly. Adding bounds.Min
+		// here would double-count the origin and read past the slice.
+		xoff[x] = int32(srcX * 4)
 	}
-
-	channelStride := scrfdInputSize * scrfdInputSize
-
 	for y := range newH {
 		srcY := int(float64(y) / scale)
 		if srcY >= bounds.Dy() {
 			srcY = bounds.Dy() - 1
 		}
+		srcBase := srcY * img.Stride
+		dstBase := (y+padY)*scrfdInputSize + padX
+		dstR := buf[dstBase : dstBase+newW]
+		dstG := buf[channelStride+dstBase : channelStride+dstBase+newW]
+		dstB := buf[2*channelStride+dstBase : 2*channelStride+dstBase+newW]
 		for x := range newW {
-			srcX := int(float64(x) / scale)
-			if srcX >= bounds.Dx() {
-				srcX = bounds.Dx() - 1
-			}
-
-			// img may be a SubImage crop: its Pix is already re-sliced to
-			// start at bounds.Min and its Rect.Min equals bounds.Min, so the
-			// crop-local (srcX,srcY) indexes Pix directly. Adding bounds.Min
-			// here would double-count the origin and read past the slice.
-			srcIdx := srcY*img.Stride + srcX*4
-			r := (float32(img.Pix[srcIdx+0]) - 127.5) / 128.0
-			g := (float32(img.Pix[srcIdx+1]) - 127.5) / 128.0
-			b := (float32(img.Pix[srcIdx+2]) - 127.5) / 128.0
-
-			dstY := y + padY
-			dstX := x + padX
-			dstIdx := dstY*scrfdInputSize + dstX
-
-			buf[0*channelStride+dstIdx] = r
-			buf[1*channelStride+dstIdx] = g
-			buf[2*channelStride+dstIdx] = b
+			si := srcBase + int(xoff[x])
+			dstR[x] = (float32(img.Pix[si+0]) - 127.5) / 128.0
+			dstG[x] = (float32(img.Pix[si+1]) - 127.5) / 128.0
+			dstB[x] = (float32(img.Pix[si+2]) - 127.5) / 128.0
 		}
 	}
 

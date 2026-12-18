@@ -33,40 +33,37 @@ func prepareInputInto(buf []float32, img *image.RGBA) ([]float32, float64, float
 	scale := math.Min(float64(modelInputSize)/origW, float64(modelInputSize)/origH)
 	newW := int(origW * scale)
 	newH := int(origH * scale)
-
 	padX := (modelInputSize - newW) / 2
 	padY := (modelInputSize - newH) / 2
 
-	// Fill with gray (0.5) for letterbox padding.
-	for i := range buf {
-		buf[i] = 0.5
+	const channelStride = modelInputSize * modelInputSize
+	fillLetterboxPadding(buf, modelInputSize, newW, newH, padX, padY, 0.5)
+
+	var xoffBuf [modelInputSize]int32
+	xoff := xoffBuf[:newW]
+	for x := range xoff {
+		srcX := int(float64(x) / scale)
+		if srcX >= bounds.Dx() {
+			srcX = bounds.Dx() - 1
+		}
+		xoff[x] = int32(srcX * 4)
 	}
-
-	channelStride := modelInputSize * modelInputSize
-
+	srcRowBytes := bounds.Dx() * 4
 	for y := 0; y < newH; y++ {
 		srcY := int(float64(y) / scale)
 		if srcY >= bounds.Dy() {
 			srcY = bounds.Dy() - 1
 		}
-		for x := 0; x < newW; x++ {
-			srcX := int(float64(x) / scale)
-			if srcX >= bounds.Dx() {
-				srcX = bounds.Dx() - 1
-			}
-
-			srcIdx := (srcY*bounds.Dx() + srcX) * 4 // RGBA stride
-			r := float32(img.Pix[srcIdx+0]) / 255.0
-			g := float32(img.Pix[srcIdx+1]) / 255.0
-			b := float32(img.Pix[srcIdx+2]) / 255.0
-
-			dstY := y + padY
-			dstX := x + padX
-			dstIdx := dstY*modelInputSize + dstX
-
-			buf[0*channelStride+dstIdx] = r
-			buf[1*channelStride+dstIdx] = g
-			buf[2*channelStride+dstIdx] = b
+		srcBase := srcY * srcRowBytes
+		dstBase := (y+padY)*modelInputSize + padX
+		dstR := buf[dstBase : dstBase+newW]
+		dstG := buf[channelStride+dstBase : channelStride+dstBase+newW]
+		dstB := buf[2*channelStride+dstBase : 2*channelStride+dstBase+newW]
+		for x := range newW {
+			si := srcBase + int(xoff[x])
+			dstR[x] = float32(img.Pix[si]) / 255.0
+			dstG[x] = float32(img.Pix[si+1]) / 255.0
+			dstB[x] = float32(img.Pix[si+2]) / 255.0
 		}
 	}
 
@@ -82,41 +79,80 @@ func prepareInputFromRGB24Into(buf []float32, data []byte, w, h int) ([]float32,
 	scale := math.Min(float64(modelInputSize)/origW, float64(modelInputSize)/origH)
 	newW := int(origW * scale)
 	newH := int(origH * scale)
-
 	padX := (modelInputSize - newW) / 2
 	padY := (modelInputSize - newH) / 2
 
-	for i := range buf {
-		buf[i] = 0.5
+	const channelStride = modelInputSize * modelInputSize
+	fillLetterboxPadding(buf, modelInputSize, newW, newH, padX, padY, 0.5)
+
+	var xoffBuf [modelInputSize]int32
+	xoff := xoffBuf[:newW]
+	for x := range xoff {
+		srcX := int(float64(x) / scale)
+		if srcX >= w {
+			srcX = w - 1
+		}
+		xoff[x] = int32(srcX * 3)
 	}
-
-	channelStride := modelInputSize * modelInputSize
-
+	srcRowBytes := w * 3
 	for y := 0; y < newH; y++ {
 		srcY := int(float64(y) / scale)
 		if srcY >= h {
 			srcY = h - 1
 		}
-		for x := 0; x < newW; x++ {
-			srcX := int(float64(x) / scale)
-			if srcX >= w {
-				srcX = w - 1
-			}
-
-			srcIdx := (srcY*w + srcX) * 3 // RGB24 stride
-			r := float32(data[srcIdx+0]) / 255.0
-			g := float32(data[srcIdx+1]) / 255.0
-			b := float32(data[srcIdx+2]) / 255.0
-
-			dstIdx := (y+padY)*modelInputSize + (x + padX)
-
-			buf[0*channelStride+dstIdx] = r
-			buf[1*channelStride+dstIdx] = g
-			buf[2*channelStride+dstIdx] = b
+		srcBase := srcY * srcRowBytes
+		dstBase := (y+padY)*modelInputSize + padX
+		dstR := buf[dstBase : dstBase+newW]
+		dstG := buf[channelStride+dstBase : channelStride+dstBase+newW]
+		dstB := buf[2*channelStride+dstBase : 2*channelStride+dstBase+newW]
+		for x := range newW {
+			si := srcBase + int(xoff[x])
+			dstR[x] = float32(data[si]) / 255.0
+			dstG[x] = float32(data[si+1]) / 255.0
+			dstB[x] = float32(data[si+2]) / 255.0
 		}
 	}
 
 	return buf, scale, float64(padX), float64(padY)
+}
+
+// fillLetterboxPadding fills every tensor element outside the newW x newH
+// rectangle centred at (padX, padY) with v. The rectangle itself is written
+// by the caller, so its elements are never touched twice.
+func fillLetterboxPadding(buf []float32, stride, newW, newH, padX, padY int, v float32) {
+	channelStride := stride * stride
+	for c := range 3 {
+		base := c * channelStride
+		if padY > 0 {
+			fillFloat32(buf[base:base+padY*stride], v)
+		}
+		bottom := padY + newH
+		if bottom < stride {
+			fillFloat32(buf[base+bottom*stride:base+channelStride], v)
+		}
+	}
+	if padX == 0 && padX+newW == stride {
+		return
+	}
+	right := padX + newW
+	for y := padY; y < padY+newH; y++ {
+		rowStart := y * stride
+		for c := range 3 {
+			row := buf[c*channelStride+rowStart : c*channelStride+rowStart+stride]
+			if padX > 0 {
+				fillFloat32(row[:padX], v)
+			}
+			if right < stride {
+				fillFloat32(row[right:], v)
+			}
+		}
+	}
+}
+
+func fillFloat32(dst []float32, v float32) {
+	for i := range dst {
+		dst[i] = v
+	}
 }
 
 // processOutput extracts detections from the raw YOLOv8 output tensor.

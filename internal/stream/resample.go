@@ -53,18 +53,43 @@ func newResampler(from, to int) *resampler {
 func (r *resampler) process(in []int16) []int16 {
 	r.buf = append(r.buf, in...)
 	out := make([]int16, 0, len(in)*r.up/r.down+1)
-	for r.idx+len(r.filters[0]) <= len(r.buf) {
-		sum := 0.0
-		for k, c := range r.filters[r.phase] {
-			sum += c * float64(r.buf[r.idx+k])
+	if r.up == 6 && r.down == 1 && r.phase == 0 {
+		f := &r.filters
+		l := len(r.filters[0])
+		for r.idx+l <= len(r.buf) {
+			base := r.idx
+			var s0, s1, s2, s3, s4, s5 float64
+			for k := range l {
+				x := float64(r.buf[base+k])
+				s0 += (*f)[0][k] * x
+				s1 += (*f)[1][k] * x
+				s2 += (*f)[2][k] * x
+				s3 += (*f)[3][k] * x
+				s4 += (*f)[4][k] * x
+				s5 += (*f)[5][k] * x
+			}
+			out = append(out, quantizePCM(s0), quantizePCM(s1), quantizePCM(s2),
+				quantizePCM(s3), quantizePCM(s4), quantizePCM(s5))
+			r.idx++
 		}
-		out = append(out, int16(math.Round(max(math.MinInt16, min(math.MaxInt16, sum)))))
-		r.phase += r.down
-		r.idx += r.phase / r.up
-		r.phase %= r.up
+	} else {
+		for r.idx+len(r.filters[0]) <= len(r.buf) {
+			sum := 0.0
+			for k, c := range r.filters[r.phase] {
+				sum += c * float64(r.buf[r.idx+k])
+			}
+			out = append(out, quantizePCM(sum))
+			r.phase += r.down
+			r.idx += r.phase / r.up
+			r.phase %= r.up
+		}
 	}
 	used := min(r.idx, len(r.buf))
 	r.buf = r.buf[:copy(r.buf, r.buf[used:])]
 	r.idx -= used
 	return out
+}
+
+func quantizePCM(sum float64) int16 {
+	return int16(math.Round(max(math.MinInt16, min(math.MaxInt16, sum))))
 }

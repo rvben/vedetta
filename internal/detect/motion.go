@@ -127,20 +127,75 @@ func (m *MotionDetector) Detect(gray []byte, width, height int) []MotionRegion {
 	blurred := m.blurred[:pixels]
 	binary := m.binary[:pixels]
 	threshold := int32(m.threshold) << bgFracBits
+	alpha := m.bgAlpha
 	var totalFG int
-	for i, v := range blurred {
+	n := len(blurred)
+	i := 0
+	for ; i+3 < n; i += 4 {
+		{
+			idx := i + 0
+			v := blurred[idx]
+			level := bg[idx]
+			diff := int32(v)<<bgFracBits - level
+			sign := diff >> 31
+			magnitude := (diff ^ sign) - sign
+			fg := uint8(uint32(threshold-magnitude) >> 31)
+			binary[idx] = fg
+			totalFG += int(fg)
+			awayFromZero := int64(^sign) & (1<<bgFracBits - 1)
+			bg[idx] = level + int32((int64(diff)*alpha+awayFromZero)>>bgFracBits)
+		}
+		{
+			idx := i + 1
+			v := blurred[idx]
+			level := bg[idx]
+			diff := int32(v)<<bgFracBits - level
+			sign := diff >> 31
+			magnitude := (diff ^ sign) - sign
+			fg := uint8(uint32(threshold-magnitude) >> 31)
+			binary[idx] = fg
+			totalFG += int(fg)
+			awayFromZero := int64(^sign) & (1<<bgFracBits - 1)
+			bg[idx] = level + int32((int64(diff)*alpha+awayFromZero)>>bgFracBits)
+		}
+		{
+			idx := i + 2
+			v := blurred[idx]
+			level := bg[idx]
+			diff := int32(v)<<bgFracBits - level
+			sign := diff >> 31
+			magnitude := (diff ^ sign) - sign
+			fg := uint8(uint32(threshold-magnitude) >> 31)
+			binary[idx] = fg
+			totalFG += int(fg)
+			awayFromZero := int64(^sign) & (1<<bgFracBits - 1)
+			bg[idx] = level + int32((int64(diff)*alpha+awayFromZero)>>bgFracBits)
+		}
+		{
+			idx := i + 3
+			v := blurred[idx]
+			level := bg[idx]
+			diff := int32(v)<<bgFracBits - level
+			sign := diff >> 31
+			magnitude := (diff ^ sign) - sign
+			fg := uint8(uint32(threshold-magnitude) >> 31)
+			binary[idx] = fg
+			totalFG += int(fg)
+			awayFromZero := int64(^sign) & (1<<bgFracBits - 1)
+			bg[idx] = level + int32((int64(diff)*alpha+awayFromZero)>>bgFracBits)
+		}
+	}
+	for ; i < n; i++ {
+		v := blurred[i]
 		level := bg[i]
 		diff := int32(v)<<bgFracBits - level
 		sign := diff >> 31
 		magnitude := (diff ^ sign) - sign
-		// threshold-magnitude is negative exactly when the pixel is foreground.
 		fg := uint8(uint32(threshold-magnitude) >> 31)
 		binary[i] = fg
 		totalFG += int(fg)
-		// The step is rounded away from zero, so the background arrives at a
-		// level that holds instead of stopping a fraction short of it.
 		awayFromZero := int64(^sign) & (1<<bgFracBits - 1)
-		bg[i] = level + int32((int64(diff)*m.bgAlpha+awayFromZero)>>bgFracBits)
+		bg[i] = level + int32((int64(diff)*alpha+awayFromZero)>>bgFracBits)
 	}
 
 	m.lastCoverage = float64(totalFG) / float64(pixels)

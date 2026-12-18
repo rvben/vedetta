@@ -1,6 +1,8 @@
 package camera
 
 import (
+	"encoding/binary"
+
 	"context"
 	"fmt"
 	"image"
@@ -1351,13 +1353,23 @@ func rawToRGBA(data []byte, w, h int) *image.RGBA {
 	n := w * h
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	pix := img.Pix
-	for i := range n {
+	i := 0
+	for ; i+3 < n; i += 4 {
 		si := i * 3
 		di := i * 4
-		pix[di+0] = data[si+0]
-		pix[di+1] = data[si+1]
-		pix[di+2] = data[si+2]
-		pix[di+3] = 255
+		v0 := uint32(data[si]) | uint32(data[si+1])<<8 | uint32(data[si+2])<<16 | 0xff000000
+		v1 := uint32(data[si+3]) | uint32(data[si+4])<<8 | uint32(data[si+5])<<16 | 0xff000000
+		v2 := uint32(data[si+6]) | uint32(data[si+7])<<8 | uint32(data[si+8])<<16 | 0xff000000
+		v3 := uint32(data[si+9]) | uint32(data[si+10])<<8 | uint32(data[si+11])<<16 | 0xff000000
+		binary.LittleEndian.PutUint32(pix[di:], v0)
+		binary.LittleEndian.PutUint32(pix[di+4:], v1)
+		binary.LittleEndian.PutUint32(pix[di+8:], v2)
+		binary.LittleEndian.PutUint32(pix[di+12:], v3)
+	}
+	for ; i < n; i++ {
+		si := i * 3
+		v := uint32(data[si]) | uint32(data[si+1])<<8 | uint32(data[si+2])<<16 | 0xff000000
+		binary.LittleEndian.PutUint32(pix[i*4:], v)
 	}
 	return img
 }

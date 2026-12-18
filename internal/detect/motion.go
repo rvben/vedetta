@@ -199,11 +199,27 @@ func boxBlur3x3(src, dst []uint8, w, h int) {
 		out[0] = blurBorderPixel(src, w, h, 0, y)
 		out[w-1] = blurBorderPixel(src, w, h, w-1, y)
 		// Each column's three pixels are summed once and reused by the three
-		// output pixels that column contributes to.
-		left := uint32(above[0]) + uint32(row[0]) + uint32(below[0])
-		mid := uint32(above[1]) + uint32(row[1]) + uint32(below[1])
-		for x := 1; x < w-1; x++ {
-			right := uint32(above[x+1]) + uint32(row[x+1]) + uint32(below[x+1])
+		// output pixels that column contributes to. Four outputs per iteration
+		// give the scheduler independent loads and sums to overlap.
+		col := func(x int) uint32 {
+			return uint32(above[x]) + uint32(row[x]) + uint32(below[x])
+		}
+		left := col(0)
+		mid := col(1)
+		x := 1
+		for ; x+3 < w-1; x += 4 {
+			c2 := col(x + 1)
+			c3 := col(x + 2)
+			c4 := col(x + 3)
+			c5 := col(x + 4)
+			out[x] = uint8((left + mid + c2) / 9)
+			out[x+1] = uint8((mid + c2 + c3) / 9)
+			out[x+2] = uint8((c2 + c3 + c4) / 9)
+			out[x+3] = uint8((c3 + c4 + c5) / 9)
+			left, mid = c4, c5
+		}
+		for ; x < w-1; x++ {
+			right := col(x + 1)
 			out[x] = uint8((left + mid + right) / 9)
 			left, mid = mid, right
 		}

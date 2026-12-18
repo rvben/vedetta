@@ -2,6 +2,7 @@ package stream
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -147,12 +148,24 @@ func appendFrameHeader(dst []byte, contentLength int) []byte {
 
 // rgb24ToRGBA converts packed RGB24 pixels into RGBA pixels in-place.
 func rgb24ToRGBA(src, dst []byte, n int) {
-	for i := range n {
+	// Four pixels at a time: each RGBA pixel becomes one 32-bit store, and
+	// unrolling gives the loads and stores enough independent work.
+	i := 0
+	for ; i+3 < n; i += 4 {
 		si := i * 3
 		di := i * 4
-		dst[di+0] = src[si+0]
-		dst[di+1] = src[si+1]
-		dst[di+2] = src[si+2]
-		dst[di+3] = 255
+		v0 := uint32(src[si]) | uint32(src[si+1])<<8 | uint32(src[si+2])<<16 | 0xff000000
+		v1 := uint32(src[si+3]) | uint32(src[si+4])<<8 | uint32(src[si+5])<<16 | 0xff000000
+		v2 := uint32(src[si+6]) | uint32(src[si+7])<<8 | uint32(src[si+8])<<16 | 0xff000000
+		v3 := uint32(src[si+9]) | uint32(src[si+10])<<8 | uint32(src[si+11])<<16 | 0xff000000
+		binary.LittleEndian.PutUint32(dst[di:], v0)
+		binary.LittleEndian.PutUint32(dst[di+4:], v1)
+		binary.LittleEndian.PutUint32(dst[di+8:], v2)
+		binary.LittleEndian.PutUint32(dst[di+12:], v3)
+	}
+	for ; i < n; i++ {
+		si := i * 3
+		v := uint32(src[si]) | uint32(src[si+1])<<8 | uint32(src[si+2])<<16 | 0xff000000
+		binary.LittleEndian.PutUint32(dst[i*4:], v)
 	}
 }

@@ -2,8 +2,10 @@ package stream
 
 import (
 	"bufio"
+	"bytes"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -182,6 +184,44 @@ func TestRGB24ToRGBA(t *testing.T) {
 	for i, b := range expected {
 		if dst[i] != b {
 			t.Fatalf("byte %d: got %d, want %d", i, dst[i], b)
+		}
+	}
+}
+
+func BenchmarkRGB24ToRGBA(b *testing.B) {
+	const w, h = 640, 360
+	src := make([]byte, w*h*3)
+	state := uint32(1)
+	for i := range src {
+		state = state*1664525 + 1013904223
+		src[i] = uint8(state >> 24)
+	}
+	dst := make([]byte, w*h*4)
+	b.SetBytes(int64(len(src)))
+	b.ReportAllocs()
+	for b.Loop() {
+		rgb24ToRGBA(src, dst, w*h)
+	}
+}
+
+func BenchmarkMJPEGRGB24Encode(b *testing.B) {
+	const w, h = 640, 360
+	src := make([]byte, w*h*3)
+	state := uint32(1)
+	for i := range src {
+		state = state*1664525 + 1013904223
+		src[i] = uint8(state >> 24)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	var buf bytes.Buffer
+	opts := &jpeg.Options{Quality: 75}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		rgb24ToRGBA(src, img.Pix, w*h)
+		buf.Reset()
+		if err := jpeg.Encode(&buf, img, opts); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

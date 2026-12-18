@@ -340,97 +340,90 @@ func (m *MotionDetector) connectedComponents(w, first, end int) []MotionRegion {
 		return x
 	}
 
-	union := func(a, b int) {
-		ra, rb := find(a), find(b)
-		if ra != rb {
-			if ra > rb {
-				ra, rb = rb, ra
-			}
-			parent[rb] = ra
-		}
-	}
-
-	binary := m.binary[first*w : end*w]
+	binaryRows := m.binary[first*w : end*w]
 
 	// First pass: assign provisional labels
 	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			idx := y*w + x
-			if binary[idx] == 0 {
+		binRow := binaryRows[y*w : (y+1)*w]
+		labRow := labels[y*w : (y+1)*w]
+		var aboveRow []int
+		if y > 0 {
+			aboveRow = labels[(y-1)*w : y*w]
+		}
+		for x, pixel := range binRow {
+			if pixel == 0 {
 				continue
 			}
 
 			left := 0
-			above := 0
-			if x > 0 && labels[idx-1] > 0 {
-				left = labels[idx-1]
+			if x > 0 {
+				left = labRow[x-1]
 			}
-			if y > 0 && labels[idx-w] > 0 {
-				above = labels[idx-w]
+			above := 0
+			if aboveRow != nil {
+				above = aboveRow[x]
 			}
 
-			if left == 0 && above == 0 {
-				labels[idx] = nextLabel
+			switch {
+			case left == 0 && above == 0:
+				labRow[x] = nextLabel
 				parent = append(parent, nextLabel)
 				nextLabel++
-			} else if left > 0 && above == 0 {
-				labels[idx] = find(left)
-			} else if left == 0 && above > 0 {
-				labels[idx] = find(above)
-			} else {
-				// Both neighbors labeled
-				minLabel := left
-				if find(above) < find(left) {
-					minLabel = above
+			case left > 0 && above == 0:
+				labRow[x] = find(left)
+			case left == 0 && above > 0:
+				labRow[x] = find(above)
+			default:
+				fl, fa := find(left), find(above)
+				if fl <= fa {
+					labRow[x] = fl
+					if fa != fl {
+						parent[fa] = fl
+					}
+				} else {
+					labRow[x] = fa
+					parent[fl] = fa
 				}
-				labels[idx] = find(minLabel)
-				union(left, above)
 			}
 		}
 	}
 
 	// Save parent back in case append relocated it
 	m.parent = parent
+	// Labels greater than any root are never looked up; parent is now final
+	// enough that find over the second pass returns the same roots.
 
 	// Second pass: resolve labels and collect bounding boxes
 	type bbox struct {
 		x1, y1, x2, y2, area int
 	}
-	boxes := map[int]*bbox{}
-
+	boxes := make([]bbox, nextLabel)
 	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			idx := y*w + x
-			if labels[idx] == 0 {
+		labRow := labels[y*w : (y+1)*w]
+		for x, label := range labRow {
+			if label == 0 {
 				continue
 			}
-			root := find(labels[idx])
-			labels[idx] = root
+			root := find(label)
+			labRow[x] = root
 
-			b, ok := boxes[root]
-			if !ok {
-				b = &bbox{x1: x, y1: y, x2: x + 1, y2: y + 1}
-				boxes[root] = b
+			b := &boxes[root]
+			if b.area == 0 {
+				*b = bbox{x1: x, y1: y, x2: x + 1, y2: y + 1, area: 1}
+				continue
 			}
-			if x < b.x1 {
-				b.x1 = x
-			}
-			if y < b.y1 {
-				b.y1 = y
-			}
-			if x+1 > b.x2 {
-				b.x2 = x + 1
-			}
-			if y+1 > b.y2 {
-				b.y2 = y + 1
-			}
+			b.x1 = min(b.x1, x)
+			b.y1 = min(b.y1, y)
+			b.x2 = max(b.x2, x+1)
+			b.y2 = max(b.y2, y+1)
 			b.area++
 		}
 	}
 
 	// Filter by minimum area
 	var regions []MotionRegion
-	for _, b := range boxes {
+	for label := 1; label < nextLabel; label++ {
+		b := boxes[label]
 		if b.area >= m.minArea {
 			regions = append(regions, MotionRegion{
 				Box:  [4]int{b.x1, b.y1 + first, b.x2, b.y2 + first},

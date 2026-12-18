@@ -73,10 +73,7 @@ func opSigmoid(inputs []*Tensor, _ *Attributes) ([]*Tensor, error) {
 	}
 	x := inputs[0]
 	out := newTensorUninit(x.Shape)
-
-	for i, v := range x.Data {
-		out.Data[i] = fastSigmoid(v)
-	}
+	applySigmoid(out.Data, x.Data)
 
 	return []*Tensor{out}, nil
 }

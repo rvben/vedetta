@@ -31,6 +31,42 @@ func init() {
 	}
 }
 
+const (
+	expNegLUTSize  = 8192
+	expNegLUTRange = float32(16.0)
+	expNegLUTScale = expNegLUTSize / expNegLUTRange
+)
+
+var expNegLUT [expNegLUTSize + 1]float32
+
+func init() {
+	for i := range expNegLUTSize + 1 {
+		expNegLUT[i] = float32(math.Exp(-float64(i) * float64(expNegLUTRange) / expNegLUTSize))
+	}
+}
+
+// fastExpNeg returns exp(z) for z <= 0, the range softmax needs after
+// subtracting the row maximum. Returns 0 below -16 (below 1.2e-7, negligible
+// to a sum that includes 1). Positive inputs and NaN take the exact path.
+func fastExpNeg(z float32) float32 {
+	if z != z {
+		return z
+	}
+	if z >= 0 {
+		return float32(math.Exp(float64(z)))
+	}
+	if z <= -expNegLUTRange {
+		return 0
+	}
+	pos := -z * expNegLUTScale
+	idx := int(pos)
+	if idx >= expNegLUTSize {
+		return expNegLUT[expNegLUTSize]
+	}
+	frac := pos - float32(idx)
+	return expNegLUT[idx] + frac*(expNegLUT[idx+1]-expNegLUT[idx])
+}
+
 func opSigmoid(inputs []*Tensor, _ *Attributes) ([]*Tensor, error) {
 	if len(inputs) < 1 {
 		return nil, fmt.Errorf("sigmoid requires 1 input, got %d", len(inputs))
@@ -176,8 +212,9 @@ func opSoftmax(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 		return nil, fmt.Errorf("softmax: axis %d out of range for %dD tensor", axis, ndim)
 	}
 
-	out := NewTensor(x.Shape, nil)
-	copy(out.Data, x.Data)
+	// The output is completely overwritten by the exp and normalize passes,
+	// so it need not be zeroed or seeded with a copy of the input.
+	out := newTensorUninit(x.Shape)
 
 	axisSize := int(x.Shape[axis])
 
@@ -189,6 +226,30 @@ func opSoftmax(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 
 	outerSize := len(x.Data) / (axisSize * innerSize)
 
+	if innerSize == 1 {
+		for outer := 0; outer < outerSize; outer++ {
+			base := outer * axisSize
+			src := x.Data[base : base+axisSize]
+			dst := out.Data[base : base+axisSize]
+			maxVal := float32(math.Inf(-1))
+			for _, v := range src {
+				if v > maxVal {
+					maxVal = v
+				}
+			}
+			sum := float32(0)
+			for i, v := range src {
+				e := fastExpNeg(v - maxVal)
+				dst[i] = e
+				sum += e
+			}
+			for i := range dst {
+				dst[i] /= sum
+			}
+		}
+		return []*Tensor{out}, nil
+	}
+
 	for outer := 0; outer < outerSize; outer++ {
 		for inner := 0; inner < innerSize; inner++ {
 			base := outer*axisSize*innerSize + inner
@@ -196,9 +257,8 @@ func opSoftmax(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 			// Find max for numerical stability
 			maxVal := float32(math.Inf(-1))
 			for a := 0; a < axisSize; a++ {
-				idx := base + a*innerSize
-				if out.Data[idx] > maxVal {
-					maxVal = out.Data[idx]
+				if v := x.Data[base+a*innerSize]; v > maxVal {
+					maxVal = v
 				}
 			}
 
@@ -206,8 +266,9 @@ func opSoftmax(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 			sum := float32(0)
 			for a := 0; a < axisSize; a++ {
 				idx := base + a*innerSize
-				out.Data[idx] = float32(math.Exp(float64(out.Data[idx] - maxVal)))
-				sum += out.Data[idx]
+				e := fastExpNeg(x.Data[idx] - maxVal)
+				out.Data[idx] = e
+				sum += e
 			}
 
 			// Normalize

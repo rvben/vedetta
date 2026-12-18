@@ -243,41 +243,65 @@ func opSoftmax(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 				dst[i] = e
 				sum += e
 			}
+			invSum := 1 / sum
 			for i := range dst {
-				dst[i] /= sum
+				dst[i] *= invSum
 			}
 		}
 		return []*Tensor{out}, nil
 	}
 
+	const softmaxBlockMax = 256
+	var maxBuf [softmaxBlockMax]float32
+	var sumBuf [softmaxBlockMax]float32
+	var invBuf [softmaxBlockMax]float32
+	block := softmaxBlockMax
+	if axisSize*block > 4096 {
+		block = max(1, 4096/axisSize)
+	}
 	for outer := 0; outer < outerSize; outer++ {
-		for inner := 0; inner < innerSize; inner++ {
-			base := outer*axisSize*innerSize + inner
-
-			// Find max for numerical stability
-			maxVal := float32(math.Inf(-1))
+		outerBase := outer * axisSize * innerSize
+		for start := 0; start < innerSize; start += block {
+			n := min(block, innerSize-start)
+			maxs := maxBuf[:n]
+			for i := range maxs {
+				maxs[i] = float32(math.Inf(-1))
+			}
 			for a := 0; a < axisSize; a++ {
-				if v := x.Data[base+a*innerSize]; v > maxVal {
-					maxVal = v
+				off := outerBase + a*innerSize + start
+				row := x.Data[off : off+n]
+				for i, v := range row {
+					if v > maxs[i] {
+						maxs[i] = v
+					}
 				}
 			}
 
-			// Exp and sum
-			sum := float32(0)
+			sums := sumBuf[:n]
+			clear(sums)
 			for a := 0; a < axisSize; a++ {
-				idx := base + a*innerSize
-				e := fastExpNeg(x.Data[idx] - maxVal)
-				out.Data[idx] = e
-				sum += e
+				off := outerBase + a*innerSize + start
+				row := x.Data[off : off+n]
+				dst := out.Data[off : off+n]
+				for i, v := range row {
+					e := fastExpNeg(v - maxs[i])
+					dst[i] = e
+					sums[i] += e
+				}
 			}
 
-			// Normalize
+			invs := invBuf[:n]
+			for i, sum := range sums {
+				invs[i] = 1 / sum
+			}
 			for a := 0; a < axisSize; a++ {
-				idx := base + a*innerSize
-				out.Data[idx] /= sum
+				off := outerBase + a*innerSize + start
+				dst := out.Data[off : off+n]
+				for i := range dst {
+					dst[i] *= invs[i]
+				}
 			}
 		}
 	}
-
 	return []*Tensor{out}, nil
 }

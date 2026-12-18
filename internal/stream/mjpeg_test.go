@@ -225,3 +225,20 @@ func BenchmarkMJPEGRGB24Encode(b *testing.B) {
 		}
 	}
 }
+
+func TestRGB24ToRGBAWordPath(t *testing.T) {
+	for _, n := range []int{4, 5, 8, 9, 17} {
+		src := make([]byte, n*3)
+		for i := range src {
+			src[i] = byte(i*29 + 7)
+		}
+		dst := make([]byte, n*4)
+		rgb24ToRGBA(src, dst, n)
+		for i := 0; i < n; i++ {
+			o := i * 4
+			if dst[o] != src[i*3] || dst[o+1] != src[i*3+1] || dst[o+2] != src[i*3+2] || dst[o+3] != 255 {
+				t.Fatalf("n=%d pixel %d: got %v", n, i, dst[o:o+4])
+			}
+		}
+	}
+}

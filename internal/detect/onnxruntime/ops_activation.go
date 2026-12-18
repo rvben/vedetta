@@ -223,6 +223,10 @@ func opSoftmax(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 
 	outerSize := len(x.Data) / (axisSize * innerSize)
 
+	if innerSize != 1 && applySoftmaxVector(out.Data, x.Data, outerSize, axisSize, innerSize) {
+		return []*Tensor{out}, nil
+	}
+
 	if innerSize == 1 {
 		for outer := 0; outer < outerSize; outer++ {
 			base := outer * axisSize

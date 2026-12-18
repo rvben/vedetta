@@ -178,10 +178,30 @@ func processOutput(output []float32, scoreThreshold float32, scale, padX, padY f
 	for c := 0; c < numClasses; c++ {
 		// Output layout: row-major (84, 8400), so element [row][col] = output[row*8400 + col]
 		row := output[(4+c)*numDetections : (5+c)*numDetections]
-		for i, score := range row {
-			if score > maxScores[i] {
+		cc := uint8(c)
+		i := 0
+		for ; i+3 < len(row); i += 4 {
+			if s0 := row[i]; s0 > maxScores[i] {
+				maxScores[i] = s0
+				maxClasses[i] = cc
+			}
+			if s1 := row[i+1]; s1 > maxScores[i+1] {
+				maxScores[i+1] = s1
+				maxClasses[i+1] = cc
+			}
+			if s2 := row[i+2]; s2 > maxScores[i+2] {
+				maxScores[i+2] = s2
+				maxClasses[i+2] = cc
+			}
+			if s3 := row[i+3]; s3 > maxScores[i+3] {
+				maxScores[i+3] = s3
+				maxClasses[i+3] = cc
+			}
+		}
+		for ; i < len(row); i++ {
+			if score := row[i]; score > maxScores[i] {
 				maxScores[i] = score
-				maxClasses[i] = uint8(c)
+				maxClasses[i] = cc
 			}
 		}
 	}

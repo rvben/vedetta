@@ -48,6 +48,13 @@ func newFrontend(meta manifest) frontend {
 	return f
 }
 
+type featureScratch struct {
+	normalized []float32
+	padded     []float64
+}
+
+var featureScratchPool = sync.Pool{New: func() any { return &featureScratch{} }}
+
 // features matches the official YAMNet frontend: periodic Hann, magnitude
 // (not power) STFT, 64 TensorFlow mel bands and natural log with .001 offset.
 // Reference waveform padding completes the last patch, never an RTP outage.
@@ -56,28 +63,44 @@ func (m *Model) features(pcm []int16) [][]float32 {
 	// filter tap meets a sample: output n takes the taps j of n's parity, where
 	// tap j reads pcm[(n+20-j)/2].
 	f := &m.frontend
-	normalized := make([]float32, len(pcm))
+	scratch := featureScratchPool.Get().(*featureScratch)
+	defer featureScratchPool.Put(scratch)
+
+	var normalized []float32
+	if cap(scratch.normalized) < len(pcm) {
+		normalized = make([]float32, len(pcm))
+	} else {
+		normalized = scratch.normalized[:len(pcm)]
+	}
+	scratch.normalized = normalized
 	for i, v := range pcm {
 		normalized[i] = float32(v) / 32768
 	}
-	wave := make([]float64, len(pcm)*2)
+	const first = 15600
+	waveLen := len(pcm) * 2
+	hops := (waveLen - first + 7679) / 7680
+	paddedLen := first + hops*7680
+	var padded []float64
+	if cap(scratch.padded) < paddedLen {
+		padded = make([]float64, paddedLen)
+	} else {
+		padded = scratch.padded[:paddedLen]
+		clear(padded[waveLen:])
+	}
+	scratch.padded = padded
 	taps := f.resample
-	for n := range wave {
+	for n := 0; n < waveLen; n++ {
 		var sample float32
-		first := n & 1
-		if lowest := n + 20 - 2*(len(pcm)-1); lowest > first {
-			first = lowest
+		firstTap := n & 1
+		if lowest := n + 20 - 2*(len(pcm)-1); lowest > firstTap {
+			firstTap = lowest
 		}
 		last := min(n+20, len(taps)-1)
-		for j := first; j <= last; j += 2 {
+		for j := firstTap; j <= last; j += 2 {
 			sample += normalized[(n+20-j)/2] * taps[j]
 		}
-		wave[n] = float64(sample)
+		padded[n] = float64(sample)
 	}
-	const first = 15600
-	hops := (len(wave) - first + 7679) / 7680
-	padded := make([]float64, first+hops*7680)
-	copy(padded, wave)
 	frames := (len(padded)-400)/160 + 1
 	mel := make([]float32, frames*64)
 	var bins [512]complex128
@@ -90,7 +113,7 @@ func (m *Model) features(pcm []int16) [][]float32 {
 		f.fft.transform(bins[:])
 		var sums [64]float64
 		for bin := 0; bin <= 256; bin++ {
-			magnitude := cmplx.Abs(bins[bin])
+			magnitude := math.Sqrt(real(bins[bin])*real(bins[bin]) + imag(bins[bin])*imag(bins[bin]))
 			weights := f.mel64[bin*64 : (bin+1)*64]
 			for band := int(f.melLow[bin]); band < int(f.melEnd[bin]); band++ {
 				sums[band] += magnitude * weights[band]

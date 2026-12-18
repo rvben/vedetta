@@ -170,24 +170,29 @@ func processOutput(output []float32, scoreThreshold float32, scale, padX, padY f
 		return nil
 	}
 
-	var detections []Detection
-
-	for i := 0; i < numDetections; i++ {
-		// Find the class with highest confidence
-		maxScore := float32(0)
-		maxClass := 0
-		for c := 0; c < numClasses; c++ {
-			// Output layout: row-major (84, 8400), so element [row][col] = output[row*8400 + col]
-			score := output[(4+c)*numDetections+i]
-			if score > maxScore {
-				maxScore = score
-				maxClass = c
+	// Find the best class per candidate by walking each class row
+	// sequentially. Scanning classes inside each candidate instead jumps
+	// 33 KB between elements, missing caches on every one of the 80 checks.
+	var maxScores [numDetections]float32
+	var maxClasses [numDetections]uint8
+	for c := 0; c < numClasses; c++ {
+		// Output layout: row-major (84, 8400), so element [row][col] = output[row*8400 + col]
+		row := output[(4+c)*numDetections : (5+c)*numDetections]
+		for i, score := range row {
+			if score > maxScores[i] {
+				maxScores[i] = score
+				maxClasses[i] = uint8(c)
 			}
 		}
+	}
 
+	var detections []Detection
+	for i := 0; i < numDetections; i++ {
+		maxScore := maxScores[i]
 		if maxScore < scoreThreshold {
 			continue
 		}
+		maxClass := int(maxClasses[i])
 
 		// Extract bounding box (center_x, center_y, width, height)
 		cx := float64(output[0*numDetections+i])

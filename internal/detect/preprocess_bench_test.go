@@ -76,3 +76,29 @@ func BenchmarkObjectEmbedderPrepareInput(b *testing.B) {
 		oe.prepareInput(img)
 	}
 }
+
+func benchYOLOOutput() []float32 {
+	out := make([]float32, yoloOutputSize)
+	state := uint32(7)
+	for i := range out {
+		state = state*1664525 + 1013904223
+		out[i] = float32(state>>24) / 255.0 * 0.1
+	}
+	for _, idx := range []int{120, 2400, 6100} {
+		out[idx] = 320
+		out[1*numDetections+idx] = 180
+		out[2*numDetections+idx] = 80
+		out[3*numDetections+idx] = 60
+		out[(4+2)*numDetections+idx] = 0.85
+	}
+	return out
+}
+
+func BenchmarkProcessOutput(b *testing.B) {
+	out := benchYOLOOutput()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = processOutput(out, 0.25, 1, 0, 0, 640, 360)
+	}
+}

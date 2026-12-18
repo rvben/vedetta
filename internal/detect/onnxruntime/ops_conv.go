@@ -527,26 +527,40 @@ func im2col(
 				} else {
 					for oh := ohStart; oh < ohEnd; oh++ {
 						ih := oh*strideH + khOffset
-						rowBase := inputBase + ih*W
+						row := input[inputBase+ih*W : inputBase+(ih+1)*W]
 
 						// Left border
-						for range owStart {
-							col[colIdx] = 0
-							colIdx++
-						}
+						clear(col[colIdx : colIdx+owStart])
+						colIdx += owStart
 
-						// Interior (no bounds checks)
-						for ow := owStart; ow < owEnd; ow++ {
-							iw := ow*strideW + kwOffset
-							col[colIdx] = input[rowBase+iw]
-							colIdx++
+						// Interior
+						dst := col[colIdx : colIdx+interiorW]
+						si := owStart*strideW + kwOffset
+						if strideW == 2 {
+							i := 0
+							for ; i+3 < len(dst); i += 4 {
+								dst[i] = row[si]
+								dst[i+1] = row[si+2]
+								dst[i+2] = row[si+4]
+								dst[i+3] = row[si+6]
+								si += 8
+							}
+							for ; i < len(dst); i++ {
+								dst[i] = row[si]
+								si += 2
+							}
+						} else {
+							for i := range dst {
+								dst[i] = row[si]
+								si += strideW
+							}
 						}
+						colIdx += interiorW
 
 						// Right border
-						for range outW - owEnd {
-							col[colIdx] = 0
-							colIdx++
-						}
+						right := outW - owEnd
+						clear(col[colIdx : colIdx+right])
+						colIdx += right
 					}
 				}
 

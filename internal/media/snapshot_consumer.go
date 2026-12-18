@@ -1,6 +1,7 @@
 package media
 
 import (
+	"encoding/binary"
 	"image"
 	"log/slog"
 	"sync"
@@ -424,49 +425,78 @@ func (sc *SnapshotConsumer) OnDisconnect() {}
 // ycbcrToRGBA converts a YCbCr image to RGBA at native resolution.
 func ycbcrToRGBA(img *image.YCbCr) *image.RGBA {
 	bounds := img.Rect
-	w := bounds.Dx()
-	h := bounds.Dy()
+	w, h := bounds.Dx(), bounds.Dy()
 	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
-
-	for dy := 0; dy < h; dy++ {
-		for dx := 0; dx < w; dx++ {
+	if w <= 0 || h <= 0 {
+		return rgba
+	}
+	if bounds.Min.X != 0 || bounds.Min.Y != 0 {
+		for dy := range h {
 			sy := dy + bounds.Min.Y
-			sx := dx + bounds.Min.X
-
-			yi := sy*img.YStride + sx
-			ci := (sy/2)*img.CStride + (sx / 2)
-
-			yy := int(img.Y[yi])
-			cbb := int(img.Cb[ci]) - 128
-			crr := int(img.Cr[ci]) - 128
-
-			r := yy + ((91881*crr + 32768) >> 16)
-			g := yy - ((22554*cbb + 46802*crr + 32768) >> 16)
-			b := yy + ((116130*cbb + 32768) >> 16)
-
-			if r < 0 {
-				r = 0
-			} else if r > 255 {
-				r = 255
+			for dx := range w {
+				sx := dx + bounds.Min.X
+				ci := (sy/2)*img.CStride + sx/2
+				yy := int(img.Y[sy*img.YStride+sx])
+				cbb := int(img.Cb[ci]) - 128
+				crr := int(img.Cr[ci]) - 128
+				off := dy*rgba.Stride + dx*4
+				rgba.Pix[off] = clampByte(yy + ((91881*crr + 32768) >> 16))
+				rgba.Pix[off+1] = clampByte(yy - ((22554*cbb + 46802*crr + 32768) >> 16))
+				rgba.Pix[off+2] = clampByte(yy + ((116130*cbb + 32768) >> 16))
+				rgba.Pix[off+3] = 255
 			}
-			if g < 0 {
-				g = 0
-			} else if g > 255 {
-				g = 255
-			}
-			if b < 0 {
-				b = 0
-			} else if b > 255 {
-				b = 255
-			}
-
-			off := dy*rgba.Stride + dx*4
-			rgba.Pix[off] = byte(r)
-			rgba.Pix[off+1] = byte(g)
-			rgba.Pix[off+2] = byte(b)
-			rgba.Pix[off+3] = 255
 		}
+		return rgba
 	}
 
+	// Colour offsets depend only on chroma, so compute them once per 2x2
+	// block (and its RGB24 counterpart) rather than three times per pixel.
+	// clampByte is branchless; pixel data made these branches mispredict often.
+	cw := (w + 1) / 2
+	for cy := 0; cy < (h+1)/2; cy++ {
+		y0 := cy * 2
+		l0 := img.Y[y0*img.YStride : y0*img.YStride+w]
+		p0 := rgba.Pix[y0*rgba.Stride : y0*rgba.Stride+w*4]
+		l1, p1 := l0, p0
+		if y0+1 < h {
+			l1 = img.Y[(y0+1)*img.YStride : (y0+1)*img.YStride+w]
+			p1 = rgba.Pix[(y0+1)*rgba.Stride : (y0+1)*rgba.Stride+w*4]
+		}
+		cbRow := img.Cb[cy*img.CStride : cy*img.CStride+cw]
+		crRow := img.Cr[cy*img.CStride : cy*img.CStride+cw]
+		for cx := 0; cx < w/2; cx++ {
+			cbb := int(cbRow[cx]) - 128
+			crr := int(crRow[cx]) - 128
+			rOff := (91881*crr + 32768) >> 16
+			gOff := -((22554*cbb + 46802*crr + 32768) >> 16)
+			bOff := (116130*cbb + 32768) >> 16
+
+			x := cx * 2
+			i := x * 4
+			putRGBA(p0[i:], int(l0[x]), rOff, gOff, bOff)
+			putRGBA(p0[i+4:], int(l0[x+1]), rOff, gOff, bOff)
+			putRGBA(p1[i:], int(l1[x]), rOff, gOff, bOff)
+			putRGBA(p1[i+4:], int(l1[x+1]), rOff, gOff, bOff)
+		}
+		if w&1 == 1 {
+			cx, x := w/2, w-1
+			i := x * 4
+			cbb := int(cbRow[cx]) - 128
+			crr := int(crRow[cx]) - 128
+			rOff := (91881*crr + 32768) >> 16
+			gOff := -((22554*cbb + 46802*crr + 32768) >> 16)
+			bOff := (116130*cbb + 32768) >> 16
+			putRGBA(p0[i:], int(l0[x]), rOff, gOff, bOff)
+			putRGBA(p1[i:], int(l1[x]), rOff, gOff, bOff)
+		}
+	}
 	return rgba
+}
+
+func putRGBA(dst []byte, y, rOff, gOff, bOff int) {
+	v := uint32(clampByte(y+rOff)) |
+		uint32(clampByte(y+gOff))<<8 |
+		uint32(clampByte(y+bOff))<<16 |
+		0xff000000
+	binary.LittleEndian.PutUint32(dst, v)
 }

@@ -63,3 +63,22 @@ func BenchmarkEncodeJPEGThumbnail(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkYCBCRToRGBA(b *testing.B) {
+	for _, tc := range []struct {
+		name       string
+		srcW, srcH int
+	}{
+		{"2688x1520", 2688, 1520},
+		{"3840x2160", 3840, 2160},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			img := noiseYCbCr(tc.srcW, tc.srcH, 1)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				_ = ycbcrToRGBA(img)
+			}
+		})
+	}
+}

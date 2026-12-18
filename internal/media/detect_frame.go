@@ -45,38 +45,80 @@ func (f RawFrame) Clone(dst []byte) RawFrame {
 // written, so dst may hold an earlier frame.
 func (f RawFrame) RGB24(dst []byte) []byte {
 	w, h := f.Width, f.Height
+	rgb := sizedPlane(dst, w*h*3)
+	if w <= 0 || h <= 0 {
+		return rgb
+	}
 	cw, ch := (w+1)/2, (h+1)/2
 	luma := f.Data[:w*h]
 	cb := f.Data[w*h : w*h+cw*ch]
 	cr := f.Data[w*h+cw*ch : w*h+2*cw*ch]
-	rgb := sizedPlane(dst, w*h*3)
 
-	for y := range h {
-		row := luma[y*w : (y+1)*w]
-		cbRow := cb[(y/2)*cw : (y/2+1)*cw]
-		crRow := cr[(y/2)*cw : (y/2+1)*cw]
-		out := rgb[y*w*3 : (y+1)*w*3]
-		for x, level := range row {
-			yy := int(level)
-			cbb := int(cbRow[x/2]) - 128
-			crr := int(crRow[x/2]) - 128
+	// Each chroma sample's colour offsets are computed once for the 2x2 block
+	// it covers. An odd last row is written twice from the same row slice,
+	// which is harmless and keeps this loop free of a per-row edge test.
+	for cy := range ch {
+		y0 := cy * 2
+		l0 := luma[y0*w : (y0+1)*w]
+		o0 := rgb[y0*w*3 : (y0+1)*w*3]
+		l1, o1 := l0, o0
+		if y0+1 < h {
+			l1 = luma[(y0+1)*w : (y0+2)*w]
+			o1 = rgb[(y0+1)*w*3 : (y0+2)*w*3]
+		}
+		cbRow := cb[cy*cw : (cy+1)*cw]
+		crRow := cr[cy*cw : (cy+1)*cw]
+		for cx := 0; cx < w/2; cx++ {
+			cbb := int(cbRow[cx]) - 128
+			crr := int(crRow[cx]) - 128
+			rOff := (91881*crr + 32768) >> 16
+			gOff := -((22554*cbb + 46802*crr + 32768) >> 16)
+			bOff := (116130*cbb + 32768) >> 16
 
-			out[x*3] = clampByte(yy + ((91881*crr + 32768) >> 16))
-			out[x*3+1] = clampByte(yy - ((22554*cbb + 46802*crr + 32768) >> 16))
-			out[x*3+2] = clampByte(yy + ((116130*cbb + 32768) >> 16))
+			x := cx * 2
+			i := x * 3
+			yy := int(l0[x])
+			o0[i] = clampByte(yy + rOff)
+			o0[i+1] = clampByte(yy + gOff)
+			o0[i+2] = clampByte(yy + bOff)
+			yy = int(l0[x+1])
+			o0[i+3] = clampByte(yy + rOff)
+			o0[i+4] = clampByte(yy + gOff)
+			o0[i+5] = clampByte(yy + bOff)
+
+			yy = int(l1[x])
+			o1[i] = clampByte(yy + rOff)
+			o1[i+1] = clampByte(yy + gOff)
+			o1[i+2] = clampByte(yy + bOff)
+			yy = int(l1[x+1])
+			o1[i+3] = clampByte(yy + rOff)
+			o1[i+4] = clampByte(yy + gOff)
+			o1[i+5] = clampByte(yy + bOff)
+		}
+		if w&1 == 1 {
+			cx, x := w/2, w-1
+			i := x * 3
+			cbb := int(cbRow[cx]) - 128
+			crr := int(crRow[cx]) - 128
+			rOff := (91881*crr + 32768) >> 16
+			gOff := -((22554*cbb + 46802*crr + 32768) >> 16)
+			bOff := (116130*cbb + 32768) >> 16
+
+			yy := int(l0[x])
+			o0[i] = clampByte(yy + rOff)
+			o0[i+1] = clampByte(yy + gOff)
+			o0[i+2] = clampByte(yy + bOff)
+			yy = int(l1[x])
+			o1[i] = clampByte(yy + rOff)
+			o1[i+1] = clampByte(yy + gOff)
+			o1[i+2] = clampByte(yy + bOff)
 		}
 	}
 	return rgb
 }
 
 func clampByte(v int) byte {
-	if v < 0 {
-		return 0
-	}
-	if v > 255 {
-		return 255
-	}
-	return byte(v)
+	return byte(min(max(v, 0), 255))
 }
 
 // scaleToRawFrame scales a 4:2:0 picture to w by h by nearest neighbour. It

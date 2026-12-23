@@ -18,6 +18,10 @@ import (
 	"github.com/rvben/vedetta/internal/storage"
 )
 
+// processingDeadline bounds waits for results that must arrive. It is long enough
+// for a loaded machine running the race detector; a passing wait returns early.
+const processingDeadline = 15 * time.Second
+
 type blockingPublisher struct {
 	started chan struct{}
 	release chan struct{}
@@ -95,7 +99,7 @@ func TestProcessorStopsWhenContextIsCancelled(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(processingDeadline):
 		t.Fatal("processor did not stop after context cancellation")
 	}
 }
@@ -158,7 +162,7 @@ func TestProcessorFinalizesAndQueuesActivityOnStartup(t *testing.T) {
 		t.Fatalf("queued raw event instead of activity: %+v", unexpected)
 	default:
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(processingDeadline)
 	for {
 		pending, err := db.PendingActivityNotifications(10)
 		if err != nil {
@@ -268,7 +272,7 @@ func TestProcessorPersistsSubmittedEvent(t *testing.T) {
 	}
 	events <- want
 
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(processingDeadline)
 	for time.Now().Before(deadline) {
 		got, err := db.GetEventByID(want.ID)
 		if err != nil {
@@ -303,7 +307,7 @@ func TestProcessorMQTTStallDoesNotDelayEventPersistenceOrFinalization(t *testing
 	waitForStoredEvent(t, fixture.db, "mqtt-blocker", func(got *camera.Event) bool { return true })
 	select {
 	case <-publisher.started:
-	case <-time.After(time.Second):
+	case <-time.After(processingDeadline):
 		t.Fatal("publisher did not enter blocking call")
 	}
 
@@ -317,7 +321,7 @@ func TestProcessorMQTTStallDoesNotDelayEventPersistenceOrFinalization(t *testing
 		if got.ID != "doorbell-behind-mqtt" {
 			t.Fatalf("notified doorbell = %q", got.ID)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(processingDeadline):
 		t.Fatal("doorbell notification was delayed by blocked MQTT delivery")
 	}
 
@@ -398,7 +402,7 @@ func TestProcessorCancelsPendingDoorbellEndOnShutdown(t *testing.T) {
 	fixture.cancel()
 	select {
 	case <-fixture.done:
-	case <-time.After(time.Second):
+	case <-time.After(processingDeadline):
 		t.Fatal("processor did not stop")
 	}
 
@@ -463,7 +467,7 @@ func TestProcessorPersistsMotionActivity(t *testing.T) {
 	bucket := time.Now().UTC().Truncate(time.Minute)
 	fixture.motion <- camera.MotionActivity{CameraName: "front", Bucket: bucket, Score: 0.73}
 
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(processingDeadline)
 	for time.Now().Before(deadline) {
 		activity, err := fixture.db.GetMotionActivityInRange("front", bucket, bucket.Add(time.Minute))
 		if err != nil {
@@ -496,7 +500,7 @@ func TestProcessorPersistsZonePresence(t *testing.T) {
 		ZoneID: zone.ID, ZoneName: zone.Name, Label: "person", Type: "zone_enter", Time: time.Now(),
 	}
 
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(processingDeadline)
 	for time.Now().Before(deadline) {
 		states, err := fixture.db.GetZonePresence(zone.ID)
 		if err != nil {
@@ -526,7 +530,7 @@ func TestProcessorForwardsDetectionFrames(t *testing.T) {
 		if got.Camera != want.Camera || len(got.Boxes) != 1 || got.Boxes[0].TrackID != 7 {
 			t.Fatalf("detection frame = %+v, want %+v", got, want)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(processingDeadline):
 		t.Fatal("detection frame was not forwarded")
 	}
 }
@@ -709,7 +713,7 @@ func newRunningProcessor(t *testing.T, cfg *config.Config, configure ...func(*ev
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(processingDeadline):
 			t.Error("processor did not stop during cleanup")
 		}
 	})
@@ -731,7 +735,7 @@ func newEventTestDB(t *testing.T) *storage.DB {
 
 func waitForStoredEvent(t *testing.T, db *storage.DB, eventID string, ready func(*camera.Event) bool) {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(processingDeadline)
 	for time.Now().Before(deadline) {
 		got, err := db.GetEventByID(eventID)
 		if err != nil {

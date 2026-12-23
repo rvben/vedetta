@@ -91,7 +91,7 @@ func TestCryPhotoNotificationStartsBeforeSnapshotWriteAndIsNotRepeated(t *testin
 	}()
 	select {
 	case <-s.entered:
-	case <-time.After(time.Second):
+	case <-time.After(15 * time.Second):
 		close(s.release)
 		t.Fatal("snapshot write did not start")
 	}

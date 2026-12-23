@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.4](https://github.com/rvben/vedetta/compare/v0.9.3...v0.9.4) - 2026-12-24
+
+### Fixed
+
+- **recording**: report paused recording while the disk does not answer ([cde3c90](https://github.com/rvben/vedetta/commit/cde3c9011a2bd7bfcda2c7277746a34448df7bb9))
+- **media**: preserve thumbnail chroma averaging ([110e9b3](https://github.com/rvben/vedetta/commit/110e9b366e3beaf3f9b2d32652e146d03df17d85))
+
+### Performance
+
+- **onnxruntime**: vectorize strided softmax and add parity tests ([3f8d7d9](https://github.com/rvben/vedetta/commit/3f8d7d9ac0b0d41e9f6a2ec8c33900fac0e2f2e9))
+- **onnxruntime**: vectorize large sigmoid tensors ([9754bf8](https://github.com/rvben/vedetta/commit/9754bf81f3c37274c7dbf9e238e84047a649f415))
+- **detect**: index component boxes by label ([4783377](https://github.com/rvben/vedetta/commit/478337768b7fccdb0f29268129db48bf9a7a314c))
+- **detect**: skip no-op background blend for static scenes ([0ea68fb](https://github.com/rvben/vedetta/commit/0ea68fb08937f8d6df7ca20190c6e8bb51437842))
+- **detect**: speed up face alignment warp ([74f6cac](https://github.com/rvben/vedetta/commit/74f6cac4e02ad0cdc46a994c1d9d85732597fa23))
+- speed up RGB24 to RGBA word packing ([ec634af](https://github.com/rvben/vedetta/commit/ec634af85a144188d096abf30adcc2e4651a73d8))
+- **detect**: unroll motion background update ([8ee5003](https://github.com/rvben/vedetta/commit/8ee5003388917926ffae9f97c13ed89755a1fa25))
+- **detect**: unroll YOLO class score scan ([b5b5332](https://github.com/rvben/vedetta/commit/b5b5332c34a7d5a30193b22c284e5cb71d9e5403))
+- **onnxruntime**: use branchless max in pooling and softmax ([35159fd](https://github.com/rvben/vedetta/commit/35159fdb19cb261f6c94a4af4876a1b605ae65c8))
+- **onnxruntime**: specialize 5x5 padded max pooling ([3904216](https://github.com/rvben/vedetta/commit/39042168976a4e0d5434d1ea14d076b71e32ec76))
+- **onnxruntime**: specialize transpose indexing and nearest resize rows ([cf821de](https://github.com/rvben/vedetta/commit/cf821de2f61ca6512f3692bfc7ef930435473b83))
+- **onnxruntime**: speed up strided im2col copies ([5d6a412](https://github.com/rvben/vedetta/commit/5d6a412d835843717d20b328a5eb549876d0b552))
+- **onnxruntime**: separable max pooling for padded stride-1 windows ([680c184](https://github.com/rvben/vedetta/commit/680c184742f02f85f39759c5445b6b3103c3c638))
+- **onnxruntime**: tile strided softmax and precompute reciprocals ([66eda01](https://github.com/rvben/vedetta/commit/66eda01fc8920d36fba7940c2aaeb5402579f3fc))
+- **onnxruntime**: speed up softmax exp and avoid input copy ([90b7737](https://github.com/rvben/vedetta/commit/90b773771c64e875db55cb8478b073b46fbf3627))
+- **cry**: pool feature scratch and simplify magnitude ([cc04fc5](https://github.com/rvben/vedetta/commit/cc04fc5477f455cf3c879f21d62fb1a9dfcf4a4b))
+- **stream**: interleave Opus resampler phases ([972b93a](https://github.com/rvben/vedetta/commit/972b93a1afe3eb50f083c95ef111c06e2fc5f587))
+- **audio**: interleave upsampler phase accumulators ([f0bd013](https://github.com/rvben/vedetta/commit/f0bd013c9c6110e689de28e42aabbbe4a9fee60a))
+- **cry**: precompute FFT plan and feature weights ([deac4f7](https://github.com/rvben/vedetta/commit/deac4f7786a012c10e6da834ab042c8dfd07571e))
+- **detect**: scan YOLO class scores row-major ([96ce84b](https://github.com/rvben/vedetta/commit/96ce84b13a5ea929f943f12981b87545f311e8b6))
+- **detect**: speed up model input preprocessing ([51f07cb](https://github.com/rvben/vedetta/commit/51f07cbb22fccb608541e7ac6d9a3c7d14a8fa01))
+- speed up RGBA conversion and motion blur ([be9a14d](https://github.com/rvben/vedetta/commit/be9a14d321b746b880e29b822d4cf8af9ddf573d))
+- **media**: speed up RGB24 conversion and snapshot frames ([d41e4e7](https://github.com/rvben/vedetta/commit/d41e4e745b537dcff53d12c5ee6e67e579f95dcd))
+- **media**: speed up frame scaling and thumbnail encoding ([4110a03](https://github.com/rvben/vedetta/commit/4110a03644c2a3c00b9a681d7eabaf5dfd552ee9))
+
 ## [0.9.3](https://github.com/rvben/vedetta/compare/v0.9.2...v0.9.3) - 2026-12-18
 
 ### Added

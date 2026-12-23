@@ -164,8 +164,9 @@ func (r *Recorder) StorageBreakdown() (*StorageBreakdown, error) {
 	now := time.Now()
 	today := now.UTC().Truncate(24 * time.Hour)
 	if v := cache.page; v != nil && now.Sub(cache.pageAt) < breakdownTTL && cache.pageAt.UTC().Truncate(24*time.Hour).Equal(today) {
-		// The recorder refreshes these independently of the page cache.
+		// These change independently of the page cache.
 		fresh := *v
+		fresh.RecordingPaused = r.recordingPaused()
 		fresh.Recompression = r.recompressionStats()
 		fresh.Projection = r.StorageStats().Projection
 		return &fresh, nil

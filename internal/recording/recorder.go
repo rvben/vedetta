@@ -348,7 +348,6 @@ func (r *Recorder) RefreshStats() {
 		}
 		stats.Projection = r.computeProjection(&stats)
 	}
-	stats.RecordingPaused = r.segments.AnyPaused()
 	stats.Recompression = r.recompressionStats()
 
 	r.statsMu.Lock()
@@ -430,12 +429,16 @@ func (r *Recorder) computeProjection(stats *StorageStats) *StorageProjection {
 	return proj
 }
 
-// StorageStats returns cached aggregate storage information.
-// Updated in background every 10s by StartStatsRefresh.
+// StorageStats returns cached aggregate storage information, updated in the
+// background every 10s by StartStatsRefresh. RecordingPaused is read live: the
+// refresh opens the recording volume, so a disk that stops answering blocks it
+// and would keep the last value from before the outage in the cache.
 func (r *Recorder) StorageStats() StorageStats {
 	r.statsMu.RLock()
-	defer r.statsMu.RUnlock()
-	return r.cachedStats
+	stats := r.cachedStats
+	r.statsMu.RUnlock()
+	stats.RecordingPaused = r.recordingPaused()
+	return stats
 }
 
 // recompressionStats snapshots the tiered storage recompression state. It is
@@ -464,7 +467,8 @@ func (r *Recorder) DiskAvailable() uint64 {
 	return r.segments.DiskAvailable()
 }
 
-// AnyCameraPaused returns true if any recording consumer has paused due to disk pressure.
+// AnyCameraPaused returns true if any camera's recording is paused, by disk
+// pressure or by a recording volume that fails or does not answer.
 func (r *Recorder) AnyCameraPaused() bool {
 	return r.segments.AnyPaused()
 }

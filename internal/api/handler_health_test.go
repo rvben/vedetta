@@ -185,6 +185,9 @@ func TestHealthDegradedWhileWaitingForRecordingVolume(t *testing.T) {
 		return media.OpenH264Status{Available: true, Supported: true}
 	}, nil)
 	srv, _ := newTestServer(t)
+	// The only refresh happens before the outage: once the disk stops
+	// answering, the background refresh is stuck and caches nothing new.
+	srv.recorder.RefreshStats()
 	root := srv.recorder.Path()
 	if err := os.Rename(root, root+".offline"); err != nil {
 		t.Fatal(err)
@@ -195,11 +198,7 @@ func TestHealthDegradedWhileWaitingForRecordingVolume(t *testing.T) {
 	srv.recorder.StartTemporaryRecording(t.Context(), "front", "rtsp://camera.invalid/front")
 	defer srv.recorder.StopCameraRecording("front")
 	deadline := time.Now().Add(2 * time.Second)
-	for {
-		srv.recorder.RefreshStats()
-		if srv.recorder.StorageStats().RecordingPaused {
-			break
-		}
+	for !srv.recorder.AnyCameraPaused() {
 		if time.Now().After(deadline) {
 			t.Fatal("recorder never reported a pause")
 		}
@@ -213,7 +212,12 @@ func TestHealthDegradedWhileWaitingForRecordingVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	if body.Status != "degraded" {
-		t.Fatalf("health while recording paused: %s", body.Status)
+		t.Errorf("health while recording paused: %s", body.Status)
+	}
+	metrics := httptest.NewRecorder()
+	srv.GetMetrics(metrics, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(metrics.Body.String(), "\nvedetta_recording_paused 1\n") {
+		t.Error("metrics do not report the paused recording")
 	}
 }
 

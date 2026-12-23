@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -51,6 +52,126 @@ func newSessionTestRig(t *testing.T, ctx context.Context) *sessionTestRig {
 		PPS:       []byte{0x68, 0xce, 0x38, 0x80},
 	})
 	return &sessionTestRig{sr: sr, src: src, url: url}
+}
+
+// holdVolume makes every open of the recording volume block until released,
+// the way a disk does that neither answers nor fails.
+func holdVolume(sr *SegmentRecorder) (release func()) {
+	sr.volumeMu.Lock()
+	return sync.OnceFunc(sr.volumeMu.Unlock)
+}
+
+func TestPauseIsReportedWhileStorageRefreshIsStuck(t *testing.T) {
+	rec, _ := newTestRecorder(t)
+	rec.RefreshStats()
+	if stats := rec.StorageStats(); !stats.Refreshed || stats.RecordingPaused {
+		t.Fatalf("before the outage: %+v", stats)
+	}
+
+	release := holdVolume(rec.segments)
+	defer release()
+	refreshed := make(chan struct{})
+	go func() {
+		defer close(refreshed)
+		rec.RefreshStats()
+	}()
+	rec.segments.mu.Lock()
+	rec.segments.waiting++
+	rec.segments.mu.Unlock()
+
+	if !rec.StorageStats().RecordingPaused {
+		t.Error("a paused recording is hidden while the storage refresh waits for the disk")
+	}
+	select {
+	case <-refreshed:
+		t.Fatal("the refresh finished, so this test did not cover a stuck disk")
+	default:
+	}
+
+	release()
+	<-refreshed
+	rec.segments.mu.Lock()
+	rec.segments.waiting--
+	rec.segments.mu.Unlock()
+	if rec.StorageStats().RecordingPaused {
+		t.Error("the pause is still reported after recording resumed")
+	}
+}
+
+func TestCachedStorageBreakdownReportsCurrentPause(t *testing.T) {
+	rec, _ := newTestRecorder(t)
+	rec.RefreshStats()
+	if page, err := rec.StorageBreakdown(); err != nil || page.RecordingPaused {
+		t.Fatalf("before the outage: %+v, %v", page, err)
+	}
+	rec.segments.mu.Lock()
+	rec.segments.waiting++
+	rec.segments.mu.Unlock()
+	if page, err := rec.StorageBreakdown(); err != nil || !page.RecordingPaused {
+		t.Fatalf("cached page hides the pause: %+v, %v", page, err)
+	}
+}
+
+func TestFirstVolumeOpenThatNeverReturnsIsAPause(t *testing.T) {
+	rig := newSessionTestRig(t, t.Context())
+	sr := rig.sr
+	sr.volumeOpenTimeout = 200 * time.Millisecond
+	release := holdVolume(sr)
+	defer release()
+
+	sr.StartRecording(t.Context(), "front", rig.url)
+	defer func() { release(); sr.StopRecording("front"); sr.Wait() }()
+	if sr.AnyPaused() {
+		t.Fatal("an open that has only just started is reported as a pause")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !sr.AnyPaused() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !sr.AnyPaused() {
+		t.Fatal("a camera whose first open never returns is not reported as paused")
+	}
+
+	release()
+	if !rig.waitConsumers(t, 1, 5*time.Second) {
+		t.Fatal("recording did not start once the disk answered")
+	}
+	if sr.AnyPaused() {
+		t.Fatal("still paused after the disk answered")
+	}
+}
+
+func TestStoppedCameraIsNotPausedByBlockedOpen(t *testing.T) {
+	rig := newSessionTestRig(t, t.Context())
+	sr := rig.sr
+	sr.volumeOpenTimeout = 50 * time.Millisecond
+	release := holdVolume(sr)
+	defer func() { release(); sr.Wait() }()
+
+	waitPaused := func(want bool) bool {
+		deadline := time.Now().Add(5 * time.Second)
+		for sr.AnyPaused() != want && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		return sr.AnyPaused() == want
+	}
+	sr.StartRecording(t.Context(), "front", rig.url)
+	if !waitPaused(true) {
+		t.Fatal("the blocked open was not reported")
+	}
+	sr.StopRecording("front")
+	if !waitPaused(false) {
+		t.Fatal("a stopped camera is still reported as paused")
+	}
+
+	// Stopped before the timeout: the timer must not report it afterwards.
+	sr.volumeOpenTimeout = 300 * time.Millisecond
+	sr.StartRecording(t.Context(), "back", rig.url)
+	sr.StopRecording("back")
+	time.Sleep(600 * time.Millisecond)
+	if sr.AnyPaused() {
+		t.Fatal("a camera stopped before the timeout is reported as paused")
+	}
 }
 
 func TestRecorderAttachesAsSoonAsVideoIsDescribed(t *testing.T) {

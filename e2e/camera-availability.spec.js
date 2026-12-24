@@ -1,6 +1,9 @@
 const { test, expect } = require('@playwright/test');
 const { answerWebRTC } = require('./support/webrtc.cjs');
 
+// A second page load would otherwise fetch through the worker, past the mocks.
+test.use({ serviceWorkers: 'block' });
+
 async function mockCameraPage(page, initialStatus) {
   let status = { name: 'test', ...initialStatus };
   const liveRequests = [];
@@ -294,9 +297,43 @@ async function serveWebRTC(page, { audio = false, preferWebRTC = true } = {}) {
   return camera;
 }
 
+// Linux WebKit sometimes stops presenting after the first few WebRTC pictures
+// while it keeps decoding; a bare video element does the same. The player then
+// rightly leaves WebRTC, so load the page again until the browser shows a
+// moving picture. Any other failure to start is left to the test to report.
+async function openMovingCamera(page, camera) {
+  const linuxWebKit = process.platform === 'linux' &&
+    page.context().browser().browserType().name() === 'webkit';
+  for (let reloads = 0; ; reloads++) {
+    camera.liveRequests.length = 0;
+    await page.goto('/camera?name=test');
+    if (!linuxWebKit || reloads === 5) return;
+    const frozen = await page.evaluate(async () => {
+      const video = document.getElementById('live-video');
+      const deadline = performance.now() + 10000;
+      let last = 0;
+      let lastAt = 0;
+      while (performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        const quality = video.getVideoPlaybackQuality();
+        const presented = quality.totalVideoFrames - quality.droppedVideoFrames;
+        if (presented > 10) return false;
+        if (presented !== last) {
+          last = presented;
+          lastAt = performance.now();
+        } else if (presented > 0 && !video.paused && performance.now() - lastAt > 2000) {
+          return true;
+        }
+      }
+      return false;
+    });
+    if (!frozen) return;
+  }
+}
+
 test('a moving WebRTC picture stays live past the startup deadlines', async ({ page }) => {
   const camera = await serveWebRTC(page);
-  await page.goto('/camera?name=test');
+  await openMovingCamera(page, camera);
   const video = page.locator('#live-video');
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/, { timeout: 10000 });
   await expect(page.locator('#stream-connecting')).toBeHidden();
@@ -343,7 +380,7 @@ test('WebRTC stays live when even the first frame callback is delayed', async ({
   }, browserName === 'chromium');
   const camera = await serveWebRTC(page);
   await page.route('**/api/cameras/test/live.m3u8', () => {});
-  await page.goto('/camera?name=test');
+  await openMovingCamera(page, camera);
   const video = page.locator('#live-video');
   const presented = () => video.evaluate(v => {
     const q = v.getVideoPlaybackQuality();

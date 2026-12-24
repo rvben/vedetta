@@ -16,6 +16,17 @@ const (
 	yoloOutputSize = (4 + numClasses) * numDetections
 )
 
+// yoloFormat is YOLOv8: the frame letterboxed into a square, and one column per
+// candidate holding a box and class scores.
+var yoloFormat = &modelFormat{
+	name:         "YOLOv8",
+	inputSize:    modelInputSize,
+	outputShape:  []int{1, 4 + numClasses, numDetections},
+	prepareRGBA:  prepareInputInto,
+	prepareRGB24: prepareInputFromRGB24Into,
+	decode:       processOutput,
+}
+
 // prepareInput converts an RGBA image to a float32 tensor in CHW format
 // normalized to [0, 1], resized to 640x640 with letterboxing.
 func prepareInput(img *image.RGBA) ([]float32, float64, float64, float64) {

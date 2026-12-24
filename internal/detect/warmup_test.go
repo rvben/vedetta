@@ -136,6 +136,35 @@ func reluModel() []byte {
 	return pbModel(node, nil, []string{"X"}, []string{"Y"})
 }
 
+// pbFloatValue builds the ValueInfoProto of a float tensor.
+func pbFloatValue(name string, dims []int64) []byte {
+	var shape []byte
+	for _, dim := range dims {
+		shape = append(shape, pbBytes(1, pbVarintField(1, uint64(dim)))...)
+	}
+	tensor := append(pbVarintField(1, 1), pbBytes(2, shape)...) // elem_type = FLOAT
+	return append(pbString(1, name), pbBytes(2, pbBytes(1, tensor))...)
+}
+
+// constantModel builds a model that declares the given input and returns zeros
+// in the given shape.
+func constantModel(input, output []int64) []byte {
+	size := int64(1)
+	for _, dim := range output {
+		size *= dim
+	}
+	var graph []byte
+	graph = append(graph, pbBytes(1, pbNode("relu0", "Relu", []string{"zeros"}, []string{"Y"}, nil))...)
+	graph = append(graph, pbString(2, "constant")...)
+	graph = append(graph, pbBytes(5, pbFloatTensor("zeros", output, make([]float32, size)))...)
+	graph = append(graph, pbBytes(11, pbFloatValue("X", input))...)
+	graph = append(graph, pbBytes(12, pbFloatValue("Y", output))...)
+
+	model := pbVarintField(1, 9)
+	model = append(model, pbBytes(7, graph)...)
+	return append(model, pbBytes(8, pbVarintField(2, 20))...)
+}
+
 // ======================================================================
 // Warm-up
 // ======================================================================
@@ -163,6 +192,35 @@ func TestNewGoBackend_RejectsWrongOutputSize(t *testing.T) {
 	if !strings.Contains(err.Error(), "warm-up") {
 		t.Errorf("error %q does not say the warm-up failed", err)
 	}
+}
+
+// checkOutputLayouts builds a backend from models that take RF-DETR's input. A
+// transposed output has the right number of values and would be read as
+// nonsense, so only the exact layout may load.
+func checkOutputLayouts(t *testing.T, build func(modelData []byte) (Backend, error)) {
+	t.Helper()
+	input := []int64{1, 3, 384, 384}
+	backend, err := build(constantModel(input, []int64{1, 300, 95}))
+	if err != nil {
+		t.Fatalf("the RF-DETR layout was refused: %v", err)
+	}
+	defer backend.Close()
+	if backend.format() != rfdetrFormat {
+		t.Errorf("model taken for %v, want RF-DETR", backend.format())
+	}
+	for _, output := range [][]int64{{1, 95, 300}, {1, 300, 91}, {300, 95}} {
+		backend, err := build(constantModel(input, output))
+		if err == nil {
+			backend.Close()
+			t.Errorf("a model with output %v was accepted", output)
+		} else if !strings.Contains(err.Error(), "warm-up") {
+			t.Errorf("output %v: error %q does not say the warm-up failed", output, err)
+		}
+	}
+}
+
+func TestNewGoBackend_ChecksOutputLayout(t *testing.T) {
+	checkOutputLayouts(t, func(data []byte) (Backend, error) { return NewGoBackend(data) })
 }
 
 // The bundled model must survive its own warm-up.

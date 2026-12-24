@@ -74,9 +74,14 @@ static OrtStatus* ort_GetTensorTypeAndShape(const OrtApi* api,
 	return api->GetTensorTypeAndShape(val, out);
 }
 
-static OrtStatus* ort_GetTensorShapeElementCount(const OrtApi* api,
+static OrtStatus* ort_GetDimensionsCount(const OrtApi* api,
 	const OrtTensorTypeAndShapeInfo* info, size_t* out) {
-	return api->GetTensorShapeElementCount(info, out);
+	return api->GetDimensionsCount(info, out);
+}
+
+static OrtStatus* ort_GetDimensions(const OrtApi* api,
+	const OrtTensorTypeAndShapeInfo* info, int64_t* out, size_t count) {
+	return api->GetDimensions(info, out, count);
 }
 
 static OrtStatus* ort_SessionGetInputName(const OrtApi* api,
@@ -156,6 +161,8 @@ import (
 	"fmt"
 	"runtime"
 	"unsafe"
+
+	"github.com/rvben/vedetta/internal/detect/onnxruntime"
 )
 
 // CAPIBackend wraps the ONNX Runtime C API for high-performance inference.
@@ -171,6 +178,7 @@ type CAPIBackend struct {
 	inputName  *C.char
 	outputName *C.char
 
+	model      *modelFormat
 	inputShape [4]C.int64_t
 
 	// Reusable output buffer to avoid allocation per inference.
@@ -187,7 +195,15 @@ func NewCAPIBackend(modelData []byte) (*CAPIBackend, error) {
 		return nil, fmt.Errorf("empty model data")
 	}
 
-	b := &CAPIBackend{}
+	shape, err := onnxruntime.ModelInputShape(modelData)
+	if err != nil {
+		return nil, err
+	}
+	model, err := formatForInput(shape)
+	if err != nil {
+		return nil, err
+	}
+	b := &CAPIBackend{model: model}
 
 	b.api = C.get_ort_api()
 	if b.api == nil {
@@ -259,15 +275,23 @@ func NewCAPIBackend(modelData []byte) (*CAPIBackend, error) {
 	b.outputName = C.CString(C.GoString(namePtr))
 	C.ort_alloc_free(alloc, unsafe.Pointer(namePtr))
 
-	b.inputShape = [4]C.int64_t{1, 3, 640, 640}
+	size := C.int64_t(model.inputSize)
+	b.inputShape = [4]C.int64_t{1, 3, size, size}
+
+	// One inference before the backend is handed out: a model that cannot run
+	// or has another output layout fails here instead of on every frame.
+	if _, err := b.Run(make([]float32, model.inputLen())); err != nil {
+		b.Close()
+		return nil, fmt.Errorf("model warm-up: %w", err)
+	}
 
 	return b, nil
 }
 
 // Run executes inference using the C ONNX Runtime.
 func (b *CAPIBackend) Run(input []float32) ([]float32, error) {
-	if len(input) != inputTensorSize {
-		return nil, fmt.Errorf("input size %d, want %d", len(input), inputTensorSize)
+	if err := checkInput(b.model, input); err != nil {
+		return nil, err
 	}
 
 	// Pin Go memory so the GC won't relocate the input slice while C holds
@@ -310,11 +334,20 @@ func (b *CAPIBackend) Run(input []float32) ([]float32, error) {
 	}
 	defer C.ort_ReleaseTensorTypeAndShapeInfo(b.api, info)
 
-	var outputSize C.size_t
-	if err := b.check(C.ort_GetTensorShapeElementCount(b.api, info, &outputSize)); err != nil {
-		return nil, fmt.Errorf("get output element count: %w", err)
+	var rank C.size_t
+	if err := b.check(C.ort_GetDimensionsCount(b.api, info, &rank)); err != nil {
+		return nil, fmt.Errorf("get output rank: %w", err)
 	}
-	n := int(outputSize)
+	shape := make([]int64, int(rank))
+	if len(shape) > 0 {
+		if err := b.check(C.ort_GetDimensions(b.api, info, (*C.int64_t)(unsafe.Pointer(&shape[0])), rank)); err != nil {
+			return nil, fmt.Errorf("get output dimensions: %w", err)
+		}
+	}
+	if err := b.model.checkOutput(shape); err != nil {
+		return nil, err
+	}
+	n := b.model.outputLen()
 
 	// Reuse output buffer across runs.
 	if cap(b.outputBuf) < n {
@@ -330,6 +363,8 @@ func (b *CAPIBackend) Run(input []float32) ([]float32, error) {
 
 	return b.outputBuf, nil
 }
+
+func (b *CAPIBackend) format() *modelFormat { return b.model }
 
 // Close releases all C ONNX Runtime resources. Safe to call multiple times.
 func (b *CAPIBackend) Close() {

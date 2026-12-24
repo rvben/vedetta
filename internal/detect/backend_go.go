@@ -13,6 +13,7 @@ import (
 // Not safe for concurrent use. Each goroutine needs its own instance.
 type GoBackend struct {
 	session   *onnxruntime.Session
+	model     *modelFormat
 	inputMap  map[string]*onnxruntime.Tensor
 	inputKey  string
 	outputKey string
@@ -32,8 +33,13 @@ func NewGoBackend(modelData []byte) (*GoBackend, error) {
 	}
 
 	inputKey := inputNames[0]
+	model, err := formatForInput(session.InputShape(inputKey))
+	if err != nil {
+		return nil, err
+	}
 	b := &GoBackend{
 		session:   session,
+		model:     model,
 		inputKey:  inputKey,
 		outputKey: outputNames[0],
 		inputMap:  map[string]*onnxruntime.Tensor{inputKey: nil},
@@ -56,25 +62,20 @@ func (b *GoBackend) warmUp() (err error) {
 		}
 	}()
 
-	output, err := b.Run(make([]float32, inputTensorSize))
-	if err != nil {
+	if _, err := b.Run(make([]float32, b.model.inputLen())); err != nil {
 		return fmt.Errorf("model warm-up: %w", err)
-	}
-	if len(output) != yoloOutputSize {
-		return fmt.Errorf("model warm-up: output has %d elements, want %d for the YOLOv8 (1,84,8400) layout",
-			len(output), yoloOutputSize)
 	}
 	return nil
 }
 
 // Run executes inference using the pure Go ONNX runtime.
 func (b *GoBackend) Run(input []float32) ([]float32, error) {
-	if len(input) != inputTensorSize {
-		return nil, fmt.Errorf("input size %d, want %d", len(input), inputTensorSize)
+	if err := checkInput(b.model, input); err != nil {
+		return nil, err
 	}
 
 	inputTensor := onnxruntime.NewTensor(
-		[]int64{1, 3, modelInputSize, modelInputSize}, input,
+		[]int64{1, 3, int64(b.model.inputSize), int64(b.model.inputSize)}, input,
 	)
 
 	// Reuse the map — only update the value pointer.
@@ -90,8 +91,14 @@ func (b *GoBackend) Run(input []float32) ([]float32, error) {
 		return nil, fmt.Errorf("model produced no %q tensor", b.outputKey)
 	}
 
+	if err := b.model.checkOutput(output.Shape); err != nil {
+		return nil, err
+	}
+
 	return output.Data, nil
 }
+
+func (b *GoBackend) format() *modelFormat { return b.model }
 
 // Close is a no-op for the pure Go backend (no external resources).
 func (b *GoBackend) Close() {}

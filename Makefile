@@ -1,4 +1,4 @@
-.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy deploy-built test-deploy release-patch release-minor release-major
+.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench rfdetr-model coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy deploy-built test-deploy release-patch release-minor release-major
 
 BINARY := vedetta
 BUILD_DIR := ./build
@@ -33,6 +33,8 @@ PYTHON_VERSION := 3.15
 COREML_PYTHON_VERSION := 3.14
 ONNXRUNTIME_VERSION := 1.32.0# upd: pypi onnxruntime
 COREML_ONNX_MODEL ?= internal/detect/models/yolov8n.onnx
+RFDETR_REVISION := eae21cee0687a91bcf9fa071605c48d7705d2d91
+RFDETR_SOURCE ?=
 
 build:
 	go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY) ./cmd/vedetta
@@ -166,15 +168,24 @@ bench:
 	go test ./internal/stream/ -run '^$$' -bench '^BenchmarkRepublish$$' -benchmem -count=1
 	go test ./internal/media/ -run '^$$' -bench '^BenchmarkRecordingG711ToPCM$$' -benchmem -count=1
 
-# Convert the ONNX detection model into the archive the coreml backend loads
+# Rewrite the published RF-DETR nano export into a model Vedetta's backends can
+# run. Download the source yourself from
+# https://huggingface.co/onnx-community/rfdetr_nano-ONNX at $(RFDETR_REVISION).
+rfdetr-model:
+	@test -n "$(RFDETR_SOURCE)" || (echo "Set RFDETR_SOURCE to onnx/model.onnx from https://huggingface.co/onnx-community/rfdetr_nano-ONNX/tree/$(RFDETR_REVISION)"; exit 1)
+	uv run --no-project --python $(COREML_PYTHON_VERSION) --with onnxruntime==$(ONNXRUNTIME_VERSION) --with onnx --with onnxsim --with numpy \
+		python tools/rfdetr/prepare.py "$(RFDETR_SOURCE)" internal/detect/models/rfdetr-nano.onnx
+
+# Convert an ONNX detection model into the archive the coreml backend loads
 # (macOS only: the conversion is ONNX Runtime's Core ML translation). Two
-# exports are never the same bytes, so after publishing a new one update
-# coreMLArchiveSHA256 to the checksum this prints. Runs on Python
+# exports are never the same bytes, so after publishing a new one of the
+# default model update coreMLArchiveSHA256 to the checksum this prints. Set
+# COREML_ONNX_MODEL to convert another model. Runs on Python
 # $(COREML_PYTHON_VERSION) rather than $(PYTHON_VERSION) because onnxruntime
 # publishes no wheel for the newer one.
 coreml-model:
 	uv run --no-project --python $(COREML_PYTHON_VERSION) --with onnxruntime==$(ONNXRUNTIME_VERSION) --with numpy \
-		python tools/coreml/export.py "$(COREML_ONNX_MODEL)" internal/detect/models/yolov8n-coreml.zip
+		python tools/coreml/export.py "$(COREML_ONNX_MODEL)" "internal/detect/models/$(basename $(notdir $(COREML_ONNX_MODEL)))-coreml.zip"
 
 # Install the linter CI uses. The version is pinned because an unpinned
 # "@latest" lets a golangci-lint release turn main red with no change to this

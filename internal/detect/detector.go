@@ -26,7 +26,7 @@ type Detector struct {
 	config       config.DetectConfig
 	backend      Backend
 	enabled      bool
-	inputBuf     []float32       // reusable preprocessing buffer [3*640*640], guarded by mu
+	inputBuf     []float32       // reusable preprocessing buffer, guarded by mu
 	labelAllowed map[string]bool // nil = allow all labels
 }
 
@@ -51,7 +51,7 @@ func New(cfg config.DetectConfig) *Detector {
 	}
 
 	d.enabled = true
-	slog.Info("object detection initialized", "backend", d.backend.Name())
+	slog.Info("object detection initialized", "model", d.backend.format().name, "backend", d.backend.Name())
 
 	return d
 }
@@ -125,10 +125,11 @@ func (d *Detector) detectImage(img *image.RGBA, bestEffort bool) (result []Detec
 	}
 	defer d.mu.Unlock()
 
+	model := d.backend.format()
 	if d.inputBuf == nil {
-		d.inputBuf = make([]float32, 3*modelInputSize*modelInputSize)
+		d.inputBuf = make([]float32, model.inputLen())
 	}
-	inputData, scale, padX, padY := prepareInputInto(d.inputBuf, img)
+	inputData, scale, padX, padY := model.prepareRGBA(d.inputBuf, img)
 
 	output, err := d.backend.Run(inputData)
 	if err != nil {
@@ -137,7 +138,7 @@ func (d *Detector) detectImage(img *image.RGBA, bestEffort bool) (result []Detec
 	}
 
 	bounds := img.Bounds()
-	return d.filterLabels(processOutput(output, d.config.ScoreThreshold, scale, padX, padY, bounds.Dx(), bounds.Dy())), true
+	return d.filterLabels(model.decode(output, d.config.ScoreThreshold, scale, padX, padY, bounds.Dx(), bounds.Dy())), true
 }
 
 // DetectRGB24 runs object detection directly on RGB24 frame data,
@@ -159,10 +160,11 @@ func (d *Detector) DetectRGB24(data []byte, w, h int) (result []Detection) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	model := d.backend.format()
 	if d.inputBuf == nil {
-		d.inputBuf = make([]float32, 3*modelInputSize*modelInputSize)
+		d.inputBuf = make([]float32, model.inputLen())
 	}
-	inputData, scale, padX, padY := prepareInputFromRGB24Into(d.inputBuf, data, w, h)
+	inputData, scale, padX, padY := model.prepareRGB24(d.inputBuf, data, w, h)
 
 	output, err := d.backend.Run(inputData)
 	if err != nil {
@@ -170,7 +172,7 @@ func (d *Detector) DetectRGB24(data []byte, w, h int) (result []Detection) {
 		return nil
 	}
 
-	return d.filterLabels(processOutput(output, d.config.ScoreThreshold, scale, padX, padY, w, h))
+	return d.filterLabels(model.decode(output, d.config.ScoreThreshold, scale, padX, padY, w, h))
 }
 
 // SetScoreThreshold updates the score threshold for detection. Thread-safe.

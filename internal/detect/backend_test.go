@@ -35,6 +35,8 @@ func (m *mockBackend) Close() { m.closed++ }
 
 func (m *mockBackend) Name() string { return m.name }
 
+func (m *mockBackend) format() *modelFormat { return yoloFormat }
+
 // --- interface compliance ---
 
 func TestBackendInterfaceCompliance(t *testing.T) {
@@ -118,7 +120,7 @@ func TestGoBackend_Run(t *testing.T) {
 	}
 	defer b.Close()
 
-	input := make([]float32, inputTensorSize)
+	input := make([]float32, yoloFormat.inputLen())
 	output, err := b.Run(input)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -152,7 +154,7 @@ func TestGoBackend_MultipleRuns(t *testing.T) {
 	}
 	defer b.Close()
 
-	input := make([]float32, inputTensorSize)
+	input := make([]float32, yoloFormat.inputLen())
 	for i := range 5 {
 		output, err := b.Run(input)
 		if err != nil {
@@ -180,7 +182,7 @@ func TestGoBackend_ConcurrentInstances(t *testing.T) {
 			}
 			defer b.Close()
 
-			input := make([]float32, inputTensorSize)
+			input := make([]float32, yoloFormat.inputLen())
 			_, err = b.Run(input)
 			if err != nil {
 				errs <- err
@@ -358,7 +360,7 @@ func BenchmarkGoBackend_Run(b *testing.B) {
 	}
 	defer backend.Close()
 
-	input := make([]float32, inputTensorSize)
+	input := make([]float32, yoloFormat.inputLen())
 
 	b.ResetTimer()
 	b.ReportAllocs()
@@ -456,6 +458,8 @@ func (b *blockingBackend) Close() {
 }
 
 func (b *blockingBackend) Name() string { return "blocking" }
+
+func (b *blockingBackend) format() *modelFormat { return yoloFormat }
 
 // A native backend freed while a call is inside it is a use-after-free, and
 // shutdown closes detectors without waiting for the cameras that use them. So

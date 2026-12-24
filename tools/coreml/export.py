@@ -1,4 +1,4 @@
-"""Convert the YOLO ONNX model into the Core ML package the coreml backend loads.
+"""Convert an ONNX detection model into the Core ML package the coreml backend loads.
 
 ONNX Runtime's Core ML execution provider translates an ONNX graph into a Core
 ML ML Program and can keep the result on disk. This script runs that
@@ -26,7 +26,6 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
-PACKAGE_NAME = "yolov8n.mlpackage"
 AUTHOR = "com.microsoft.OnnxRuntime"
 
 # A package manifest names its two items by UUID. The values only have to be
@@ -76,8 +75,11 @@ def translate(onnx_path: Path, cache_dir: Path) -> Path:
     return packages[0]
 
 
-def package_files(package: Path) -> dict[str, bytes]:
-    """Returns the archive entries for a translated package, keyed by path."""
+def package_files(package: Path, name: str) -> dict[str, bytes]:
+    """Returns the archive entries for a translated package, keyed by path.
+
+    name is the package directory the archive unpacks to.
+    """
     data_dir = package / "Data" / AUTHOR
     manifest = {
         "fileFormatVersion": "1.0.0",
@@ -98,9 +100,9 @@ def package_files(package: Path) -> dict[str, bytes]:
         "rootModelIdentifier": MODEL_ITEM_ID,
     }
     return {
-        f"{PACKAGE_NAME}/Manifest.json": (json.dumps(manifest, indent=4, sort_keys=True) + "\n").encode(),
-        f"{PACKAGE_NAME}/Data/{AUTHOR}/model.mlmodel": (data_dir / "model.mlmodel").read_bytes(),
-        f"{PACKAGE_NAME}/Data/{AUTHOR}/weights/weight.bin": (data_dir / "weights" / "weight.bin").read_bytes(),
+        f"{name}/Manifest.json": (json.dumps(manifest, indent=4, sort_keys=True) + "\n").encode(),
+        f"{name}/Data/{AUTHOR}/model.mlmodel": (data_dir / "model.mlmodel").read_bytes(),
+        f"{name}/Data/{AUTHOR}/weights/weight.bin": (data_dir / "weights" / "weight.bin").read_bytes(),
     }
 
 
@@ -121,7 +123,7 @@ def main() -> int:
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as cache:
-        files = package_files(translate(args.onnx, Path(cache)))
+        files = package_files(translate(args.onnx, Path(cache)), f"{args.onnx.stem}.mlpackage")
     write_archive(files, args.out)
 
     digest = hashlib.sha256(args.out.read_bytes()).hexdigest()

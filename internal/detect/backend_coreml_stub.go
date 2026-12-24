@@ -22,6 +22,8 @@ func (b *CoreMLBackend) Run(_ []float32) ([]float32, error) {
 
 func (b *CoreMLBackend) Close() {}
 
+func (b *CoreMLBackend) format() *modelFormat { return nil }
+
 func (b *CoreMLBackend) Name() string { return "Core ML [not compiled]" }
 
 func compileCoreMLModel(_, _ string) error { return errCoreMLNotCompiledIn }

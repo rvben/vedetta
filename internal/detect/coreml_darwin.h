@@ -14,12 +14,18 @@ int vd_coreml_compile(const char *src, const char *dst, char **err);
 // default model, which targets macOS 15.
 int vd_coreml_default_model_supported(void);
 
+#define VD_COREML_MAX_DIMS 5
+
+typedef struct {
+    size_t count;
+    size_t dims[VD_COREML_MAX_DIMS];
+} vd_coreml_shape;
+
 // vd_coreml_open loads the compiled model at path and returns an opaque handle,
-// or NULL on failure. The model must take one float32 array of exactly
-// inputShape and return one of exactly outputShape; a model with any other
-// layout is refused, because its scalars would be read in the wrong order.
-void *vd_coreml_open(const char *path, const size_t *inputShape, size_t inputDims, const size_t *outputShape,
-                     size_t outputDims, char **err);
+// or NULL on failure. The model must take one float32 array and return one.
+// Their shapes are stored in input and output, for the caller to compare with
+// the layout it reads and writes.
+void *vd_coreml_open(const char *path, vd_coreml_shape *input, vd_coreml_shape *output, char **err);
 
 // vd_coreml_run copies one input array from input into the model, runs it, and
 // copies one output array to output. Returns 0 on success. A handle

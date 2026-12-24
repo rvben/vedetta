@@ -32,31 +32,26 @@ static void vd_set_error(char **err, NSString *context, NSError *error) {
     *err = strdup(message.UTF8String);
 }
 
-// vd_shape_matches reports whether a model's shape is exactly the wanted one.
-static BOOL vd_shape_matches(NSArray<NSNumber *> *shape, const size_t *want, size_t dims) {
-    if (shape.count != dims) {
+// vd_read_shape copies a model's shape out, and reports whether it is one a
+// fixed-size buffer can serve.
+static BOOL vd_read_shape(NSArray<NSNumber *> *shape, vd_coreml_shape *out) {
+    if (shape.count == 0 || shape.count > VD_COREML_MAX_DIMS) {
         return NO;
     }
-    for (size_t i = 0; i < dims; i++) {
-        if (shape[i].integerValue < 0 || (size_t)shape[i].integerValue != want[i]) {
+    out->count = shape.count;
+    for (size_t i = 0; i < shape.count; i++) {
+        if (shape[i].integerValue <= 0) {
             return NO;
         }
+        out->dims[i] = (size_t)shape[i].integerValue;
     }
     return YES;
 }
 
-static NSString *vd_shape_string(const size_t *shape, size_t dims) {
-    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:dims];
-    for (size_t i = 0; i < dims; i++) {
-        [parts addObject:[NSString stringWithFormat:@"%zu", shape[i]]];
-    }
-    return [parts componentsJoinedByString:@","];
-}
-
-static size_t vd_scalar_count(const size_t *shape, size_t dims) {
+static size_t vd_scalar_count(const vd_coreml_shape *shape) {
     size_t count = 1;
-    for (size_t i = 0; i < dims; i++) {
-        count *= shape[i];
+    for (size_t i = 0; i < shape->count; i++) {
+        count *= shape->dims[i];
     }
     return count;
 }
@@ -108,13 +103,12 @@ int vd_coreml_compile(const char *src, const char *dst, char **err) {
     }
 }
 
-void *vd_coreml_open(const char *path, const size_t *wantInput, size_t inputDims, const size_t *wantOutput,
-                     size_t outputDims, char **err) {
+void *vd_coreml_open(const char *path, vd_coreml_shape *inputDims, vd_coreml_shape *outputDims, char **err) {
     @autoreleasepool {
         MLModelConfiguration *config = [[MLModelConfiguration alloc] init];
         // The GPU, with the CPU for anything it cannot run. The Neural Engine is
-        // left out on purpose: it computes in half precision, and for this model
-        // it measured several times slower than the GPU.
+        // left out on purpose: it computes in half precision, and with YOLOv8 it
+        // measured several times slower than the GPU.
         config.computeUnits = MLComputeUnitsCPUAndGPU;
 
         NSError *error = nil;
@@ -146,15 +140,8 @@ void *vd_coreml_open(const char *path, const size_t *wantInput, size_t inputDims
             return NULL;
         }
 
-        if (!vd_shape_matches(inputShape.shape, wantInput, inputDims) ||
-            !vd_shape_matches(outputShape.shape, wantOutput, outputDims)) {
-            vd_set_error(err,
-                         [NSString stringWithFormat:@"model maps (%@) to (%@), want (%@) to (%@)",
-                                                    [inputShape.shape componentsJoinedByString:@","],
-                                                    [outputShape.shape componentsJoinedByString:@","],
-                                                    vd_shape_string(wantInput, inputDims),
-                                                    vd_shape_string(wantOutput, outputDims)],
-                         nil);
+        if (!vd_read_shape(inputShape.shape, inputDims) || !vd_read_shape(outputShape.shape, outputDims)) {
+            vd_set_error(err, @"model input and output must have a fixed shape", nil);
             return NULL;
         }
 
@@ -172,8 +159,8 @@ void *vd_coreml_open(const char *path, const size_t *wantInput, size_t inputDims
         handle.inputName = inputDesc.name;
         handle.outputName = outputDesc.name;
         handle.outputShape = outputShape.shape;
-        handle.inputCount = vd_scalar_count(wantInput, inputDims);
-        handle.outputCount = vd_scalar_count(wantOutput, outputDims);
+        handle.inputCount = vd_scalar_count(inputDims);
+        handle.outputCount = vd_scalar_count(outputDims);
 
         return (void *)CFBridgingRetain(handle);
     }

@@ -12,7 +12,6 @@ import "C"
 
 import (
 	"errors"
-	"fmt"
 	"unsafe"
 )
 
@@ -25,42 +24,45 @@ const coreMLBackendCompiledIn = true
 // Not safe for concurrent use. Each goroutine needs its own instance.
 type CoreMLBackend struct {
 	handle unsafe.Pointer
+	model  *modelFormat
 	output []float32
 }
 
 // NewCoreMLBackend loads a compiled Core ML model (a .mlmodelc directory).
 func NewCoreMLBackend(compiledModelPath string) (*CoreMLBackend, error) {
-	// The layouts prepareInputInto writes and processOutput reads.
-	handle, err := openCoreMLModel(compiledModelPath,
-		[]int{1, 3, modelInputSize, modelInputSize},
-		[]int{1, 4 + numClasses, numDetections})
+	handle, model, err := openCoreMLModel(compiledModelPath, modelFormats)
 	if err != nil {
 		return nil, err
 	}
-	return &CoreMLBackend{handle: handle, output: make([]float32, yoloOutputSize)}, nil
+	return &CoreMLBackend{handle: handle, model: model, output: make([]float32, model.outputLen())}, nil
 }
 
-// openCoreMLModel loads a compiled model that maps one float32 array of
-// inputShape to one of outputShape, and refuses any other.
-func openCoreMLModel(compiledModelPath string, inputShape, outputShape []int) (unsafe.Pointer, error) {
+// openCoreMLModel loads a compiled model that maps one float32 array to
+// another in one of the given formats, and refuses any other.
+func openCoreMLModel(compiledModelPath string, formats []*modelFormat) (unsafe.Pointer, *modelFormat, error) {
 	path := C.CString(compiledModelPath)
 	defer C.free(unsafe.Pointer(path))
 
-	in := make([]C.size_t, len(inputShape))
-	for i, dim := range inputShape {
-		in[i] = C.size_t(dim)
-	}
-	out := make([]C.size_t, len(outputShape))
-	for i, dim := range outputShape {
-		out[i] = C.size_t(dim)
-	}
-
+	var in, out C.vd_coreml_shape
 	var cerr *C.char
-	handle := C.vd_coreml_open(path, &in[0], C.size_t(len(in)), &out[0], C.size_t(len(out)), &cerr)
+	handle := C.vd_coreml_open(path, &in, &out, &cerr)
 	if handle == nil {
-		return nil, coreMLError(cerr)
+		return nil, nil, coreMLError(cerr)
 	}
-	return handle, nil
+	model, err := formatForShapes(formats, coreMLShape(in), coreMLShape(out))
+	if err != nil {
+		C.vd_coreml_close(handle)
+		return nil, nil, err
+	}
+	return handle, model, nil
+}
+
+func coreMLShape(shape C.vd_coreml_shape) []int {
+	dims := make([]int, shape.count)
+	for i := range dims {
+		dims[i] = int(shape.dims[i])
+	}
+	return dims
 }
 
 // coreMLDefaultModelSupported reports whether this system can load the default
@@ -74,8 +76,8 @@ func (b *CoreMLBackend) Run(input []float32) ([]float32, error) {
 	if b.handle == nil {
 		return nil, errors.New("core ML backend is closed")
 	}
-	if len(input) != inputTensorSize {
-		return nil, fmt.Errorf("input size %d, want %d", len(input), inputTensorSize)
+	if err := checkInput(b.model, input); err != nil {
+		return nil, err
 	}
 
 	var cerr *C.char
@@ -92,6 +94,8 @@ func (b *CoreMLBackend) Close() {
 		b.handle = nil
 	}
 }
+
+func (b *CoreMLBackend) format() *modelFormat { return b.model }
 
 func (b *CoreMLBackend) Name() string { return "Core ML" }
 

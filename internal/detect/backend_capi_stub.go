@@ -22,4 +22,6 @@ func (b *CAPIBackend) Run(_ []float32) ([]float32, error) {
 
 func (b *CAPIBackend) Close() {}
 
+func (b *CAPIBackend) format() *modelFormat { return nil }
+
 func (b *CAPIBackend) Name() string { return "ONNX Runtime (C API) [not compiled]" }

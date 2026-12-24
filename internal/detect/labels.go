@@ -1,6 +1,6 @@
 package detect
 
-// COCO dataset class labels (80 classes) used by YOLOv8 models.
+// COCO dataset class labels (80 classes) in the order YOLOv8 numbers them.
 var CocoLabels = []string{
 	"person", "bicycle", "car", "motorcycle", "airplane",
 	"bus", "train", "truck", "boat", "traffic light",

@@ -24,8 +24,8 @@ before choosing cameras or hardware for a production installation.
   ONVIF Profile T talkback, and on-demand handling for sleeping battery cameras.
 - **Notifications:** [web push and Pushover](docs/notifications.md), with event
   photos, immediate doorbell alerts, and finalized detection incidents.
-- **Local intelligence:** motion-gated YOLOv8 detection, greedy IoU object
-  tracking, zones and presence, face recognition, and object re-identification.
+- **Local intelligence:** motion-gated YOLOv8 or RF-DETR detection, greedy IoU
+  object tracking, zones and presence, face recognition, and object re-identification.
 - **Operations:** guided setup, an installable web app, Prometheus metrics,
   optional OpenTelemetry traces and logs, health probes, and recording-gap and
   storage safeguards.
@@ -225,6 +225,30 @@ codecs:
 The default build uses the pure-Go ONNX Runtime binding. `make build-capi`
 builds the C API variant. Both currently run inference on CPU. VideoToolbox is
 available on macOS; VA-API and NVDEC require the opt-in Linux hardware build.
+
+#### RF-DETR nano
+
+Setting `model_path` to a prepared RF-DETR nano model replaces YOLOv8n. It finds
+more small and partly hidden vehicles and bicycles and costs more time per
+frame: roughly 2.5 times as much through Core ML and 3 to 4 times on CPU. The
+pure-Go engine outside macOS needs several seconds per frame, too slow for live
+detection, so use it with `backend: coreml`. Scores are not comparable between the two models;
+start RF-DETR at `score_threshold: 0.7`.
+
+Download `onnx/model.onnx` from the
+[published export](https://huggingface.co/onnx-community/rfdetr_nano-ONNX/tree/eae21cee0687a91bcf9fa071605c48d7705d2d91)
+and prepare it:
+
+```sh
+make rfdetr-model RFDETR_SOURCE=/path/to/model.onnx
+
+# Only for backend: coreml, on macOS
+make coreml-model COREML_ONNX_MODEL=internal/detect/models/rfdetr-nano.onnx
+unzip internal/detect/models/rfdetr-nano-coreml.zip -d /path/to/models
+```
+
+Point `model_path` at `internal/detect/models/rfdetr-nano.onnx`, or at the
+unpacked `rfdetr-nano.mlpackage` for Core ML.
 
 ### MQTT and Home Assistant
 

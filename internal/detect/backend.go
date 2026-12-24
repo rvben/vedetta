@@ -1,5 +1,7 @@
 package detect
 
+import "fmt"
+
 // Backend is the inference engine interface. Implementations execute an ONNX
 // model and return raw output tensors as flat float32 slices.
 //
@@ -9,8 +11,8 @@ package detect
 // Thread safety: A single Backend instance is NOT safe for concurrent use.
 // Each goroutine must use its own Backend, or callers must serialize access.
 type Backend interface {
-	// Run executes inference on a preprocessed CHW input tensor [1,3,640,640].
-	// The input slice must have exactly inputTensorSize elements.
+	// Run executes inference on a preprocessed CHW input tensor.
+	// The input slice must have exactly format().inputLen() elements.
 	// Returns the raw model output as a flat float32 slice.
 	// The returned slice may be reused on the next call to Run.
 	Run(input []float32) ([]float32, error)
@@ -21,6 +23,15 @@ type Backend interface {
 
 	// Name returns a human-readable backend name for logging.
 	Name() string
+
+	// format returns the format of the loaded model.
+	format() *modelFormat
 }
 
-const inputTensorSize = 1 * 3 * modelInputSize * modelInputSize // 1*3*640*640 = 1,228,800
+// checkInput reports an input of the wrong size for the model.
+func checkInput(f *modelFormat, input []float32) error {
+	if len(input) != f.inputLen() {
+		return fmt.Errorf("input size %d, want %d", len(input), f.inputLen())
+	}
+	return nil
+}

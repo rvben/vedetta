@@ -80,7 +80,7 @@ detection produces events.
 ### Detection and recognition
 
 `internal/media` decodes selected H.264 frames. `internal/detect` performs motion
-analysis, YOLOv8 inference, tracking, face work, and model management.
+analysis, YOLOv8 or RF-DETR inference, tracking, face work, and model management.
 `internal/reid` manages object embeddings and known-object matching.
 `internal/event` turns detections into durable events, artifacts, Activities,
 notifications, and integration messages. An Activity stays open until its
@@ -92,9 +92,10 @@ later; both decisions remain attributable correction history, separate from
 immutable raw evidence.
 
 The pure-Go and C ONNX Runtime bindings execute inference on CPU. On macOS the
-opt-in Core ML backend (`detect.backend: coreml`) runs the same YOLO model on
+opt-in Core ML backend (`detect.backend: coreml`) runs the same models on
 the GPU, from a Core ML package that `tools/coreml/export.py` derives from the
-ONNX model. VideoToolbox, VA-API, and NVDEC are decode backends, not detector
+ONNX model. The input size a model declares selects its format, which decides
+how frames are prepared and detections read (`internal/detect/format.go`). VideoToolbox, VA-API, and NVDEC are decode backends, not detector
 providers.
 
 ## Live and downstream streaming

@@ -23,7 +23,7 @@ snapshots/
 *.onnx
 
 # Core ML models: the exported archive, unpacked packages and compiled models
-yolov8n-coreml.zip
+*-coreml.zip
 *.mlpackage
 *.mlmodelc
 

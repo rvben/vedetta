@@ -13,24 +13,32 @@ import (
 	"testing"
 )
 
-// coreMLTestArchive is where a developer keeps the default model archive for
-// these tests (make coreml-model writes it there). It is not in the repository,
-// so the tests that need it skip without it.
-const coreMLTestArchive = "models/" + coreMLArchiveName
+// These are where a developer keeps the model archives for these tests (make
+// coreml-model writes them there). They are not in the repository, so the tests
+// that need one skip without it.
+const (
+	coreMLTestArchive       = "models/" + coreMLArchiveName
+	coreMLRFDETRTestArchive = "models/rfdetr-nano-coreml.zip"
+)
 
-// compileTestCoreMLModel unpacks the model archive and compiles it through the
-// same steps the backend takes, returning the compiled model's path.
+// compileTestCoreMLModel unpacks the default model's archive and compiles it
+// through the same steps the backend takes, returning the compiled model's path.
 func compileTestCoreMLModel(t *testing.T) string {
 	t.Helper()
-	if _, err := os.Stat(coreMLTestArchive); err != nil {
-		t.Skipf("%s not found, skipping", coreMLTestArchive)
+	return compileTestCoreMLArchive(t, coreMLTestArchive)
+}
+
+func compileTestCoreMLArchive(t *testing.T, archive string) string {
+	t.Helper()
+	if _, err := os.Stat(archive); err != nil {
+		t.Skipf("%s not found, skipping", archive)
 	}
 	if !coreMLDefaultModelSupported() {
-		t.Skip("the default model needs macOS 15 or later")
+		t.Skip("the exported models need macOS 15 or later")
 	}
 
 	unpacked := filepath.Join(t.TempDir(), "package")
-	if err := unzipInto(coreMLTestArchive, unpacked, maxArchiveBytes); err != nil {
+	if err := unzipInto(archive, unpacked, maxArchiveBytes); err != nil {
 		t.Fatalf("unpack model: %v", err)
 	}
 	packages, err := filepath.Glob(filepath.Join(unpacked, "*"+coreMLPackageExt))
@@ -46,8 +54,8 @@ func compileTestCoreMLModel(t *testing.T) string {
 
 // testInput fills a model input with a fixed pattern that varies across the
 // image and between channels.
-func testInput() []float32 {
-	input := make([]float32, inputTensorSize)
+func testInput(format *modelFormat) []float32 {
+	input := make([]float32, format.inputLen())
 	state := uint32(1)
 	for i := range input {
 		state = state*1664525 + 1013904223
@@ -71,9 +79,30 @@ func TestCoreMLTestArchiveIsThePinnedOne(t *testing.T) {
 }
 
 func TestCoreMLBackend_MatchesGoBackend(t *testing.T) {
-	modelData := loadTestModel(t)
-	compiled := compileTestCoreMLModel(t)
+	for _, tc := range []struct {
+		format        *modelFormat
+		onnx, archive string
+		// tolerance allows for the two runtimes ordering their float32
+		// arithmetic differently. YOLOv8 reports boxes in pixels up to 640 and
+		// scores up to 1, RF-DETR relative boxes and unbounded logits, which
+		// lose more precision on their way through a much deeper network.
+		tolerance float64
+	}{
+		{yoloFormat, "models/yolov8n.onnx", coreMLTestArchive, 0.01},
+		{rfdetrFormat, "models/rfdetr-nano.onnx", coreMLRFDETRTestArchive, 0.02},
+	} {
+		t.Run(tc.format.name, func(t *testing.T) {
+			modelData, err := os.ReadFile(tc.onnx)
+			if err != nil {
+				t.Skipf("%s not found, skipping", tc.onnx)
+			}
+			compareCoreMLWithGo(t, tc.format, modelData, compileTestCoreMLArchive(t, tc.archive), tc.tolerance)
+		})
+	}
+}
 
+func compareCoreMLWithGo(t *testing.T, format *modelFormat, modelData []byte, compiled string, tolerance float64) {
+	t.Helper()
 	reference, err := NewGoBackend(modelData)
 	if err != nil {
 		t.Fatalf("NewGoBackend: %v", err)
@@ -85,7 +114,11 @@ func TestCoreMLBackend_MatchesGoBackend(t *testing.T) {
 	}
 	defer backend.Close()
 
-	input := testInput()
+	if reference.format() != format || backend.format() != format {
+		t.Fatalf("backends took the model for %v and %v, want %v", reference.format(), backend.format(), format)
+	}
+
+	input := testInput(format)
 	want, err := reference.Run(input)
 	if err != nil {
 		t.Fatalf("go backend: %v", err)
@@ -98,10 +131,6 @@ func TestCoreMLBackend_MatchesGoBackend(t *testing.T) {
 		t.Fatalf("output has %d values, want %d", len(got), len(want))
 	}
 
-	// Box coordinates run to 640 and class scores to 1, and the two runtimes
-	// order their float32 arithmetic differently, so the outputs agree to a
-	// rounding margin rather than exactly.
-	const tolerance = 0.01
 	var worst float64
 	var energy float64
 	for i := range want {
@@ -131,13 +160,13 @@ func TestCoreMLBackend_SecondRunReflectsItsOwnInput(t *testing.T) {
 	}
 	defer backend.Close()
 
-	first, err := backend.Run(testInput())
+	first, err := backend.Run(testInput(yoloFormat))
 	if err != nil {
 		t.Fatal(err)
 	}
 	firstCopy := append([]float32(nil), first...)
 
-	second, err := backend.Run(make([]float32, inputTensorSize))
+	second, err := backend.Run(make([]float32, yoloFormat.inputLen()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,13 +184,13 @@ func TestCoreMLBackend_RejectsBadUse(t *testing.T) {
 		t.Fatalf("NewCoreMLBackend: %v", err)
 	}
 
-	if _, err := backend.Run(make([]float32, inputTensorSize-1)); err == nil {
+	if _, err := backend.Run(make([]float32, yoloFormat.inputLen()-1)); err == nil {
 		t.Fatal("a short input was accepted")
 	}
 
 	backend.Close()
 	backend.Close()
-	if _, err := backend.Run(make([]float32, inputTensorSize)); err == nil {
+	if _, err := backend.Run(make([]float32, yoloFormat.inputLen())); err == nil {
 		t.Fatal("a closed backend ran")
 	}
 }
@@ -189,18 +218,21 @@ func TestCompileCoreMLModel_RejectsWhatIsNotAModel(t *testing.T) {
 // real model for the transposed head stands in for loading a transposed model.
 func TestOpenCoreMLModel_RefusesAnotherLayout(t *testing.T) {
 	compiled := compileTestCoreMLModel(t)
-	input := []int{1, 3, modelInputSize, modelInputSize}
 
-	handle, err := openCoreMLModel(compiled, input, []int{1, numDetections, 4 + numClasses})
+	transposed := *yoloFormat
+	transposed.outputShape = []int{1, numDetections, 4 + numClasses}
+	handle, _, err := openCoreMLModel(compiled, []*modelFormat{&transposed})
 	if err == nil {
 		(&CoreMLBackend{handle: handle}).Close()
 		t.Fatal("a model with a transposed output was accepted")
 	}
-	if !strings.Contains(err.Error(), "1,84,8400") {
+	if !strings.Contains(err.Error(), "[1 84 8400]") {
 		t.Fatalf("error %q does not name the model's own layout", err)
 	}
 
-	handle, err = openCoreMLModel(compiled, []int{1, 3, modelInputSize, modelInputSize / 2}, []int{1, 4 + numClasses, numDetections})
+	smaller := *yoloFormat
+	smaller.inputSize = modelInputSize / 2
+	handle, _, err = openCoreMLModel(compiled, []*modelFormat{&smaller})
 	if err == nil {
 		(&CoreMLBackend{handle: handle}).Close()
 		t.Fatal("a model with a different input size was accepted")
@@ -222,7 +254,7 @@ func TestCoreMLBackend_InstancesRunConcurrently(t *testing.T) {
 		t.Fatalf("NewCoreMLBackend: %v", err)
 	}
 	for n := range instances {
-		inputs[n] = testInput()
+		inputs[n] = testInput(yoloFormat)
 		for i := range inputs[n] {
 			inputs[n][i] *= float32(n+1) / instances
 		}

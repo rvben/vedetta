@@ -8,6 +8,7 @@ import (
 // Session holds a loaded ONNX model ready for inference.
 type Session struct {
 	inputNames  []string
+	inputShapes map[string][]int64
 	outputNames []string
 	// Execution order: optimized nodes (fused ops applied).
 	execOrder []*NodeProto
@@ -52,6 +53,7 @@ func NewSession(modelData []byte) (*Session, error) {
 	}
 
 	s := &Session{
+		inputShapes:  make(map[string][]int64),
 		initializers: make(map[string]*Tensor),
 		tensorIDs:    make(map[string]int),
 	}
@@ -69,6 +71,7 @@ func NewSession(modelData []byte) (*Session, error) {
 	for _, inp := range model.Graph.Inputs {
 		if _, isInit := s.initializers[inp.Name]; !isInit {
 			s.inputNames = append(s.inputNames, inp.Name)
+			s.inputShapes[inp.Name] = inp.Shape
 		}
 	}
 	for _, out := range model.Graph.Outputs {
@@ -230,6 +233,32 @@ func sharesBuffer(a, b []float32) bool {
 // InputNames returns the model input tensor names.
 func (s *Session) InputNames() []string {
 	return s.inputNames
+}
+
+// InputShape returns the shape the model declares for an input. A dimension
+// the model leaves open is 0 or negative, and a model that declares no shape
+// yields nil.
+func (s *Session) InputShape(name string) []int64 {
+	return s.inputShapes[name]
+}
+
+// ModelInputShape returns the declared shape of a model's first input without
+// loading its weights.
+func ModelInputShape(modelData []byte) ([]int64, error) {
+	model, err := ParseModel(modelData)
+	if err != nil {
+		return nil, fmt.Errorf("parse model: %w", err)
+	}
+	weights := make(map[string]bool, len(model.Graph.Initializers))
+	for _, init := range model.Graph.Initializers {
+		weights[init.Name] = true
+	}
+	for _, input := range model.Graph.Inputs {
+		if !weights[input.Name] {
+			return input.Shape, nil
+		}
+	}
+	return nil, fmt.Errorf("model has no inputs")
 }
 
 // OutputNames returns the model output tensor names.

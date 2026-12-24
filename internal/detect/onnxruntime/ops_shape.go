@@ -2,6 +2,7 @@ package onnxruntime
 
 import (
 	"fmt"
+	"math"
 	"sort"
 )
 
@@ -209,20 +210,36 @@ func opSlice(inputs []*Tensor, _ *Attributes) ([]*Tensor, error) {
 		return []*Tensor{out}, nil
 	}
 
+	// Trailing dimensions taken whole are contiguous in both tensors, so each
+	// step of the dimensions before them copies one block.
 	inStrides := data.Strides()
-	outStrides := out.Strides()
-	outSize := out.Size()
+	outer, block := ndim, 1
+	for outer > 0 && dimStep[outer-1] == 1 && dimStart[outer-1] == 0 && outShape[outer-1] == data.Shape[outer-1] {
+		outer--
+		block *= int(outShape[outer])
+	}
+	if outer > 0 && dimStep[outer-1] == 1 {
+		outer--
+		block *= int(outShape[outer])
+	}
 
-	for i := 0; i < outSize; i++ {
-		rem := int64(i)
-		inIdx := int64(0)
-		for d := 0; d < ndim; d++ {
-			coord := rem / outStrides[d]
-			rem %= outStrides[d]
-			inCoord := dimStart[d] + coord*dimStep[d]
-			inIdx += inCoord * inStrides[d]
+	src := 0
+	for d := range ndim {
+		src += int(dimStart[d] * inStrides[d])
+	}
+	coords := make([]int64, outer)
+	for dst := 0; dst < len(out.Data); dst += block {
+		copy(out.Data[dst:dst+block], data.Data[src:src+block])
+		for d := outer - 1; d >= 0; d-- {
+			step := int(dimStep[d] * inStrides[d])
+			coords[d]++
+			src += step
+			if coords[d] < outShape[d] {
+				break
+			}
+			src -= step * int(coords[d])
+			coords[d] = 0
 		}
-		out.Data[i] = data.Data[inIdx]
 	}
 
 	return []*Tensor{out}, nil
@@ -553,11 +570,21 @@ func opPad(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 	return []*Tensor{out}, nil
 }
 
-// toInt64Slice converts float32 data to int64 values.
+// toInt64Slice converts float32 data to int64 values, saturating at the int64
+// limits. Exporters write "to the end" as the largest int64, which rounds up to
+// 2^63 in float32; converting that value directly is implementation-defined
+// and yields a negative number on amd64.
 func toInt64Slice(data []float32) []int64 {
 	out := make([]int64, len(data))
 	for i, v := range data {
-		out[i] = int64(v)
+		switch {
+		case v >= math.MaxInt64:
+			out[i] = math.MaxInt64
+		case v <= math.MinInt64:
+			out[i] = math.MinInt64
+		default:
+			out[i] = int64(v)
+		}
 	}
 	return out
 }

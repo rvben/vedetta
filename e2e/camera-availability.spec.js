@@ -297,7 +297,7 @@ async function serveWebRTC(page, { audio = false, preferWebRTC = true } = {}) {
   return camera;
 }
 
-// Linux WebKit sometimes stops presenting after the first few WebRTC pictures
+// Linux WebKit sometimes presents only the first few WebRTC pictures, or none,
 // while it keeps decoding; a bare video element does the same. The player then
 // rightly leaves WebRTC, so load the page again until the browser shows a
 // moving picture. Any other failure to start is left to the test to report.
@@ -312,16 +312,17 @@ async function openMovingCamera(page, camera) {
       const video = document.getElementById('live-video');
       const deadline = performance.now() + 10000;
       let last = 0;
-      let lastAt = 0;
+      let lastAt = performance.now();
       while (performance.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 100));
         const quality = video.getVideoPlaybackQuality();
         const presented = quality.totalVideoFrames - quality.droppedVideoFrames;
         if (presented > 10) return false;
-        if (presented !== last) {
+        // Only a playing video with a decoded picture can be frozen.
+        if (presented !== last || video.paused || video.readyState < 2) {
           last = presented;
           lastAt = performance.now();
-        } else if (presented > 0 && !video.paused && performance.now() - lastAt > 2000) {
+        } else if (performance.now() - lastAt > 2000) {
           return true;
         }
       }

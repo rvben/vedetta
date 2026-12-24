@@ -13,7 +13,6 @@ import (
 
 	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/config"
-	"github.com/rvben/vedetta/internal/detect"
 	"github.com/rvben/vedetta/internal/recording"
 	"github.com/rvben/vedetta/internal/storage"
 )
@@ -249,7 +248,7 @@ func checkSnapshotOutage(t *testing.T, nested bool) {
 		t.Fatal(err)
 	}
 	check(false)
-	s.faceRecognizer = &detect.FaceRecognizer{}
+	s.faceRecognizer = &backfillRecognizer{}
 	w := httptest.NewRecorder()
 	s.BackfillFaces(w, httptest.NewRequest(http.MethodPost, "/", nil))
 	if w.Code != 500 {

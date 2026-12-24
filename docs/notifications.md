@@ -58,10 +58,10 @@ between those snapshots. Each candidate is analysed using its own pixels and
 matching detection coordinates. A clearer detection-stream photo can therefore
 win over a higher-resolution main-stream photo.
 
-Face visibility uses the existing face detector when configured; it does not
-identify anyone, calculate identity embeddings, or save extra face crops. With
-face detection unavailable or busy, selection uses the person and sharpness
-signals. Optional background inference skips busy models. If there is no suitable
+Face visibility uses the face detector when an enabled zone of any camera has
+`face_recognition` on; it does not identify anyone, calculate identity
+embeddings, or save extra face crops. With face detection unavailable or busy,
+selection uses the person and sharpness signals. Optional background inference skips busy models. If there is no suitable
 visitor photo from the preceding two seconds, Vedetta uses the latest camera
 frame as before. A press never waits for future frames or model inference.
 

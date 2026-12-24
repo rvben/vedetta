@@ -1614,6 +1614,15 @@ paths:
             application/x-ndjson:
               schema:
                 type: string
+        "503":
+          description: |
+            Faces cannot be detected now. The error says whether face
+            recognition is off, its models are still loading, or loading them
+            failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /api/recordings/segments/{camera}:
     get:
@@ -3362,6 +3371,10 @@ components:
           type: boolean
         face_recognition:
           type: boolean
+          description: >-
+            Recognize faces of people in the zone. The first enabled zone that
+            uses it makes Vedetta download InsightFace models, which are
+            licensed for non-commercial research only.
         enabled:
           type: boolean
         enter_delay_ms:
@@ -3398,6 +3411,10 @@ components:
           type: boolean
         face_recognition:
           type: boolean
+          description: >-
+            Recognize faces of people in the zone. The first enabled zone that
+            uses it makes Vedetta download InsightFace models, which are
+            licensed for non-commercial research only.
         enabled:
           type: boolean
         enter_delay_ms:

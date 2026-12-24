@@ -7,7 +7,7 @@ import (
 )
 
 func TestSnapshotFaceAnalysisSkipsBusyRecognizer(t *testing.T) {
-	fr := &FaceRecognizer{}
+	fr := &FaceRecognizer{enabled: true, loaded: true}
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 	done := make(chan []FaceResult, 1)

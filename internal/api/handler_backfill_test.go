@@ -22,6 +22,8 @@ type backfillRecognizer struct{ calls int }
 
 func (f *backfillRecognizer) MatchThreshold() float64 { return 0.55 }
 
+func (f *backfillRecognizer) Availability() error { return nil }
+
 func (f *backfillRecognizer) DetectAndEmbed(*image.RGBA, [4]int) []detect.FaceResult {
 	f.calls++
 	return []detect.FaceResult{{Embedding: []float32{1, 0}, Confidence: 0.95}}
@@ -388,5 +390,29 @@ func BenchmarkBackfillExpiredHistory(b *testing.B) {
 				b.Fatalf("one surviving snapshot retained %.0f bytes during inference", delta)
 			}
 		})
+	}
+}
+
+type unavailableRecognizer struct {
+	backfillRecognizer
+	reason error
+}
+
+func (f *unavailableRecognizer) Availability() error { return f.reason }
+
+// A scan that finds no faces because the models are missing must not look like
+// a scan of snapshots without faces.
+func TestBackfillReportsWhyFacesCannotBeDetected(t *testing.T) {
+	s, _ := newTestServer(t)
+	for _, reason := range []error{detect.ErrFaceRecognitionOff, detect.ErrFaceModelsLoading, detect.ErrFaceModelsFailed} {
+		s.faceRecognizer = &unavailableRecognizer{reason: reason}
+		w := requestBackfill(s)
+		var body map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusServiceUnavailable || body["error"] != reason.Error() {
+			t.Errorf("got HTTP %d %q, want 503 %q", w.Code, body["error"], reason)
+		}
 	}
 }

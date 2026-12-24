@@ -636,7 +636,8 @@ func writeZoneEnterDelayError(w http.ResponseWriter) {
 	})
 }
 
-// reloadCameraZones loads zones from DB and updates the camera's zone list.
+// reloadCameraZones loads zones from DB and updates the camera's zone list
+// and whether any zone uses face recognition.
 func (s *Server) reloadCameraZones(name string, cam *camera.Camera) {
 	zones, err := s.db.ListZones(name)
 	if err != nil {
@@ -644,4 +645,5 @@ func (s *Server) reloadCameraZones(name string, cam *camera.Camera) {
 		return
 	}
 	cam.SetZones(zones)
+	s.cameras.UpdateFaceRecognition()
 }

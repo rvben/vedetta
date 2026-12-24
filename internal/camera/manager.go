@@ -66,6 +66,7 @@ type Manager struct {
 	motionActivity  chan<- MotionActivity
 	detections      chan<- DetectionFrame
 	mu              sync.RWMutex
+	faceMu          sync.Mutex // serializes UpdateFaceRecognition
 }
 
 func NewManager(configs []config.CameraConfig, detector *detect.Detector, motion config.MotionConfig, events chan<- Event, eventEnds chan<- EventEnd, presenceEvents chan<- PresenceEvent, hub *rtsp.Hub, snapshotPath string, snapshotQuality int, recording config.RecordingConfig, faceRecognizer *detect.FaceRecognizer, faceEvents chan<- FaceEvent, motionActivity chan<- MotionActivity, detections chan<- DetectionFrame) *Manager {
@@ -124,6 +125,34 @@ func (m *Manager) Start(ctx context.Context, stoppedCameras map[string]bool) {
 			slog.Error("camera failed to start", "name", name, "error", err)
 		}
 	}
+}
+
+// UpdateFaceRecognition turns face recognition on when an enabled zone of any
+// camera uses it, and off otherwise. Call it after changing a camera's zones.
+func (m *Manager) UpdateFaceRecognition() {
+	// Held across reading the zones and applying the result, so that of two
+	// concurrent zone edits the later one decides.
+	m.faceMu.Lock()
+	defer m.faceMu.Unlock()
+	if m.faceRecognizer == nil {
+		return
+	}
+	m.faceRecognizer.SetEnabled(m.wantsFaceRecognition())
+}
+
+func (m *Manager) wantsFaceRecognition() bool {
+	for _, name := range m.ListCameras() {
+		cam := m.GetCamera(name)
+		if cam == nil {
+			continue
+		}
+		for _, zone := range cam.Zones() {
+			if zone.Enabled && zone.FaceRecognition {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *Manager) GetCamera(name string) *Camera {

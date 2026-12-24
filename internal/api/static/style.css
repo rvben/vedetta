@@ -5358,6 +5358,7 @@ kbd {
   color: var(--text-tertiary);
   line-height: 1.5;
 }
+.form-help a { color: var(--cyan); text-decoration: underline; }
 
 .form-field input[type="range"] {
   width: 100%;

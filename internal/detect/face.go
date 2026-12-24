@@ -1,12 +1,12 @@
 package detect
 
 import (
-	"fmt"
 	"image"
 	"log/slog"
 	"math"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/rvben/vedetta/internal/detect/onnxruntime"
 )
@@ -43,39 +43,34 @@ type FaceRecognizer struct {
 	matchThreshold float64
 	detInputBuf    []float32 // reusable SCRFD input buffer
 	embInputBuf    []float32 // reusable MobileFaceNet input buffer
+
+	load     func() (faceModels, error)
+	retryMin time.Duration
+	wake     chan struct{} // makes a waiting loader try again now
+	done     chan struct{} // closed by Close
+
+	// stateMu guards the fields below. It is separate from mu, which is held
+	// for the length of an inference.
+	stateMu    sync.Mutex
+	enabled    bool
+	loading    bool
+	loaded     bool
+	loadFailed bool
+	closed     bool
 }
 
 // FaceRecognizerConfig holds configuration for the face recognition pipeline.
 type FaceRecognizerConfig struct {
-	SCRFDModelPath    string                   // path to SCRFD ONNX model (optional, auto-download)
-	MobileFaceNetPath string                   // path to MobileFaceNet ONNX model (optional, auto-download)
+	SCRFDModelPath    string                   // path to SCRFD ONNX model (optional, downloaded when enabled)
+	MobileFaceNetPath string                   // path to MobileFaceNet ONNX model (optional, downloaded when enabled)
 	MinFaceSize       int                      // minimum face height in pixels (default 60)
 	MatchThreshold    float64                  // cosine similarity threshold (default 0.55)
 	SaveCrop          func(*image.RGBA) string // Optional writer for aligned face images.
 }
 
 // NewFaceRecognizer creates a face recognition pipeline with SCRFD + MobileFaceNet.
-func NewFaceRecognizer(cfg FaceRecognizerConfig) (*FaceRecognizer, error) {
-	detData, err := loadFaceModel(cfg.SCRFDModelPath, scrfdFileName, downloadSCRFD)
-	if err != nil {
-		return nil, fmt.Errorf("load SCRFD model: %w", err)
-	}
-
-	embData, err := loadFaceModel(cfg.MobileFaceNetPath, mobileFaceNetFileName, downloadMobileFaceNet)
-	if err != nil {
-		return nil, fmt.Errorf("load MobileFaceNet model: %w", err)
-	}
-
-	detSession, err := onnxruntime.NewSession(detData)
-	if err != nil {
-		return nil, fmt.Errorf("create SCRFD session: %w", err)
-	}
-
-	embSession, err := onnxruntime.NewSession(embData)
-	if err != nil {
-		return nil, fmt.Errorf("create MobileFaceNet session: %w", err)
-	}
-
+// It starts switched off and loads nothing until SetEnabled(true).
+func NewFaceRecognizer(cfg FaceRecognizerConfig) *FaceRecognizer {
 	minFace := cfg.MinFaceSize
 	if minFace <= 0 {
 		minFace = defaultMinFaceSize
@@ -86,32 +81,29 @@ func NewFaceRecognizer(cfg FaceRecognizerConfig) (*FaceRecognizer, error) {
 		matchThresh = defaultMatchThresh
 	}
 
-	fr := &FaceRecognizer{
-		detector:       detSession,
-		embedder:       embSession,
-		detInputNames:  detSession.InputNames(),
-		detOutputNames: detSession.OutputNames(),
-		embInputNames:  embSession.InputNames(),
-		embOutputNames: embSession.OutputNames(),
+	return &FaceRecognizer{
+		load:           func() (faceModels, error) { return loadFaceModels(cfg) },
+		retryMin:       faceLoadRetryMin,
+		wake:           make(chan struct{}, 1),
+		done:           make(chan struct{}),
 		minFaceSize:    minFace,
 		matchThreshold: matchThresh,
 		saveCrop:       cfg.SaveCrop,
 	}
-
-	slog.Info("face recognizer initialized",
-		"scrfd_inputs", fr.detInputNames,
-		"scrfd_outputs", fr.detOutputNames,
-		"facenet_inputs", fr.embInputNames,
-		"facenet_outputs", fr.embOutputNames,
-		"min_face_size", minFace,
-		"match_threshold", matchThresh,
-	)
-
-	return fr, nil
 }
 
-// Close releases resources held by the face recognizer.
-func (fr *FaceRecognizer) Close() {}
+// Close switches face recognition off for good and ends a waiting loader.
+func (fr *FaceRecognizer) Close() {
+	fr.stateMu.Lock()
+	defer fr.stateMu.Unlock()
+	if fr.closed {
+		return
+	}
+	fr.enabled, fr.closed = false, true
+	if fr.done != nil {
+		close(fr.done)
+	}
+}
 
 // MatchThreshold returns the cosine similarity threshold for face matching.
 func (fr *FaceRecognizer) MatchThreshold() float64 {
@@ -120,6 +112,8 @@ func (fr *FaceRecognizer) MatchThreshold() float64 {
 
 // DetectAndEmbed detects faces within a person bounding box and computes embeddings.
 // frame is the full-resolution RGBA frame, personBox is [x1,y1,x2,y2] of the person.
+// It finds nothing while face recognition is off or its models are not loaded;
+// Availability tells that apart from a frame without faces.
 func (fr *FaceRecognizer) DetectAndEmbed(frame *image.RGBA, personBox [4]int) (results []FaceResult) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -128,6 +122,9 @@ func (fr *FaceRecognizer) DetectAndEmbed(frame *image.RGBA, personBox [4]int) (r
 		}
 	}()
 
+	if fr.Availability() != nil {
+		return nil
+	}
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 
@@ -184,7 +181,7 @@ func (fr *FaceRecognizer) DetectAndEmbed(frame *image.RGBA, personBox [4]int) (r
 // computing identity embeddings or writing crops. Busy recognition takes
 // precedence: this optional quality signal is skipped instead of queued.
 func (fr *FaceRecognizer) TryDetectFaces(frame *image.RGBA, personBox [4]int) (results []FaceResult) {
-	if frame == nil || !fr.mu.TryLock() {
+	if frame == nil || fr.Availability() != nil || !fr.mu.TryLock() {
 		return nil
 	}
 	defer fr.mu.Unlock()

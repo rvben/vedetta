@@ -522,15 +522,10 @@ func initMQTTClient(ctx context.Context, cfg *config.Config, sub *subsystems) {
 func initDetection(cfg *config.Config, sub *subsystems) {
 	sub.detector = detect.New(cfg.Detect)
 
-	fr, frErr := detect.NewFaceRecognizer(detect.FaceRecognizerConfig{
+	// Starts switched off; the camera manager turns it on for the zones.
+	sub.faceRecognizer = detect.NewFaceRecognizer(detect.FaceRecognizerConfig{
 		SaveCrop: sub.recorder.SaveFaceCrop,
 	})
-	if frErr != nil {
-		slog.Warn("face recognition disabled", "error", frErr)
-	} else {
-		sub.faceRecognizer = fr
-		slog.Info("face recognition enabled")
-	}
 
 	oe, oeErr := detect.NewObjectEmbedder(detect.ObjectEmbedderConfig{})
 	if oeErr != nil {
@@ -1006,6 +1001,7 @@ func syncConfigZones(db *storage.DB, cameras []config.CameraConfig, manager *cam
 			slog.Info("loaded zones", "camera", camCfg.Name, "count", len(zones))
 		}
 	}
+	manager.UpdateFaceRecognition()
 }
 
 // debounceSecondsFor returns the effective doorbell debounce window in seconds

@@ -22,6 +22,8 @@ import (
 type faceRecognizer interface {
 	DetectAndEmbed(*image.RGBA, [4]int) []detect.FaceResult
 	MatchThreshold() float64
+	// Availability returns why faces cannot be detected, or nil.
+	Availability() error
 }
 
 func (s *Server) ListPeople(w http.ResponseWriter, r *http.Request) {
@@ -460,6 +462,10 @@ type backfillProgress struct {
 func (s *Server) BackfillFaces(w http.ResponseWriter, r *http.Request) {
 	if s.faceRecognizer == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "face recognition not available"})
+		return
+	}
+	if err := s.faceRecognizer.Availability(); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
 	if s.snapshotPath == "" {

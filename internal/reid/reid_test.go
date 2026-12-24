@@ -147,3 +147,14 @@ func TestAverageNormalized_LengthMismatchReturnsA(t *testing.T) {
 		t.Errorf("got %v, want a unchanged on length mismatch", got)
 	}
 }
+
+func TestMeanNormalized(t *testing.T) {
+	got := MeanNormalized([][]float32{{1, 2, 3}, {3, 0}, {0, 0.3}, nil, {0, 0.1}}, 2)
+	want := []float32{0.991227, 0.132164}
+	if len(got) != 2 || math.Abs(float64(got[0]-want[0])) > 1e-5 || math.Abs(float64(got[1]-want[1])) > 1e-5 {
+		t.Errorf("mean = %v, want %v", got, want)
+	}
+	if got := MeanNormalized([][]float32{{1, 2, 3}, nil}, 2); got != nil {
+		t.Errorf("mean without a vector of the right length = %v, want nil", got)
+	}
+}

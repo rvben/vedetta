@@ -7,7 +7,6 @@ import (
 	"image"
 	"io/fs"
 	"log/slog"
-	"math"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/detect"
+	"github.com/rvben/vedetta/internal/faces"
 	"github.com/rvben/vedetta/internal/reid"
 	"github.com/rvben/vedetta/internal/storage"
 )
@@ -200,37 +200,16 @@ func (s *Server) MergePeople(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.db.MergePeople(req.TargetID, req.SourceID); err != nil {
-		s.serverError(w, r, err)
+	err := s.db.FaceTransaction(r.Context(), func(store storage.FaceStore) error {
+		return faces.Merge(store, req.TargetID, req.SourceID)
+	})
+	if errors.Is(err, faces.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "person not found"})
 		return
 	}
-
-	// Recompute target person's centroid from all their faces
-	faces, _ := s.db.ListFacesByPerson(req.TargetID, 0)
-	if len(faces) > 0 {
-		var centroid []float32
-		for _, f := range faces {
-			emb := detect.BytesToFloat32(f.Embedding)
-			if centroid == nil {
-				centroid = make([]float32, len(emb))
-			}
-			for i := range emb {
-				centroid[i] += emb[i]
-			}
-		}
-		n := float32(len(faces))
-		var norm float64
-		for i := range centroid {
-			centroid[i] /= n
-			norm += float64(centroid[i]) * float64(centroid[i])
-		}
-		if norm > 1e-10 {
-			invNorm := float32(1.0 / math.Sqrt(norm))
-			for i := range centroid {
-				centroid[i] *= invNorm
-			}
-		}
-		_ = s.db.UpdatePersonCentroid(req.TargetID, detect.Float32ToBytes(centroid))
+	if err != nil {
+		s.serverError(w, r, err)
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "merged"})
@@ -335,25 +314,30 @@ func (s *Server) AssignFace(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 
-	personID := req.PersonID
-	if personID == 0 {
-		name, err := normalizeOptionalDisplayName(req.Name)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if name == "" {
-			name = "Unknown"
-		}
-		newID, err := s.db.SavePerson(name, false, nil)
-		if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-		personID = newID
+	name, err := normalizeOptionalDisplayName(req.Name)
+	if req.PersonID == 0 && err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if name == "" {
+		name = "Unknown"
 	}
 
-	if err := s.db.UpdateFacePerson(faceID, personID, 1.0); err != nil {
+	personID := req.PersonID
+	err = s.db.FaceTransaction(r.Context(), func(store storage.FaceStore) error {
+		if personID == 0 {
+			var err error
+			if personID, err = store.SavePersonWithEvent(name, false, nil, ""); err != nil {
+				return err
+			}
+		}
+		return faces.Assign(store, faceID, personID)
+	})
+	if errors.Is(err, faces.ErrNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "face or person not found"})
+		return
+	}
+	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}

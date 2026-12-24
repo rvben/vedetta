@@ -77,6 +77,29 @@ func BlendCentroid(old, newEmbedding []float32, alpha float32) []float32 {
 	return normalize(merged, norm)
 }
 
+// MeanNormalized returns the L2-normalized mean of the vectors that have dim
+// values, and nil when there are none. Vectors of another length come from
+// another model and do not count.
+func MeanNormalized(vectors [][]float32, dim int) []float32 {
+	var sum []float32
+	for _, v := range vectors {
+		if len(v) != dim {
+			continue
+		}
+		if sum == nil {
+			sum = make([]float32, dim)
+		}
+		for i, x := range v {
+			sum[i] += x
+		}
+	}
+	var norm float64
+	for _, x := range sum {
+		norm += float64(x) * float64(x)
+	}
+	return normalize(sum, norm)
+}
+
 // AverageNormalized returns the L2-normalized midpoint of a and b. When the
 // lengths differ it returns a unchanged.
 func AverageNormalized(a, b []float32) []float32 {

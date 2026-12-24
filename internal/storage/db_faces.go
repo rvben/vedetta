@@ -35,9 +35,9 @@ type FaceStore struct {
 	db sqlExecutor
 }
 
-// BackfillSnapshot commits the faces and identity changes for one snapshot
-// together. Any saved face marks its whole event as processed on the next scan.
-func (d *DB) BackfillSnapshot(ctx context.Context, snap FaceBackfillSnapshot, apply func(FaceStore) error) error {
+// FaceTransaction commits everything apply does to faces and people together,
+// or none of it when apply returns an error.
+func (d *DB) FaceTransaction(ctx context.Context, apply func(FaceStore) error) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -48,20 +48,28 @@ func (d *DB) BackfillSnapshot(ctx context.Context, snap FaceBackfillSnapshot, ap
 	if _, err := tx.ExecContext(ctx, "UPDATE faces SET id = id WHERE 0"); err != nil {
 		return err
 	}
-	// Retention can remove an event while the detector is running.
-	var current bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM events WHERE id = ? AND camera = ? AND snapshot_path = ?
-	)`, snap.EventID, snap.Camera, snap.Path).Scan(&current); err != nil {
-		return err
-	}
-	if !current {
-		return nil
-	}
 	if err := apply(FaceStore{tx}); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// BackfillSnapshot commits the faces and identity changes for one snapshot
+// together. Any saved face marks its whole event as processed on the next scan.
+func (d *DB) BackfillSnapshot(ctx context.Context, snap FaceBackfillSnapshot, apply func(FaceStore) error) error {
+	return d.FaceTransaction(ctx, func(store FaceStore) error {
+		// Retention can remove an event while the detector is running.
+		var current bool
+		if err := store.db.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM events WHERE id = ? AND camera = ? AND snapshot_path = ?
+		)`, snap.EventID, snap.Camera, snap.Path).Scan(&current); err != nil {
+			return err
+		}
+		if !current {
+			return nil
+		}
+		return apply(store)
+	})
 }
 
 // SavePerson creates a new person record and returns the assigned ID.
@@ -173,8 +181,29 @@ func (d FaceStore) SaveFace(face Face) (int64, error) {
 	return result.LastInsertId()
 }
 
+// GetFace returns a face by ID, or nil if not found.
+func (d FaceStore) GetFace(id int64) (*Face, error) {
+	rows, err := d.db.Query(`
+		SELECT id, event_id, camera, person_id, embedding, crop_path, confidence, similarity, timestamp, created_at
+		FROM faces WHERE id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	faces, err := scanFaces(rows)
+	if err != nil || len(faces) == 0 {
+		return nil, err
+	}
+	return &faces[0], nil
+}
+
 // ListFacesByPerson returns all faces assigned to a given person, ordered by timestamp descending.
 func (d *DB) ListFacesByPerson(personID int64, limit int) ([]Face, error) {
+	return FaceStore{d.db}.ListFacesByPerson(personID, limit)
+}
+
+func (d FaceStore) ListFacesByPerson(personID int64, limit int) ([]Face, error) {
 	query := `
 		SELECT id, event_id, camera, person_id, embedding, crop_path, confidence, similarity, timestamp, created_at
 		FROM faces WHERE person_id = ?
@@ -246,31 +275,23 @@ func (d *DB) SetPersonIgnore(id int64, ignore bool) error {
 	return err
 }
 
-// MergePeople merges person sourceID into targetID: reassigns all faces and deletes the source person.
-func (d *DB) MergePeople(targetID, sourceID int64) error {
-	tx, err := d.db.Begin()
-	if err != nil {
+// MergePeople assigns all faces of person sourceID to targetID and deletes the
+// source person. Run it in a FaceTransaction.
+func (d FaceStore) MergePeople(targetID, sourceID int64) error {
+	if _, err := d.db.Exec("UPDATE faces SET person_id = ? WHERE person_id = ?", targetID, sourceID); err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	// Reassign all faces from source to target
-	if _, err := tx.Exec("UPDATE faces SET person_id = ? WHERE person_id = ?", targetID, sourceID); err != nil {
-		return err
-	}
-	// Delete the source person
-	if _, err := tx.Exec("DELETE FROM people WHERE id = ?", sourceID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err := d.db.Exec("DELETE FROM people WHERE id = ?", sourceID)
+	return err
 }
 
-// GetFaceCropPath returns the crop_path for a face by ID.
+// DeleteFace removes a face record by ID.
 func (d *DB) DeleteFace(id int64) error {
 	_, err := d.db.Exec("DELETE FROM faces WHERE id = ?", id)
 	return err
 }
 
+// GetFaceCropPath returns the crop_path for a face by ID.
 func (d *DB) GetFaceCropPath(id int64) (string, error) {
 	var path sql.NullString
 	err := d.db.QueryRow("SELECT crop_path FROM faces WHERE id = ?", id).Scan(&path)

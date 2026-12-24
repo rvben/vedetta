@@ -1491,6 +1491,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "404":
+          description: One of the two people does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /api/faces/unmatched:
     get:
@@ -1538,6 +1544,12 @@ paths:
                 $ref: "#/components/schemas/AssignFaceResponse"
         "400":
           description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: The face or the person does not exist
           content:
             application/json:
               schema:

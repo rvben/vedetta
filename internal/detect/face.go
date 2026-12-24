@@ -14,9 +14,13 @@ import (
 const (
 	scrfdInputSize     = 640
 	faceNetInputSize   = 112
-	embeddingDim       = 512
 	defaultMinFaceSize = 60
 	defaultMatchThresh = 0.55
+
+	// FaceEmbeddingDim is the length of the vectors the face embedder makes.
+	// Vectors of another length come from another model and cannot be compared
+	// with them.
+	FaceEmbeddingDim = 512
 )
 
 // FaceResult holds a single detected and embedded face.

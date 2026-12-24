@@ -1385,6 +1385,41 @@ func TestHandleOffer_ErrorPathCancelsStatsLogger(t *testing.T) {
 	t.Fatalf("stats logger goroutine leaked after HandleOffer error: %d still running", countStatsLoggerGoroutines())
 }
 
+// TestStreamManagerCloseStopsStatsLoggerBeforeICEStarts closes the manager while
+// a viewer's ICE transport has not started. No ICE state change is reported for
+// such a peer, so closing it has to end its stats logger by itself.
+func TestStreamManagerCloseStopsStatsLoggerBeforeICEStarts(t *testing.T) {
+	hub := rtsp.NewHub(t.Context())
+	defer hub.Close()
+	const url = "rtsp://192.0.2.67:554/sub"
+	src := rtsp.NewSource(url)
+	src.SetVideoTrack(h264Params())
+	hub.SetSourceForTest(url, src)
+	sm := NewStreamManager(hub, nil)
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &peerState{pc: pc, cameraName: "front"}
+	peer.startStatsLogger(context.Background())
+	defer peer.statsCancel()
+	sm.getOrCreateConsumer("front", url).addPeer(peer)
+	if countStatsLoggerGoroutines() == 0 {
+		t.Fatal("no stats logger is running before the manager closes")
+	}
+
+	sm.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for countStatsLoggerGoroutines() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d stats logger(s) still running after the manager closed", countStatsLoggerGoroutines())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // blockingWriter blocks inside WriteRTP until release is closed, signalling on
 // entered when the call begins. It lets a test hold one peer's video write
 // open while probing whether the consumer still serves addPeer/removePeer.

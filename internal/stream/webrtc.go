@@ -1221,6 +1221,12 @@ func (sm *StreamManager) Close() {
 	for _, consumer := range sm.consumers {
 		consumer.mu.Lock()
 		for _, peer := range consumer.peers {
+			// The ICE callback does not run for a peer that is closed before
+			// its ICE transport starts, so it cannot be relied on to end the
+			// stats logger here.
+			if peer.statsCancel != nil {
+				peer.statsCancel()
+			}
 			_ = peer.pc.Close()
 		}
 		consumer.peers = nil

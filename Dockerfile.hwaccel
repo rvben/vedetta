@@ -2,22 +2,58 @@
 #
 # In addition to the shared FDK AAC and Opus runtimes used by both images,
 # this one links libavcodec/libavutil/libva and is built with cgo and
-# -tags hwaccel. Both backends build against the ffmpeg dev libraries only;
+# -tags hwaccel. Both backends build against the FFmpeg libraries only;
 # NVDEC loads the NVIDIA driver dynamically at runtime, so no CUDA toolkit is
 # needed to build the image.
+#
+# FFmpeg is compiled here instead of installed from Debian, whose packages
+# enable GPL components. The GPL does not allow distributing those together
+# with FDK AAC in one program. This build holds only the H.264 hardware
+# decoders and is licensed under the LGPL.
 #
 #   Intel/AMD:  docker run --device /dev/dri ghcr.io/rvben/vedetta:hwaccel
 #   NVIDIA:     docker run --gpus all       ghcr.io/rvben/vedetta:hwaccel
 #               (requires the NVIDIA Container Toolkit on the host)
 
+# FFmpeg stage: Debian's source, with its security fixes.
+FROM debian:bookworm-slim AS ffmpeg
+
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        build-essential dpkg-dev nasm pkg-config libva-dev libffmpeg-nvenc-dev && \
+    mkdir /source /build && cd /source && \
+    apt-get source ffmpeg && \
+    mv ffmpeg-*/ /build/ffmpeg && \
+    rm -rf /var/lib/apt/lists/*
+
+# The grep keeps an image with GPL or non-free FFmpeg code from being built.
+WORKDIR /build/ffmpeg
+RUN ./configure --prefix=/opt/ffmpeg --enable-shared --disable-static \
+        --disable-autodetect --disable-everything --disable-programs --disable-doc \
+        --disable-avdevice --disable-avfilter --disable-avformat \
+        --disable-swresample --disable-swscale \
+        --enable-decoder=h264 \
+        --enable-vaapi --enable-hwaccel=h264_vaapi \
+        --enable-ffnvcodec --enable-nvdec --enable-hwaccel=h264_nvdec && \
+    grep -q '^#define FFMPEG_LICENSE "LGPL version 2.1 or later"$' config.h && \
+    grep -q '^#define CONFIG_H264_VAAPI_HWACCEL 1$' config_components.h && \
+    grep -q '^#define CONFIG_H264_NVDEC_HWACCEL 1$' config_components.h && \
+    make -j"$(nproc)" && make install && \
+    mkdir -p /licenses/source && \
+    cp LICENSE.md COPYING.LGPLv2.1 /licenses/ && \
+    cp /usr/share/doc/libffmpeg-nvenc-dev/copyright /licenses/nv-codec-headers.copyright && \
+    cp /source/ffmpeg_* /licenses/source/
+
 # Build stage
 FROM golang:1.27.5-bookworm AS builder
 
-# libavcodec/libavutil headers (cgo pkg-config) and libva for VA-API.
+# libva for VA-API, and the FFmpeg headers and libraries found by pkg-config.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-        pkg-config libavcodec-dev libavutil-dev libva-dev && \
+    apt-get install -y --no-install-recommends pkg-config libva-dev && \
     rm -rf /var/lib/apt/lists/*
+COPY --from=ffmpeg /opt/ffmpeg /opt/ffmpeg
+ENV PKG_CONFIG_PATH=/opt/ffmpeg/lib/pkgconfig LD_LIBRARY_PATH=/opt/ffmpeg/lib
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -26,14 +62,16 @@ COPY . .
 
 # The version the image reports. See the note in Dockerfile.
 ARG VERSION=dev
-RUN CGO_ENABLED=1 go build -tags hwaccel -ldflags "-X main.Version=${VERSION}" -o /vedetta ./cmd/vedetta
+RUN CGO_ENABLED=1 go build -tags hwaccel -ldflags "-X main.Version=${VERSION}" -o /vedetta ./cmd/vedetta && \
+    /vedetta licenses > /THIRD_PARTY_NOTICES.txt
 
 # Runtime stage
 FROM debian:bookworm-slim
 
 LABEL org.opencontainers.image.source=https://github.com/rvben/vedetta
 LABEL org.opencontainers.image.description="Vedetta NVR - hardware-accelerated (VA-API + NVDEC) variant"
-LABEL org.opencontainers.image.licenses=Apache-2.0
+# Vedetta itself, plus the codec libraries added to the Debian base.
+LABEL org.opencontainers.image.licenses="Apache-2.0 AND FDK-AAC AND BSD-3-Clause AND LGPL-2.1-or-later"
 
 # Runtime shared libraries plus the VA-API drivers (Intel + Mesa/AMD).
 # FDK AAC is used through purego for G.711 live playback and recordings, and
@@ -43,7 +81,7 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
     apt-get update && \
     apt-get install -y --no-install-recommends \
         ca-certificates libfdk-aac2 libopus0 \
-        libavcodec59 libavutil57 libva2 libva-drm2 \
+        libva2 libva-drm2 \
         va-driver-all && \
     rm -rf /var/lib/apt/lists/*
 
@@ -52,6 +90,12 @@ RUN groupadd -r vedetta && useradd -r -g vedetta -d /data -s /sbin/nologin vedet
 RUN mkdir -p /data/recordings /data/snapshots /config && \
     chown -R vedetta:vedetta /data /config
 
+COPY --from=ffmpeg /opt/ffmpeg/lib/ /usr/local/lib/
+COPY --from=ffmpeg /licenses/ /usr/share/doc/vedetta-ffmpeg/
+# The LGPL counts the script that builds the library as part of its source.
+COPY Dockerfile.hwaccel /usr/share/doc/vedetta-ffmpeg/source/
+RUN ldconfig
+COPY --from=builder /THIRD_PARTY_NOTICES.txt /usr/share/doc/vedetta/
 COPY --from=builder /vedetta /usr/local/bin/vedetta
 
 USER vedetta

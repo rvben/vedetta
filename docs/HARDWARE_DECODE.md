@@ -68,7 +68,11 @@ Or use the prebuilt image (`linux/amd64`), passing through the render node:
 docker run --device /dev/dri ghcr.io/rvben/vedetta:hwaccel -config /config/config.yml
 ```
 
-`make docker-build-hwaccel` builds that image from `Dockerfile.hwaccel`.
+`make docker-build-hwaccel` builds that image from `Dockerfile.hwaccel`. It
+compiles a small FFmpeg from Debian's source with only the H.264 hardware
+decoders, under the LGPL. Debian's own FFmpeg packages are GPL, which does not
+allow distributing them in one program with FDK AAC, the library behind G.711
+sound.
 
 ### NVDEC (NVIDIA)
 

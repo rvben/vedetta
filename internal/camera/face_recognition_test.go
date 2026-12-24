@@ -17,7 +17,7 @@ func unusableFaceRecognizer(t *testing.T) *detect.FaceRecognizer {
 	if err := os.WriteFile(path, []byte("not a model"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fr := detect.NewFaceRecognizer(detect.FaceRecognizerConfig{SCRFDModelPath: path, MobileFaceNetPath: path})
+	fr := detect.NewFaceRecognizer(detect.FaceRecognizerConfig{DetectorModelPath: path, EmbedderModelPath: path})
 	t.Cleanup(fr.Close)
 	return fr
 }

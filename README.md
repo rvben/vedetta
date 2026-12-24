@@ -400,6 +400,7 @@ Camera reports have their own structured issue template.
 
 - [Compatibility](docs/COMPATIBILITY.md)
 - [Camera setup](docs/CAMERAS.md)
+- [Models and their licenses](docs/MODELS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Benchmarking](docs/BENCHMARKING.md)
 - [Roadmap](docs/ROADMAP.md)
@@ -414,13 +415,17 @@ images also contain third-party code; `vedetta licenses` prints every license
 text.
 
 The models and the OpenH264 library are not part of Vedetta. It downloads them
-to your machine, and each has its own license:
+to your machine, and each has its own license. The licenses of all models except
+YOLOv8n let everyone use, change and redistribute them, also commercially.
+[Models](docs/MODELS.md) records where each one comes from and what it was
+trained on.
 
 | Download | When | License |
 |----------|------|---------|
 | YOLOv8n | Object detection, unless `detect.model_path` names another model | [AGPL-3.0](https://github.com/ultralytics/ultralytics/blob/main/LICENSE), from Ultralytics |
-| OSNet x0.25 | Object re-identification | Code [MIT](https://github.com/KaiyangZhou/deep-person-reid/blob/master/LICENSE), from Torchreid |
-| SCRFD and MobileFaceNet | An enabled zone uses `face_recognition` (off by default) | [Non-commercial research only](https://github.com/deepinsight/insightface#license), from InsightFace |
+| OSNet x0.25 | Object re-identification | [MIT](https://github.com/KaiyangZhou/deep-person-reid/blob/master/LICENSE), from Torchreid |
+| YuNet | An enabled zone uses `face_recognition` (off by default) | [MIT](https://huggingface.co/opencv/face_detection_yunet/blob/main/LICENSE), from the OpenCV Zoo |
+| face-reidentification-retail-0095 | An enabled zone uses `face_recognition` (off by default) | [Apache-2.0](https://github.com/openvinotoolkit/open_model_zoo/blob/master/LICENSE), from Intel |
 | OpenH264 | Software decoding, with `codecs.openh264.auto_install` | [Cisco's binary license](https://www.openh264.org/BINARY_LICENSE.txt) |
 
 The container images add Debian packages, whose licenses are in

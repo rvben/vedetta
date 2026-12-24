@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// SCRFD sees only the crop, and cropRegion clamps the requested person box to
+// The face detector sees only the crop, and cropRegion clamps the requested person box to
 // the frame, so a person box that starts off-frame produces a crop whose origin
 // is not where the box asked to start. The face coordinates are relative to the
 // crop, so the crop origin is the offset that maps them back.
@@ -18,7 +18,7 @@ func TestFaceInFrameUsesCropOrigin(t *testing.T) {
 		t.Fatalf("crop origin = %v, want (0,0): the premise of this test", got)
 	}
 
-	face := scrfdFace{
+	face := faceDetection{
 		box:       [4]int{10, 10, 30, 30},
 		landmarks: [5][2]float32{{12, 14}, {20, 14}, {16, 20}, {13, 25}, {19, 25}},
 		score:     0.9,
@@ -46,7 +46,7 @@ func TestFaceInFrameOffsetsByCropOrigin(t *testing.T) {
 	personBox := [4]int{40, 50, 140, 150}
 	crop := cropRegion(frame, personBox)
 
-	face := scrfdFace{
+	face := faceDetection{
 		box:       [4]int{10, 20, 30, 40},
 		landmarks: [5][2]float32{{12, 22}, {20, 22}, {16, 28}, {13, 33}, {19, 33}},
 		score:     0.9,
@@ -67,15 +67,15 @@ func TestFaceInFrameOffsetsByCropOrigin(t *testing.T) {
 	}
 }
 
-// SCRFD decodes boxes from anchors, so one can extend past the crop and past
-// the frame. The box is stored and used as frame pixel coordinates, so it is
+// The face detector predicts the size of a box freely, so one can extend past
+// the crop and past the frame. The box is stored and used as frame pixel coordinates, so it is
 // clamped like any other detection box.
 func TestFaceInFrameClampsToFrame(t *testing.T) {
 	frame := image.NewRGBA(image.Rect(0, 0, 100, 100))
 	personBox := [4]int{60, 60, 100, 100}
 	crop := cropRegion(frame, personBox)
 
-	face := scrfdFace{
+	face := faceDetection{
 		box:   [4]int{10, 10, 90, 90},
 		score: 0.9,
 	}
@@ -98,7 +98,7 @@ func TestFaceInFrameDropsBoxOutsideFrame(t *testing.T) {
 	personBox := [4]int{60, 60, 100, 100}
 	crop := cropRegion(frame, personBox)
 
-	face := scrfdFace{
+	face := faceDetection{
 		box:   [4]int{50, 50, 80, 80},
 		score: 0.9,
 	}

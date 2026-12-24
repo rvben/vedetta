@@ -5,7 +5,12 @@ import (
 	"math"
 )
 
-// Canonical face landmark positions for InsightFace 112x112 alignment.
+// AlignedFaceSize is the width and height in pixels of an aligned face, and of
+// the image saved of it.
+const AlignedFaceSize = 112
+
+// Canonical face landmark positions for a 112x112 aligned face, as used by
+// ArcFace and the models that follow it.
 var canonicalLandmarks = [5][2]float64{
 	{38.2946, 51.6963}, // left eye
 	{73.5318, 51.5014}, // right eye
@@ -93,7 +98,7 @@ func estimateAffine(src, dst [5][2]float64) affineMatrix {
 }
 
 // alignFace warps the source image to produce a 112x112 aligned face using the
-// detected landmarks. The returned image is suitable for MobileFaceNet input.
+// detected landmarks. The returned image is what faceEmbedder reads.
 func alignFace(src *image.RGBA, landmarks [5][2]float32) *image.RGBA {
 	// Convert landmarks to float64
 	var srcPts [5][2]float64
@@ -110,7 +115,7 @@ func alignFace(src *image.RGBA, landmarks [5][2]float32) *image.RGBA {
 	det := M[0]*M[4] - M[1]*M[3]
 	if math.Abs(det) < 1e-10 {
 		// Degenerate transform — return a blank image
-		return image.NewRGBA(image.Rect(0, 0, 112, 112))
+		return image.NewRGBA(image.Rect(0, 0, AlignedFaceSize, AlignedFaceSize))
 	}
 	invDet := 1.0 / det
 	// Inverse of the 2x2 part
@@ -122,7 +127,7 @@ func alignFace(src *image.RGBA, landmarks [5][2]float32) *image.RGBA {
 	itx := -(ia*M[2] + ib*M[5])
 	ity := -(ic*M[2] + id*M[5])
 
-	dst := image.NewRGBA(image.Rect(0, 0, 112, 112))
+	dst := image.NewRGBA(image.Rect(0, 0, AlignedFaceSize, AlignedFaceSize))
 	bounds := src.Bounds()
 	srcW := bounds.Dx()
 	srcH := bounds.Dy()
@@ -131,11 +136,11 @@ func alignFace(src *image.RGBA, landmarks [5][2]float32) *image.RGBA {
 	pix := src.Pix
 	outPix := dst.Pix
 
-	for y := range 112 {
+	for y := range AlignedFaceSize {
 		yTermX := ib * float64(y)
 		yTermY := id * float64(y)
-		outRow := outPix[y*112*4 : (y+1)*112*4]
-		for x := range 112 {
+		outRow := outPix[y*AlignedFaceSize*4 : (y+1)*AlignedFaceSize*4]
+		for x := range AlignedFaceSize {
 			// Map output (x,y) back to source coordinates
 			srcX := ia*float64(x) + yTermX + itx
 			srcY := ic*float64(x) + yTermY + ity

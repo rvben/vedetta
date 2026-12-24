@@ -9,9 +9,6 @@ import (
 	"github.com/rvben/vedetta/internal/detect/onnxruntime"
 )
 
-// FaceModelTermsURL is where InsightFace states the terms of the face models.
-const FaceModelTermsURL = "https://github.com/deepinsight/insightface#license"
-
 const (
 	faceLoadRetryMin = time.Minute
 	faceLoadRetryMax = time.Hour
@@ -26,37 +23,42 @@ var (
 	ErrFaceModelsFailed = errors.New("face models could not be loaded: see the Vedetta log")
 )
 
-// faceModels are the two sessions the pipeline runs.
+// faceModels are the two models the pipeline runs.
 type faceModels struct {
-	detector *onnxruntime.Session
-	embedder *onnxruntime.Session
+	detector *faceDetector
+	embedder *faceEmbedder
 }
 
 func loadFaceModels(cfg FaceRecognizerConfig) (faceModels, error) {
-	detData, err := loadFaceModel(cfg.SCRFDModelPath, scrfdFileName, downloadSCRFD)
+	detector, err := loadFaceSession(cfg.DetectorModelPath, yunetFileName)
 	if err != nil {
-		return faceModels{}, fmt.Errorf("load SCRFD model: %w", err)
+		return faceModels{}, fmt.Errorf("face detection model: %w", err)
 	}
-	embData, err := loadFaceModel(cfg.MobileFaceNetPath, mobileFaceNetFileName, downloadMobileFaceNet)
+	embedder, err := loadFaceSession(cfg.EmbedderModelPath, faceEmbedderFileName)
 	if err != nil {
-		return faceModels{}, fmt.Errorf("load MobileFaceNet model: %w", err)
+		return faceModels{}, fmt.Errorf("face embedding model: %w", err)
 	}
-	detector, err := onnxruntime.NewSession(detData)
-	if err != nil {
-		return faceModels{}, fmt.Errorf("create SCRFD session: %w", err)
+	models := faceModels{detector: &faceDetector{session: detector}, embedder: &faceEmbedder{session: embedder}}
+	if cfg.Prepare != nil {
+		if err := cfg.Prepare(models.embedder.embed); err != nil {
+			return faceModels{}, fmt.Errorf("prepare stored faces: %w", err)
+		}
 	}
-	embedder, err := onnxruntime.NewSession(embData)
-	if err != nil {
-		return faceModels{}, fmt.Errorf("create MobileFaceNet session: %w", err)
-	}
-	return faceModels{detector: detector, embedder: embedder}, nil
+	return models, nil
 }
 
-// SetEnabled turns face recognition on or off. The models are licensed for
-// non-commercial research only, so they are fetched only once someone asks for
-// the feature. Turning it on loads them in the background and retries with
-// growing pauses while that fails. Turning it off stops inference and keeps
-// loaded models in memory.
+func loadFaceSession(configPath, fileName string) (*onnxruntime.Session, error) {
+	data, _, err := loadPinnedModel(configPath, fileName)
+	if err != nil {
+		return nil, err
+	}
+	return onnxruntime.NewSession(data)
+}
+
+// SetEnabled turns face recognition on or off. The models are fetched only once
+// someone asks for the feature. Turning it on loads them in the background and
+// retries with growing pauses while that fails. Turning it off stops inference
+// and keeps loaded models in memory.
 func (fr *FaceRecognizer) SetEnabled(on bool) {
 	fr.stateMu.Lock()
 	defer fr.stateMu.Unlock()
@@ -68,8 +70,7 @@ func (fr *FaceRecognizer) SetEnabled(on bool) {
 		slog.Info("face recognition is off")
 		return
 	}
-	slog.Info("face recognition is on; its InsightFace models are for non-commercial research use only",
-		"terms", FaceModelTermsURL)
+	slog.Info("face recognition is on")
 	if fr.loaded {
 		return
 	}
@@ -147,13 +148,7 @@ func (fr *FaceRecognizer) keepLoading(failed bool) bool {
 
 func (fr *FaceRecognizer) install(models faceModels) {
 	fr.mu.Lock()
-	fr.detector, fr.embedder = models.detector, models.embedder
-	if models.detector != nil {
-		fr.detInputNames, fr.detOutputNames = models.detector.InputNames(), models.detector.OutputNames()
-	}
-	if models.embedder != nil {
-		fr.embInputNames, fr.embOutputNames = models.embedder.InputNames(), models.embedder.OutputNames()
-	}
+	fr.models = models
 	fr.mu.Unlock()
 
 	fr.stateMu.Lock()

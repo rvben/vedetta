@@ -250,6 +250,27 @@ func (d FaceStore) ListUnmatchedFaces(limit int) ([]Face, error) {
 	return scanFaces(rows)
 }
 
+// ListFacesWithOtherEmbeddingSize returns the faces whose embedding does not
+// take up size bytes, which means that another model made it.
+func (d *DB) ListFacesWithOtherEmbeddingSize(size int) ([]Face, error) {
+	rows, err := d.db.Query(`
+		SELECT id, event_id, camera, person_id, embedding, crop_path, confidence, similarity, timestamp, created_at
+		FROM faces WHERE length(embedding) != ?
+		ORDER BY id`, size)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	return scanFaces(rows)
+}
+
+// UpdateFaceEmbedding replaces the embedding of a face.
+func (d *DB) UpdateFaceEmbedding(id int64, embedding []byte) error {
+	_, err := d.db.Exec("UPDATE faces SET embedding = ? WHERE id = ?", embedding, id)
+	return err
+}
+
 // UpdateFacePerson assigns a face to a person with the given similarity score.
 func (d *DB) UpdateFacePerson(faceID, personID int64, similarity float64) error {
 	return FaceStore{d.db}.UpdateFacePerson(faceID, personID, similarity)

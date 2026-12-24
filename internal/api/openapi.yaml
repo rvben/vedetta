@@ -3385,8 +3385,7 @@ components:
           type: boolean
           description: >-
             Recognize faces of people in the zone. The first enabled zone that
-            uses it makes Vedetta download InsightFace models, which are
-            licensed for non-commercial research only.
+            uses it makes Vedetta download two face models.
         enabled:
           type: boolean
         enter_delay_ms:
@@ -3425,8 +3424,7 @@ components:
           type: boolean
           description: >-
             Recognize faces of people in the zone. The first enabled zone that
-            uses it makes Vedetta download InsightFace models, which are
-            licensed for non-commercial research only.
+            uses it makes Vedetta download two face models.
         enabled:
           type: boolean
         enter_delay_ms:

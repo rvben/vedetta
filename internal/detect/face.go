@@ -3,24 +3,16 @@ package detect
 import (
 	"image"
 	"log/slog"
-	"math"
-	"sort"
 	"sync"
 	"time"
-
-	"github.com/rvben/vedetta/internal/detect/onnxruntime"
 )
 
 const (
-	scrfdInputSize     = 640
-	faceNetInputSize   = 112
 	defaultMinFaceSize = 60
-	defaultMatchThresh = 0.55
-
-	// FaceEmbeddingDim is the length of the vectors the face embedder makes.
-	// Vectors of another length come from another model and cannot be compared
-	// with them.
-	FaceEmbeddingDim = 512
+	// defaultMatchThresh is set so that strangers do not match. Between
+	// pictures of different people in Labeled Faces in the Wild the highest
+	// similarity is 0.59 in 1.25 million pairs.
+	defaultMatchThresh = 0.62
 )
 
 // FaceResult holds a single detected and embedded face.
@@ -28,25 +20,18 @@ type FaceResult struct {
 	Box        [4]int        // face bounding box in original frame coords [x1,y1,x2,y2]
 	Landmarks  [5][2]float32 // 5 facial keypoints in original frame coords
 	Confidence float32       // face detection confidence
-	Embedding  []float32     // 512-dim L2-normalized embedding
+	Embedding  []float32     // L2-normalized embedding of FaceEmbeddingDim values
 	CropPath   string        // path to saved 112x112 aligned JPEG
 }
 
-// FaceRecognizer detects faces and computes embeddings using SCRFD + MobileFaceNet.
-// Safe for concurrent use — serializes access via mutex.
+// FaceRecognizer detects faces and computes embeddings. Safe for concurrent
+// use: it serializes access via mutex.
 type FaceRecognizer struct {
 	mu             sync.Mutex
 	saveCrop       func(*image.RGBA) string
-	detector       *onnxruntime.Session
-	embedder       *onnxruntime.Session
-	detInputNames  []string
-	detOutputNames []string
-	embInputNames  []string
-	embOutputNames []string
+	models         faceModels
 	minFaceSize    int
 	matchThreshold float64
-	detInputBuf    []float32 // reusable SCRFD input buffer
-	embInputBuf    []float32 // reusable MobileFaceNet input buffer
 
 	load     func() (faceModels, error)
 	retryMin time.Duration
@@ -65,15 +50,21 @@ type FaceRecognizer struct {
 
 // FaceRecognizerConfig holds configuration for the face recognition pipeline.
 type FaceRecognizerConfig struct {
-	SCRFDModelPath    string                   // path to SCRFD ONNX model (optional, downloaded when enabled)
-	MobileFaceNetPath string                   // path to MobileFaceNet ONNX model (optional, downloaded when enabled)
+	DetectorModelPath string                   // path to the YuNet ONNX model (optional, downloaded when enabled)
+	EmbedderModelPath string                   // path to the face-reidentification-retail-0095 ONNX model (optional, downloaded when enabled)
 	MinFaceSize       int                      // minimum face height in pixels (default 60)
-	MatchThreshold    float64                  // cosine similarity threshold (default 0.55)
+	MatchThreshold    float64                  // cosine similarity threshold (default 0.62)
 	SaveCrop          func(*image.RGBA) string // Optional writer for aligned face images.
+
+	// Prepare runs when the models are loaded, before the first face is
+	// recognized. It gets the function that embeds an aligned face, so that
+	// stored embeddings can be brought in line with the model. An error counts
+	// as a failure to load, which is tried again later.
+	Prepare func(embed func(aligned *image.RGBA) ([]float32, error)) error
 }
 
-// NewFaceRecognizer creates a face recognition pipeline with SCRFD + MobileFaceNet.
-// It starts switched off and loads nothing until SetEnabled(true).
+// NewFaceRecognizer creates a face recognition pipeline. It starts switched off
+// and loads nothing until SetEnabled(true).
 func NewFaceRecognizer(cfg FaceRecognizerConfig) *FaceRecognizer {
 	minFace := cfg.MinFaceSize
 	if minFace <= 0 {
@@ -132,52 +123,19 @@ func (fr *FaceRecognizer) DetectAndEmbed(frame *image.RGBA, personBox [4]int) (r
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 
-	// Crop the person region from the frame
-	crop := cropRegion(frame, personBox)
-	if crop.Bounds().Dx() < fr.minFaceSize || crop.Bounds().Dy() < fr.minFaceSize {
-		return nil
-	}
-
-	// Run SCRFD face detection on the person crop
-	faces := fr.detectFaces(crop)
-	if len(faces) == 0 {
-		return nil
-	}
-
-	for _, face := range faces {
-		faceH := face.box[3] - face.box[1]
-		if faceH < fr.minFaceSize {
+	for _, face := range fr.findFaces(frame, personBox) {
+		aligned := alignFace(frame, face.Landmarks)
+		embedding, err := fr.models.embedder.embed(aligned)
+		if err != nil {
+			slog.Error("face embedding failed", "error", err)
 			continue
 		}
-
-		frameBox, frameLandmarks, ok := faceInFrame(face, crop, frame.Bounds())
-		if !ok {
-			continue
-		}
-
-		// Align face using landmarks in full frame coordinates
-		aligned := alignFace(frame, frameLandmarks)
-
-		// Compute embedding
-		embedding := fr.computeEmbedding(aligned)
-		if embedding == nil {
-			continue
-		}
-
-		result := FaceResult{
-			Box:        frameBox,
-			Landmarks:  frameLandmarks,
-			Confidence: face.score,
-			Embedding:  embedding,
-		}
-
+		face.Embedding = embedding
 		if fr.saveCrop != nil {
-			result.CropPath = fr.saveCrop(aligned)
+			face.CropPath = fr.saveCrop(aligned)
 		}
-
-		results = append(results, result)
+		results = append(results, face)
 	}
-
 	return results
 }
 
@@ -195,11 +153,23 @@ func (fr *FaceRecognizer) TryDetectFaces(frame *image.RGBA, personBox [4]int) (r
 			results = nil
 		}
 	}()
+	return fr.findFaces(frame, personBox)
+}
+
+// findFaces returns the faces of at least the minimum size inside personBox, in
+// frame coordinates and without embeddings. The caller holds mu.
+func (fr *FaceRecognizer) findFaces(frame *image.RGBA, personBox [4]int) []FaceResult {
 	crop := cropRegion(frame, personBox)
 	if crop.Bounds().Dx() < fr.minFaceSize || crop.Bounds().Dy() < fr.minFaceSize {
 		return nil
 	}
-	for _, face := range fr.detectFaces(crop) {
+	faces, err := fr.models.detector.detect(crop)
+	if err != nil {
+		slog.Error("face detection failed", "error", err)
+		return nil
+	}
+	var results []FaceResult
+	for _, face := range faces {
 		if face.box[3]-face.box[1] < fr.minFaceSize {
 			continue
 		}
@@ -215,11 +185,11 @@ func (fr *FaceRecognizer) TryDetectFaces(frame *image.RGBA, personBox [4]int) (r
 // coordinates and clamps the box to the frame. It reports false when the box
 // covers no pixel of the frame, which leaves nothing to align, embed or draw.
 //
-// The offset is the crop's own origin. SCRFD reads the crop as an image
+// The offset is the crop's own origin. The detector reads the crop as an image
 // starting at (0,0), and cropRegion clamps the requested person box to the
 // frame, so a person box reaching outside the frame yields a crop that starts
 // somewhere other than where the box asked.
-func faceInFrame(face scrfdFace, crop *image.RGBA, frame image.Rectangle) ([4]int, [5][2]float32, bool) {
+func faceInFrame(face faceDetection, crop *image.RGBA, frame image.Rectangle) ([4]int, [5][2]float32, bool) {
 	origin := crop.Bounds().Min
 
 	var landmarks [5][2]float32
@@ -236,308 +206,6 @@ func faceInFrame(face scrfdFace, crop *image.RGBA, frame image.Rectangle) ([4]in
 	}, frame)
 
 	return box, landmarks, ok
-}
-
-// scrfdFace holds intermediate face detection results from SCRFD.
-type scrfdFace struct {
-	box       [4]int
-	landmarks [5][2]float32
-	score     float32
-}
-
-// detectFaces runs SCRFD on a cropped person region and returns detected faces.
-func (fr *FaceRecognizer) detectFaces(crop *image.RGBA) []scrfdFace {
-	input, scale, padX, padY := fr.prepareSCRFDInput(crop)
-
-	inputTensor := onnxruntime.NewTensor(
-		[]int64{1, 3, scrfdInputSize, scrfdInputSize}, input,
-	)
-
-	inputs := make(map[string]*onnxruntime.Tensor)
-	for _, name := range fr.detInputNames {
-		inputs[name] = inputTensor
-	}
-
-	outputs, err := fr.detector.Run(inputs)
-	if err != nil {
-		slog.Error("SCRFD inference failed", "error", err)
-		return nil
-	}
-
-	return fr.postprocessSCRFD(outputs, scale, padX, padY)
-}
-
-// prepareSCRFDInput converts an RGBA image to the SCRFD input tensor.
-// Resizes to 640x640 with letterboxing, normalizes: (pixel - 127.5) / 128.0.
-// Returns the tensor data, scale factor, and padding offsets.
-func (fr *FaceRecognizer) prepareSCRFDInput(img *image.RGBA) ([]float32, float64, float64, float64) {
-	if fr.detInputBuf == nil {
-		fr.detInputBuf = make([]float32, 3*scrfdInputSize*scrfdInputSize)
-	}
-	buf := fr.detInputBuf
-
-	bounds := img.Bounds()
-	origW := float64(bounds.Dx())
-	origH := float64(bounds.Dy())
-
-	scale := math.Min(float64(scrfdInputSize)/origW, float64(scrfdInputSize)/origH)
-	newW := int(origW * scale)
-	newH := int(origH * scale)
-
-	padX := (scrfdInputSize - newW) / 2
-	padY := (scrfdInputSize - newH) / 2
-
-	// Fill with normalized zero: (0 - 127.5) / 128.0 ≈ -0.9961
-	const channelStride = scrfdInputSize * scrfdInputSize
-	fillLetterboxPadding(buf, scrfdInputSize, newW, newH, padX, padY, float32(-127.5/128.0))
-
-	var xoffBuf [scrfdInputSize]int32
-	xoff := xoffBuf[:newW]
-	for x := range xoff {
-		srcX := int(float64(x) / scale)
-		if srcX >= bounds.Dx() {
-			srcX = bounds.Dx() - 1
-		}
-		// img may be a SubImage crop: its Pix is already re-sliced to
-		// start at bounds.Min and its Rect.Min equals bounds.Min, so the
-		// crop-local (srcX,srcY) indexes Pix directly. Adding bounds.Min
-		// here would double-count the origin and read past the slice.
-		xoff[x] = int32(srcX * 4)
-	}
-	for y := range newH {
-		srcY := int(float64(y) / scale)
-		if srcY >= bounds.Dy() {
-			srcY = bounds.Dy() - 1
-		}
-		srcBase := srcY * img.Stride
-		dstBase := (y+padY)*scrfdInputSize + padX
-		dstR := buf[dstBase : dstBase+newW]
-		dstG := buf[channelStride+dstBase : channelStride+dstBase+newW]
-		dstB := buf[2*channelStride+dstBase : 2*channelStride+dstBase+newW]
-		for x := range newW {
-			si := srcBase + int(xoff[x])
-			dstR[x] = (float32(img.Pix[si+0]) - 127.5) / 128.0
-			dstG[x] = (float32(img.Pix[si+1]) - 127.5) / 128.0
-			dstB[x] = (float32(img.Pix[si+2]) - 127.5) / 128.0
-		}
-	}
-
-	return buf, scale, float64(padX), float64(padY)
-}
-
-// postprocessSCRFD decodes SCRFD outputs into face detections.
-// SCRFD det_500m outputs 9 tensors: 3 score + 3 bbox + 3 landmark tensors
-// at stride levels 8, 16, 32.
-func (fr *FaceRecognizer) postprocessSCRFD(outputs map[string]*onnxruntime.Tensor, scale, padX, padY float64) []scrfdFace {
-	strides := []int{8, 16, 32}
-	scoreThreshold := float32(0.5)
-
-	// Collect output tensors in order by name
-	// SCRFD outputs are named: score_8, score_16, score_32, bbox_8, bbox_16, bbox_32, kps_8, kps_16, kps_32
-	// But actual names depend on the model. We sort by output order.
-	orderedOutputs := make([]*onnxruntime.Tensor, len(fr.detOutputNames))
-	for i, name := range fr.detOutputNames {
-		orderedOutputs[i] = outputs[name]
-	}
-
-	if len(orderedOutputs) != 9 {
-		slog.Warn("unexpected SCRFD output count", "count", len(orderedOutputs))
-		return nil
-	}
-
-	// Outputs are ordered: score_8, score_16, score_32, bbox_8, bbox_16, bbox_32, kps_8, kps_16, kps_32
-	scoreTensors := orderedOutputs[0:3]
-	bboxTensors := orderedOutputs[3:6]
-	kpsTensors := orderedOutputs[6:9]
-
-	var faces []scrfdFace
-
-	for level, stride := range strides {
-		scores := scoreTensors[level]
-		bboxes := bboxTensors[level]
-		kps := kpsTensors[level]
-
-		if scores == nil || bboxes == nil || kps == nil {
-			continue
-		}
-
-		featH := scrfdInputSize / stride
-		featW := scrfdInputSize / stride
-		numAnchors := int(scores.Shape[0])
-
-		anchorsPerPos := numAnchors / (featH * featW)
-		if anchorsPerPos == 0 {
-			anchorsPerPos = 1
-		}
-
-		for anchorIdx := range numAnchors {
-			score := scores.Data[anchorIdx]
-			if score < scoreThreshold {
-				continue
-			}
-
-			// Compute anchor center
-			posIdx := anchorIdx / anchorsPerPos
-			cy := float64(posIdx/featW)*float64(stride) + float64(stride)/2.0
-			cx := float64(posIdx%featW)*float64(stride) + float64(stride)/2.0
-
-			// Decode bbox: offset from anchor center, scaled by stride
-			bboxOff := anchorIdx * 4
-			x1 := cx - float64(bboxes.Data[bboxOff+0])*float64(stride)
-			y1 := cy - float64(bboxes.Data[bboxOff+1])*float64(stride)
-			x2 := cx + float64(bboxes.Data[bboxOff+2])*float64(stride)
-			y2 := cy + float64(bboxes.Data[bboxOff+3])*float64(stride)
-
-			// Remove letterbox padding and scale to original coordinates
-			x1 = (x1 - padX) / scale
-			y1 = (y1 - padY) / scale
-			x2 = (x2 - padX) / scale
-			y2 = (y2 - padY) / scale
-
-			// Decode landmarks
-			var landmarks [5][2]float32
-			kpsOff := anchorIdx * 10
-			for k := range 5 {
-				lx := cx + float64(kps.Data[kpsOff+k*2])*float64(stride)
-				ly := cy + float64(kps.Data[kpsOff+k*2+1])*float64(stride)
-				landmarks[k][0] = float32((lx - padX) / scale)
-				landmarks[k][1] = float32((ly - padY) / scale)
-			}
-
-			faces = append(faces, scrfdFace{
-				box:       [4]int{int(x1), int(y1), int(x2), int(y2)},
-				landmarks: landmarks,
-				score:     score,
-			})
-		}
-	}
-
-	// NMS
-	faces = nmsFaces(faces, 0.4)
-
-	return faces
-}
-
-// nmsFaces applies Non-Maximum Suppression to face detections.
-func nmsFaces(faces []scrfdFace, iouThreshold float64) []scrfdFace {
-	if len(faces) == 0 {
-		return nil
-	}
-
-	sort.Slice(faces, func(i, j int) bool {
-		return faces[i].score > faces[j].score
-	})
-
-	keep := make([]bool, len(faces))
-	for i := range keep {
-		keep[i] = true
-	}
-
-	for i := range faces {
-		if !keep[i] {
-			continue
-		}
-		for j := i + 1; j < len(faces); j++ {
-			if !keep[j] {
-				continue
-			}
-			if iou(faces[i].box, faces[j].box) > iouThreshold {
-				keep[j] = false
-			}
-		}
-	}
-
-	var result []scrfdFace
-	for i, f := range faces {
-		if keep[i] {
-			result = append(result, f)
-		}
-	}
-	return result
-}
-
-// computeEmbedding runs MobileFaceNet on a 112x112 aligned face image.
-// Returns a 512-dim L2-normalized embedding vector.
-func (fr *FaceRecognizer) computeEmbedding(aligned *image.RGBA) []float32 {
-	input := fr.prepareFaceNetInput(aligned)
-
-	inputTensor := onnxruntime.NewTensor(
-		[]int64{1, 3, faceNetInputSize, faceNetInputSize}, input,
-	)
-
-	inputs := make(map[string]*onnxruntime.Tensor)
-	for _, name := range fr.embInputNames {
-		inputs[name] = inputTensor
-	}
-
-	outputs, err := fr.embedder.Run(inputs)
-	if err != nil {
-		slog.Error("MobileFaceNet inference failed", "error", err)
-		return nil
-	}
-
-	// Get the first output tensor
-	var embedding []float32
-	for _, name := range fr.embOutputNames {
-		if t, ok := outputs[name]; ok {
-			embedding = make([]float32, len(t.Data))
-			copy(embedding, t.Data)
-			break
-		}
-	}
-
-	if len(embedding) == 0 {
-		return nil
-	}
-
-	// L2 normalize
-	l2Normalize(embedding)
-
-	return embedding
-}
-
-// prepareFaceNetInput converts a 112x112 aligned face to MobileFaceNet input tensor.
-// Normalizes: (pixel - 127.5) / 127.5 (range [-1, 1]).
-func (fr *FaceRecognizer) prepareFaceNetInput(img *image.RGBA) []float32 {
-	if fr.embInputBuf == nil {
-		fr.embInputBuf = make([]float32, 3*faceNetInputSize*faceNetInputSize)
-	}
-	buf := fr.embInputBuf
-
-	channelStride := faceNetInputSize * faceNetInputSize
-	bounds := img.Bounds()
-
-	for y := range faceNetInputSize {
-		for x := range faceNetInputSize {
-			srcIdx := (y-bounds.Min.Y)*img.Stride + (x-bounds.Min.X)*4
-			r := (float32(img.Pix[srcIdx+0]) - 127.5) / 127.5
-			g := (float32(img.Pix[srcIdx+1]) - 127.5) / 127.5
-			b := (float32(img.Pix[srcIdx+2]) - 127.5) / 127.5
-
-			dstIdx := y*faceNetInputSize + x
-			buf[0*channelStride+dstIdx] = r
-			buf[1*channelStride+dstIdx] = g
-			buf[2*channelStride+dstIdx] = b
-		}
-	}
-
-	return buf
-}
-
-// l2Normalize normalizes a vector to unit L2 norm in-place.
-func l2Normalize(v []float32) {
-	var norm float64
-	for _, x := range v {
-		norm += float64(x) * float64(x)
-	}
-	norm = math.Sqrt(norm)
-	if norm < 1e-10 {
-		return
-	}
-	invNorm := float32(1.0 / norm)
-	for i := range v {
-		v[i] *= invNorm
-	}
 }
 
 // CosineSimilarity computes the cosine similarity between two L2-normalized vectors.

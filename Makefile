@@ -1,4 +1,4 @@
-.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench rfdetr-model dfine-model coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy deploy-built test-deploy release-patch release-minor release-major
+.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench rfdetr-model dfine-model coreml-model face-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy deploy-built test-deploy release-patch release-minor release-major
 
 BINARY := vedetta
 BUILD_DIR := ./build
@@ -196,6 +196,15 @@ dfine-model:
 coreml-model:
 	uv run --no-project --python $(COREML_PYTHON_VERSION) --with onnxruntime==$(ONNXRUNTIME_VERSION) --with numpy \
 		python tools/coreml/export.py "$(COREML_ONNX_MODEL)" "internal/detect/models/$(basename $(notdir $(COREML_ONNX_MODEL)))-coreml.zip"
+
+# Convert Intel's face-reidentification-retail-0095, which face recognition
+# downloads, from OpenVINO IR to ONNX. Download the .xml and .bin file yourself
+# from the FP32 directory that tools/face/reidentification.py names. The same
+# source gives the same bytes, whose checksum is faceEmbedderSHA256.
+face-model:
+	@test -n "$(FACE_SOURCE)" || (echo "Set FACE_SOURCE to face-reidentification-retail-0095.xml, with the .bin file beside it; see tools/face/reidentification.py"; exit 1)
+	uv run --no-project --python $(COREML_PYTHON_VERSION) --with onnxruntime==$(ONNXRUNTIME_VERSION) --with onnx --with openvino --with numpy \
+		python tools/face/reidentification.py "$(FACE_SOURCE)" internal/detect/models/face-reidentification-retail-0095.onnx
 
 # Install the linter CI uses. The version is pinned because an unpinned
 # "@latest" lets a golangci-lint release turn main red with no change to this

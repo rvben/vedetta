@@ -12,8 +12,10 @@ import (
 
 const (
 	// FaceClusterThreshold is the minimum similarity for grouping two
-	// unmatched faces into a new unnamed person.
-	FaceClusterThreshold = 0.62
+	// unmatched faces into a new unnamed person. It is stricter than the
+	// threshold for matching a known person, because a wrong pair creates a
+	// person who does not exist.
+	FaceClusterThreshold = 0.68
 	// PersonCentroidUpdateWeight controls how much a newly matched face
 	// contributes when updating a person's recognition centroid.
 	PersonCentroidUpdateWeight float32 = 0.3

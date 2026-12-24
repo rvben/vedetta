@@ -94,9 +94,16 @@ immutable raw evidence.
 The pure-Go and C ONNX Runtime bindings execute inference on CPU. On macOS the
 opt-in Core ML backend (`detect.backend: coreml`) runs the same models on
 the GPU, from a Core ML package that `tools/coreml/export.py` derives from the
-ONNX model. The input size a model declares selects its format, which decides
-how frames are prepared and detections read (`internal/detect/format.go`). VideoToolbox, VA-API, and NVDEC are decode backends, not detector
-providers.
+ONNX model. The input and output shape a model declares select its format,
+which decides how frames are prepared and detections read
+(`internal/detect/format.go`). VideoToolbox, VA-API, and NVDEC are decode
+backends, not detector providers.
+
+The models are not part of the repository or the binaries.
+[Models](MODELS.md) lists every one Vedetta downloads, with its author and
+license. A face embedding is only comparable with others of the same model,
+whose length identifies it, so `internal/faces` computes the embeddings of
+stored faces again from their crops after a model change.
 
 ## Live and downstream streaming
 

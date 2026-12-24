@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"image"
 	"log/slog"
 
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/detect"
 	eventprocessor "github.com/rvben/vedetta/internal/event"
+	"github.com/rvben/vedetta/internal/faces"
 	"github.com/rvben/vedetta/internal/logging"
 	"github.com/rvben/vedetta/internal/media"
 	"github.com/rvben/vedetta/internal/mqtt"
@@ -442,7 +444,7 @@ func initSubsystems(ctx context.Context, cfg *config.Config, db *storage.DB, ser
 	initMQTTClient(ctx, cfg, &sub)
 	initHub(ctx, cfg, &sub)
 	stoppedCameras := initRecording(ctx, cfg, db, &sub)
-	initDetection(cfg, &sub)
+	initDetection(ctx, cfg, db, &sub)
 	initCameraManager(cfg, &sub)
 	sub.manager.SetSceneStore(db)
 	initCryRecognition(cfg, db, &sub)
@@ -526,12 +528,15 @@ func initMQTTClient(ctx context.Context, cfg *config.Config, sub *subsystems) {
 // initDetection builds the object detector and the optional face and
 // re-identification models. A model that fails to load disables its feature
 // rather than the process.
-func initDetection(cfg *config.Config, sub *subsystems) {
+func initDetection(ctx context.Context, cfg *config.Config, db *storage.DB, sub *subsystems) {
 	sub.detector = detect.New(cfg.Detect)
 
 	// Starts switched off; the camera manager turns it on for the zones.
 	sub.faceRecognizer = detect.NewFaceRecognizer(detect.FaceRecognizerConfig{
 		SaveCrop: sub.recorder.SaveFaceCrop,
+		Prepare: func(embed func(*image.RGBA) ([]float32, error)) error {
+			return faces.Reembed(ctx, db, sub.recorder.OpenEventMedia, embed)
+		},
 	})
 
 	oe, oeErr := detect.NewObjectEmbedder(detect.ObjectEmbedderConfig{})

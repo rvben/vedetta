@@ -1,7 +1,7 @@
 // Package onnxruntime provides a pure Go ONNX model inference engine.
 // It supports the subset of ONNX operators needed by the models vedetta runs:
-// YOLOv8, RF-DETR and D-FINE object detection, SCRFD face detection, FaceNet
-// face embedding and OSNet object re-identification. On macOS it uses Apple
+// YOLOv8, RF-DETR and D-FINE object detection, YuNet face detection, Intel's
+// face embedder and OSNet object re-identification. On macOS it uses Apple
 // Accelerate for hardware-optimized matrix multiplication.
 //
 // The engine is generic over the operators it implements, but the callers in

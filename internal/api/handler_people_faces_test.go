@@ -64,7 +64,8 @@ func TestPersonNamedFromAFaceIsRecognized(t *testing.T) {
 	}
 }
 
-// Vectors of another face model have another length and do not count.
+// Faces of an earlier model stay in the database until they expire. Their
+// vectors have another length.
 func TestMergePeopleWithFacesOfTwoModels(t *testing.T) {
 	s, db := newTestServer(t)
 	vector := unitVector(detect.FaceEmbeddingDim, 3)
@@ -72,12 +73,12 @@ func TestMergePeopleWithFacesOfTwoModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, err := db.SavePerson("", false, unitVector(128, 40))
+	source, err := db.SavePerson("", false, unitVector(512, 400))
 	if err != nil {
 		t.Fatal(err)
 	}
 	saveTestFace(t, db, &target, vector)
-	saveTestFace(t, db, &source, unitVector(128, 40))
+	saveTestFace(t, db, &source, unitVector(512, 400))
 	saveTestFace(t, db, &target, vector)
 
 	w := requestJSON(s, http.MethodPost, "/api/people/merge", fmt.Sprintf(`{"target_id":%d,"source_id":%d}`, target, source))

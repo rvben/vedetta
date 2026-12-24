@@ -47,7 +47,7 @@ cameras:
           - [0.10, 1.00]
         labels: [person, car]
         track_presence: true
-        face_recognition: false  # true downloads face models that are licensed for non-commercial research only
+        face_recognition: false  # true downloads two face models
         # enter_delay: 3s      # time in the zone before presence reports it entered (0s to 1m). Like the fields above, it seeds the zone once; later edits go through the web UI or API.
 
 detect:

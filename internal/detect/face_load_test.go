@@ -3,6 +3,8 @@ package detect
 import (
 	"errors"
 	"image"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,8 +31,8 @@ func waitAvailability(t *testing.T, fr *FaceRecognizer, want error) {
 	t.Fatalf("availability = %v, want %v", fr.Availability(), want)
 }
 
-// The models may only be used for non-commercial research, so an installation
-// that never asks for face recognition must never fetch them.
+// The models are fetched for people who ask for face recognition. An
+// installation that never does must not download them.
 func TestFaceModelsAreNotLoadedUntilEnabled(t *testing.T) {
 	var loads atomic.Int32
 	fr := newLoadTestRecognizer(t, func() (faceModels, error) {
@@ -127,5 +129,48 @@ func TestClosingEndsAWaitingFaceModelLoader(t *testing.T) {
 	fr.SetEnabled(true)
 	if err := fr.Availability(); !errors.Is(err, ErrFaceRecognitionOff) {
 		t.Fatalf("closed recognizer switched on: %v", err)
+	}
+}
+
+// Stored faces are embedded again before the first new face is matched, so the
+// feature is not ready until that is done, and a failure is tried again.
+func TestFaceModelsWaitForPrepare(t *testing.T) {
+	dir := t.TempDir()
+	model := string(constantModel([]int64{1, 3, faceEmbedderInputSize, faceEmbedderInputSize}, []int64{1, FaceEmbeddingDim}))
+	detectorPath, embedderPath := filepath.Join(dir, "detector.onnx"), filepath.Join(dir, "embedder.onnx")
+	writeTestFile(t, detectorPath, model)
+	writeTestFile(t, embedderPath, model)
+
+	var fr *FaceRecognizer
+	var calls atomic.Int32
+	prepared := make(chan error, 1)
+	fr = NewFaceRecognizer(FaceRecognizerConfig{
+		DetectorModelPath: detectorPath,
+		EmbedderModelPath: embedderPath,
+		Prepare: func(embed func(*image.RGBA) ([]float32, error)) error {
+			if calls.Add(1) == 1 {
+				return errors.New("database is locked")
+			}
+			// The model answers every face with zeros, which embed refuses. That
+			// error is its answer, and shows the loaded model was run.
+			_, err := embed(image.NewRGBA(image.Rect(0, 0, AlignedFaceSize, AlignedFaceSize)))
+			prepared <- errors.Join(fr.Availability(), err)
+			return nil
+		},
+	})
+	fr.retryMin = time.Millisecond
+	t.Cleanup(fr.Close)
+
+	fr.SetEnabled(true)
+	waitAvailability(t, fr, nil)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("prepared %d times, want 2", n)
+	}
+	during := <-prepared
+	if !errors.Is(during, ErrFaceModelsFailed) {
+		t.Errorf("availability while preparing = %v, want not ready", during)
+	}
+	if !strings.Contains(during.Error(), "without a direction") {
+		t.Errorf("embedding while preparing gave %v, want the answer of the loaded model", during)
 	}
 }

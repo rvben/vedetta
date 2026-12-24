@@ -37,7 +37,7 @@ type ObjectEmbedderConfig struct {
 
 // NewObjectEmbedder creates an OSNet-based object embedder.
 func NewObjectEmbedder(cfg ObjectEmbedderConfig) (*ObjectEmbedder, error) {
-	data, err := loadFaceModel(cfg.ModelPath, osnetFileName, downloadOSNet)
+	data, _, err := loadPinnedModel(cfg.ModelPath, osnetFileName)
 	if err != nil {
 		return nil, fmt.Errorf("load OSNet model: %w", err)
 	}

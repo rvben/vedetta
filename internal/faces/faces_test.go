@@ -1,19 +1,26 @@
 package faces
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/rvben/vedetta/internal/detect"
+	"github.com/rvben/vedetta/internal/snapshot"
 	"github.com/rvben/vedetta/internal/storage"
 )
 
-// oldDim is the vector length of another face model.
-const oldDim = 128
+// oldDim is the vector length of a face model Vedetta used before.
+const oldDim = 512
 
 func newDB(t *testing.T) *storage.DB {
 	t.Helper()
@@ -80,6 +87,36 @@ func wantVector(t *testing.T, what string, got, want []float32) {
 	}
 }
 
+// saveCrop writes an evenly gray image of a face.
+func saveCrop(t *testing.T, size int, gray uint8) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	for y := range size {
+		for x := range size {
+			img.SetRGBA(x, y, color.RGBA{gray, gray, gray, 255})
+		}
+	}
+	path := filepath.Join(t.TempDir(), "face.jpg")
+	if err := snapshot.SaveSnapshot(img, path, 90); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// embedGray maps a dark image to the first axis and a light one to the second.
+func embedGray(t *testing.T, calls *int) Embedder {
+	return func(aligned *image.RGBA) ([]float32, error) {
+		*calls++
+		if aligned.Rect != image.Rect(0, 0, detect.AlignedFaceSize, detect.AlignedFaceSize) {
+			t.Errorf("embedding an image of %v", aligned.Rect)
+		}
+		if aligned.Pix[0] < 128 {
+			return axis(detect.FaceEmbeddingDim, 0), nil
+		}
+		return axis(detect.FaceEmbeddingDim, 1), nil
+	}
+}
+
 func storedVectors(t *testing.T, db *storage.DB, person int64) map[int64][]float32 {
 	t.Helper()
 	var list []storage.Face
@@ -97,6 +134,178 @@ func storedVectors(t *testing.T, db *storage.DB, person int64) map[int64][]float
 		vectors[face.ID] = detect.BytesToFloat32(face.Embedding)
 	}
 	return vectors
+}
+
+func TestReembed(t *testing.T) {
+	const dim = detect.FaceEmbeddingDim
+	db := newDB(t)
+	dark, light := saveCrop(t, detect.AlignedFaceSize, 20), saveCrop(t, detect.AlignedFaceSize, 230)
+
+	both := addPerson(t, db, "both images", axis(oldDim, 5))
+	darkFace := addFace(t, db, both, axis(oldDim, 5), dark)
+	lightFace := addFace(t, db, both, axis(oldDim, 5), light)
+	goneFace := addFace(t, db, both, axis(oldDim, 5), filepath.Join(t.TempDir(), "gone.jpg"))
+
+	noImage := addPerson(t, db, "no image", axis(oldDim, 6))
+	addFace(t, db, noImage, axis(oldDim, 6), "")
+	addFace(t, db, noImage, axis(oldDim, 6), saveCrop(t, 64, 20))
+
+	noFaces := addPerson(t, db, "no faces", axis(oldDim, 7))
+	never := addPerson(t, db, "never seen by face", nil)
+	noCentroid := addPerson(t, db, "assigned by hand", nil)
+	addFace(t, db, noCentroid, axis(dim, 9), "")
+
+	current := addPerson(t, db, "current", axis(dim, 3))
+	currentFace := addFace(t, db, current, axis(dim, 4), dark)
+	unmatched := addFace(t, db, 0, axis(oldDim, 8), light)
+
+	var calls int
+	open := func(path string) (*os.File, error) { return os.Open(path) }
+	if err := Reembed(context.Background(), db, open, embedGray(t, &calls)); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Errorf("embedded %d images, want 3", calls)
+	}
+
+	vectors := storedVectors(t, db, both)
+	wantVector(t, "face with a dark image", vectors[darkFace], axis(dim, 0))
+	wantVector(t, "face with a light image", vectors[lightFace], axis(dim, 1))
+	wantVector(t, "face without its image", vectors[goneFace], axis(oldDim, 5))
+	wantVector(t, "unmatched face", storedVectors(t, db, 0)[unmatched], axis(dim, 1))
+	wantVector(t, "face of this model", storedVectors(t, db, current)[currentFace], axis(dim, 4))
+
+	mean := make([]float32, dim)
+	mean[0], mean[1] = float32(math.Sqrt2/2), float32(math.Sqrt2/2)
+	wantVector(t, "person with images", centroidOf(t, db, both), mean)
+	wantVector(t, "person without images", centroidOf(t, db, noImage), axis(oldDim, 6))
+	wantVector(t, "person without faces", centroidOf(t, db, noFaces), axis(oldDim, 7))
+	wantVector(t, "person never seen by face", centroidOf(t, db, never), nil)
+	wantVector(t, "person without a centroid", centroidOf(t, db, noCentroid), axis(dim, 9))
+	wantVector(t, "person of this model", centroidOf(t, db, current), axis(dim, 3))
+
+	// The faces that are done are not embedded again.
+	calls = 0
+	if err := Reembed(context.Background(), db, open, embedGray(t, &calls)); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Errorf("the second run embedded %d images", calls)
+	}
+}
+
+// logTo collects what is logged during the test.
+func logTo(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logged bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	return &logged
+}
+
+func TestReembedFinishesWhenADriveIsBack(t *testing.T) {
+	const dim = detect.FaceEmbeddingDim
+	const advice = "assign a new face"
+	db := newDB(t)
+	dark, light := saveCrop(t, detect.AlignedFaceSize, 20), saveCrop(t, detect.AlignedFaceSize, 230)
+
+	partly := addPerson(t, db, "one image on the drive", axis(oldDim, 5))
+	addFace(t, db, partly, axis(oldDim, 5), dark)
+	addFace(t, db, partly, axis(oldDim, 5), light)
+	wholly := addPerson(t, db, "all images on the drive", axis(oldDim, 6))
+	addFace(t, db, wholly, axis(oldDim, 6), light)
+
+	online := false
+	open := func(path string) (*os.File, error) {
+		if path == light && !online {
+			return nil, errors.New("media volume unavailable")
+		}
+		return os.Open(path)
+	}
+	reembed := func() string {
+		t.Helper()
+		logged := logTo(t)
+		if err := Reembed(context.Background(), db, open, embedGray(t, new(int))); err != nil {
+			t.Fatal(err)
+		}
+		return logged.String()
+	}
+
+	logged := reembed()
+	wantVector(t, "person with one image left", centroidOf(t, db, partly), axis(dim, 0))
+	wantVector(t, "person without images", centroidOf(t, db, wholly), axis(oldDim, 6))
+	if !strings.Contains(logged, "restart Vedetta") || !strings.Contains(logged, "faces=2") {
+		t.Errorf("the log does not report the two images that cannot be read:\n%s", logged)
+	}
+	if strings.Contains(logged, advice) {
+		t.Errorf("the log asks for new faces while the images may come back:\n%s", logged)
+	}
+
+	online = true
+	logged = reembed()
+	mean := make([]float32, dim)
+	mean[0], mean[1] = float32(math.Sqrt2/2), float32(math.Sqrt2/2)
+	wantVector(t, "person with both images", centroidOf(t, db, partly), mean)
+	wantVector(t, "person with their image back", centroidOf(t, db, wholly), axis(dim, 1))
+	if strings.Contains(logged, "level=WARN") {
+		t.Errorf("a warning after every face was converted:\n%s", logged)
+	}
+}
+
+func TestReembedAsksForNewFacesWhenImagesAreGone(t *testing.T) {
+	db := newDB(t)
+	person := addPerson(t, db, "image deleted", axis(oldDim, 5))
+	addFace(t, db, person, axis(oldDim, 5), filepath.Join(t.TempDir(), "gone.jpg"))
+	logged := logTo(t)
+	if err := Reembed(context.Background(), db, os.Open, embedGray(t, new(int))); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logged.String(), "assign a new face") || strings.Contains(logged.String(), "restart Vedetta") {
+		t.Errorf("wrong advice for an image that is gone:\n%s", logged)
+	}
+}
+
+func TestReembedSkipsAFaceThatCannotBeEmbedded(t *testing.T) {
+	db := newDB(t)
+	face := addFace(t, db, 0, axis(oldDim, 1), saveCrop(t, detect.AlignedFaceSize, 20))
+	open := func(path string) (*os.File, error) { return os.Open(path) }
+	err := Reembed(context.Background(), db, open, func(*image.RGBA) ([]float32, error) {
+		return nil, errors.New("no direction")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantVector(t, "face", storedVectors(t, db, 0)[face], axis(oldDim, 1))
+}
+
+func TestReembedStopsWithItsContext(t *testing.T) {
+	db := newDB(t)
+	crop := saveCrop(t, detect.AlignedFaceSize, 20)
+	addFace(t, db, 0, axis(oldDim, 1), crop)
+	addFace(t, db, 0, axis(oldDim, 1), crop)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls int
+	embed := embedGray(t, &calls)
+	open := func(path string) (*os.File, error) { return os.Open(path) }
+	err := Reembed(ctx, db, open, func(aligned *image.RGBA) ([]float32, error) {
+		cancel()
+		return embed(aligned)
+	})
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("error %v after %d images, want canceled after 1", err, calls)
+	}
+}
+
+func TestReembedReportsAFailingDatabase(t *testing.T) {
+	db := newDB(t)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Reembed(context.Background(), db, os.Open, nil); err == nil {
+		t.Fatal("a closed database is not an error")
+	}
 }
 
 func inTransaction(t *testing.T, db *storage.DB, apply func(storage.FaceStore) error) error {

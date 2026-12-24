@@ -57,13 +57,13 @@ func BenchmarkPrepareInputIntoRGBA(b *testing.B) {
 	}
 }
 
-func BenchmarkPrepareSCRFDInput(b *testing.B) {
-	fr := &FaceRecognizer{}
-	img := benchRGBA(640, 360)
+func BenchmarkPrepareFaceDetectorInput(b *testing.B) {
+	d := &faceDetector{}
+	img := benchRGBA(1280, 720)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		fr.prepareSCRFDInput(img)
+		d.prepareInput(img)
 	}
 }
 

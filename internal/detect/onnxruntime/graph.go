@@ -7,9 +7,10 @@ import (
 
 // Session holds a loaded ONNX model ready for inference.
 type Session struct {
-	inputNames  []string
-	inputShapes map[string][]int64
-	outputNames []string
+	inputNames   []string
+	inputShapes  map[string][]int64
+	outputNames  []string
+	outputShapes map[string][]int64
 	// Execution order: optimized nodes (fused ops applied).
 	execOrder []*NodeProto
 	// cachedAttrs holds pre-parsed attributes per node.
@@ -54,6 +55,7 @@ func NewSession(modelData []byte) (*Session, error) {
 
 	s := &Session{
 		inputShapes:  make(map[string][]int64),
+		outputShapes: make(map[string][]int64),
 		initializers: make(map[string]*Tensor),
 		tensorIDs:    make(map[string]int),
 	}
@@ -76,6 +78,7 @@ func NewSession(modelData []byte) (*Session, error) {
 	}
 	for _, out := range model.Graph.Outputs {
 		s.outputNames = append(s.outputNames, out.Name)
+		s.outputShapes[out.Name] = out.Shape
 	}
 
 	// Apply graph optimizations (operator fusion)
@@ -242,23 +245,32 @@ func (s *Session) InputShape(name string) []int64 {
 	return s.inputShapes[name]
 }
 
-// ModelInputShape returns the declared shape of a model's first input without
-// loading its weights.
-func ModelInputShape(modelData []byte) ([]int64, error) {
+// OutputShape returns the shape the model declares for an output, under the
+// same conventions as InputShape.
+func (s *Session) OutputShape(name string) []int64 {
+	return s.outputShapes[name]
+}
+
+// ModelShapes returns the declared shapes of a model's first input and first
+// output without loading its weights.
+func ModelShapes(modelData []byte) (input, output []int64, err error) {
 	model, err := ParseModel(modelData)
 	if err != nil {
-		return nil, fmt.Errorf("parse model: %w", err)
+		return nil, nil, fmt.Errorf("parse model: %w", err)
+	}
+	if len(model.Graph.Outputs) == 0 {
+		return nil, nil, fmt.Errorf("model has no outputs")
 	}
 	weights := make(map[string]bool, len(model.Graph.Initializers))
 	for _, init := range model.Graph.Initializers {
 		weights[init.Name] = true
 	}
-	for _, input := range model.Graph.Inputs {
-		if !weights[input.Name] {
-			return input.Shape, nil
+	for _, candidate := range model.Graph.Inputs {
+		if !weights[candidate.Name] {
+			return candidate.Shape, model.Graph.Outputs[0].Shape, nil
 		}
 	}
-	return nil, fmt.Errorf("model has no inputs")
+	return nil, nil, fmt.Errorf("model has no inputs")
 }
 
 // OutputNames returns the model output tensor names.

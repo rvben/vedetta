@@ -80,7 +80,7 @@ detection produces events.
 ### Detection and recognition
 
 `internal/media` decodes selected H.264 frames. `internal/detect` performs motion
-analysis, YOLOv8 or RF-DETR inference, tracking, face work, and model management.
+analysis, YOLOv8, D-FINE or RF-DETR inference, tracking, face work, and model management.
 `internal/reid` manages object embeddings and known-object matching.
 `internal/event` turns detections into durable events, artifacts, Activities,
 notifications, and integration messages. An Activity stays open until its

@@ -33,7 +33,7 @@ func NewGoBackend(modelData []byte) (*GoBackend, error) {
 	}
 
 	inputKey := inputNames[0]
-	model, err := formatForInput(session.InputShape(inputKey))
+	model, err := formatForModel(session.InputShape(inputKey), session.OutputShape(outputNames[0]))
 	if err != nil {
 		return nil, err
 	}

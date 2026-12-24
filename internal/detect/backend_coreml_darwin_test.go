@@ -19,6 +19,7 @@ import (
 const (
 	coreMLTestArchive       = "models/" + coreMLArchiveName
 	coreMLRFDETRTestArchive = "models/rfdetr-nano-coreml.zip"
+	coreMLDFINETestArchive  = "models/dfine-nano-coreml.zip"
 )
 
 // compileTestCoreMLModel unpacks the default model's archive and compiles it
@@ -28,7 +29,7 @@ func compileTestCoreMLModel(t *testing.T) string {
 	return compileTestCoreMLArchive(t, coreMLTestArchive)
 }
 
-func compileTestCoreMLArchive(t *testing.T, archive string) string {
+func compileTestCoreMLArchive(t testing.TB, archive string) string {
 	t.Helper()
 	if _, err := os.Stat(archive); err != nil {
 		t.Skipf("%s not found, skipping", archive)
@@ -84,12 +85,13 @@ func TestCoreMLBackend_MatchesGoBackend(t *testing.T) {
 		onnx, archive string
 		// tolerance allows for the two runtimes ordering their float32
 		// arithmetic differently. YOLOv8 reports boxes in pixels up to 640 and
-		// scores up to 1, RF-DETR relative boxes and unbounded logits, which
-		// lose more precision on their way through a much deeper network.
+		// scores up to 1, the others relative boxes and unbounded logits, which
+		// lose more precision on their way through much deeper networks.
 		tolerance float64
 	}{
 		{yoloFormat, "models/yolov8n.onnx", coreMLTestArchive, 0.01},
 		{rfdetrFormat, "models/rfdetr-nano.onnx", coreMLRFDETRTestArchive, 0.02},
+		{dfineFormat, "models/dfine-nano.onnx", coreMLDFINETestArchive, 0.02},
 	} {
 		t.Run(tc.format.name, func(t *testing.T) {
 			modelData, err := os.ReadFile(tc.onnx)
@@ -319,4 +321,21 @@ func sameFloats(a, b []float32, tolerance float64) bool {
 		}
 	}
 	return true
+}
+
+func BenchmarkCoreMLBackend_Run(b *testing.B) {
+	for _, tc := range []struct{ name, archive string }{
+		{"yolov8n", coreMLTestArchive},
+		{"dfine-nano", coreMLDFINETestArchive},
+		{"rfdetr-nano", coreMLRFDETRTestArchive},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			backend, err := NewCoreMLBackend(compileTestCoreMLArchive(b, tc.archive))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer backend.Close()
+			benchmarkBackend(b, backend)
+		})
+	}
 }

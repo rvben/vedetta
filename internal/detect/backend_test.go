@@ -353,20 +353,34 @@ func TestCAPIBackendStub_ReturnsError(t *testing.T) {
 // --- benchmarks ---
 
 func BenchmarkGoBackend_Run(b *testing.B) {
-	modelData := loadBenchModel(b)
-	backend, err := NewGoBackend(modelData)
-	if err != nil {
-		b.Fatalf("NewGoBackend: %v", err)
+	benchmarkBackends(b, func(modelData []byte) (Backend, error) { return NewGoBackend(modelData) })
+}
+
+// benchmarkBackends times one inference of every model present.
+func benchmarkBackends(b *testing.B, build func(modelData []byte) (Backend, error)) {
+	for _, name := range []string{"yolov8n", "dfine-nano", "rfdetr-nano"} {
+		b.Run(name, func(b *testing.B) {
+			modelData, err := os.ReadFile("models/" + name + ".onnx")
+			if err != nil {
+				b.Skipf("%s.onnx not found, skipping", name)
+			}
+			backend, err := build(modelData)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer backend.Close()
+			benchmarkBackend(b, backend)
+		})
 	}
-	defer backend.Close()
+}
 
-	input := make([]float32, yoloFormat.inputLen())
+func benchmarkBackend(b *testing.B, backend Backend) {
+	b.Helper()
+	input := make([]float32, backend.format().inputLen())
 
-	b.ResetTimer()
 	b.ReportAllocs()
 	for b.Loop() {
-		_, err := backend.Run(input)
-		if err != nil {
+		if _, err := backend.Run(input); err != nil {
 			b.Fatalf("Run: %v", err)
 		}
 	}

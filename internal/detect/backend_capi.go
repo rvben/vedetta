@@ -195,11 +195,11 @@ func NewCAPIBackend(modelData []byte) (*CAPIBackend, error) {
 		return nil, fmt.Errorf("empty model data")
 	}
 
-	shape, err := onnxruntime.ModelInputShape(modelData)
+	input, output, err := onnxruntime.ModelShapes(modelData)
 	if err != nil {
 		return nil, err
 	}
-	model, err := formatForInput(shape)
+	model, err := formatForModel(input, output)
 	if err != nil {
 		return nil, err
 	}

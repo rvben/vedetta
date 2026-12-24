@@ -24,8 +24,8 @@ before choosing cameras or hardware for a production installation.
   ONVIF Profile T talkback, and on-demand handling for sleeping battery cameras.
 - **Notifications:** [web push and Pushover](docs/notifications.md), with event
   photos, immediate doorbell alerts, and finalized detection incidents.
-- **Local intelligence:** motion-gated YOLOv8 or RF-DETR detection, greedy IoU
-  object tracking, zones and presence, face recognition, and object re-identification.
+- **Local intelligence:** motion-gated YOLOv8, D-FINE or RF-DETR detection,
+  greedy IoU object tracking, zones and presence, face recognition, and object re-identification.
 - **Operations:** guided setup, an installable web app, Prometheus metrics,
   optional OpenTelemetry traces and logs, health probes, and recording-gap and
   storage safeguards.
@@ -228,29 +228,41 @@ The default build uses the pure-Go ONNX Runtime binding. `make build-capi`
 builds the C API variant. Both currently run inference on CPU. VideoToolbox is
 available on macOS; VA-API and NVDEC require the opt-in Linux hardware build.
 
-#### RF-DETR nano
+#### Other detection models
 
-Setting `model_path` to a prepared RF-DETR nano model replaces YOLOv8n. It finds
-more small and partly hidden vehicles and bicycles and costs more time per
-frame: roughly 2.5 times as much through Core ML and 3 to 4 times on CPU. The
-pure-Go engine outside macOS needs several seconds per frame, too slow for live
-detection, so use it with `backend: coreml`. Scores are not comparable between the two models;
-start RF-DETR at `score_threshold: 0.7`.
+Setting `model_path` to one of these prepared models replaces YOLOv8n. On test
+frames from two cameras, D-FINE nano found more vehicles than YOLOv8n and about
+as many people, and RF-DETR nano mistook fewer objects for people. Neither is
+downloaded automatically, and their scores are not comparable with YOLOv8n's, so
+each needs its own `score_threshold`.
 
-Download `onnx/model.onnx` from the
-[published export](https://huggingface.co/onnx-community/rfdetr_nano-ONNX/tree/eae21cee0687a91bcf9fa071605c48d7705d2d91)
+| Model | `score_threshold` to start at | Time per frame, compared with YOLOv8n |
+|---|---|---|
+| D-FINE nano | 0.65 | about 1.5 times through Core ML, 3 to 4 times with the Go engine on macOS, about the same with the Go engine on Linux |
+| RF-DETR nano | 0.7 | about 3 times through Core ML, 3 to 4 times with ONNX Runtime, 7 times with the Go engine on macOS |
+
+The Go engine on Linux takes seconds per frame with every model, and close to
+four times as long with RF-DETR nano as with YOLOv8n, so use RF-DETR nano with
+`backend: coreml`.
+
+Download `onnx/model.onnx` from the published export of
+[D-FINE nano](https://huggingface.co/onnx-community/dfine-nano-coco-ONNX/tree/89df95b0e8575ff9879f13351bafe69bbe8e6823)
+or
+[RF-DETR nano](https://huggingface.co/onnx-community/rfdetr_nano-ONNX/tree/eae21cee0687a91bcf9fa071605c48d7705d2d91)
 and prepare it:
 
 ```sh
-make rfdetr-model RFDETR_SOURCE=/path/to/model.onnx
+make dfine-model DFINE_SOURCE=/path/to/model.onnx
+# or: make rfdetr-model RFDETR_SOURCE=/path/to/model.onnx
 
 # Only for backend: coreml, on macOS
-make coreml-model COREML_ONNX_MODEL=internal/detect/models/rfdetr-nano.onnx
-unzip internal/detect/models/rfdetr-nano-coreml.zip -d /path/to/models
+make coreml-model COREML_ONNX_MODEL=internal/detect/models/dfine-nano.onnx
+unzip internal/detect/models/dfine-nano-coreml.zip -d /path/to/models
 ```
 
-Point `model_path` at `internal/detect/models/rfdetr-nano.onnx`, or at the
-unpacked `rfdetr-nano.mlpackage` for Core ML.
+Point `model_path` at `internal/detect/models/dfine-nano.onnx`, or at the
+unpacked `dfine-nano.mlpackage` for Core ML. RF-DETR nano uses the same names
+with `rfdetr-nano`.
 
 ### MQTT and Home Assistant
 

@@ -25,9 +25,9 @@ type modelFormat struct {
 	decode func(output []float32, scoreThreshold float32, scale, padX, padY float64, frameW, frameH int) []Detection
 }
 
-// modelFormats lists every supported format. Input sizes are distinct, so the
-// input alone identifies a model.
-var modelFormats = []*modelFormat{yoloFormat, rfdetrFormat}
+// modelFormats lists every supported format. Input and output shape together
+// identify a model.
+var modelFormats = []*modelFormat{yoloFormat, rfdetrFormat, dfineFormat}
 
 func (f *modelFormat) inputShape() []int { return []int{1, 3, f.inputSize, f.inputSize} }
 
@@ -37,19 +37,30 @@ func (f *modelFormat) String() string {
 	return fmt.Sprintf("%s %v to %v", f.name, f.inputShape(), f.outputShape)
 }
 
-// formatForInput returns the format of an ONNX model from its declared input
-// shape. A model that leaves the image size open is taken for YOLOv8, whose
-// exports often do; checkOutput tells whether that holds.
-func formatForInput(shape []int64) (*modelFormat, error) {
-	if len(shape) != 4 || shape[2] <= 0 || shape[3] <= 0 {
+// formatForModel returns the format of an ONNX model from the shapes it
+// declares. A model that leaves the image size open is taken for YOLOv8, whose
+// exports often do. An output no format of that image size has selects the
+// first of them; checkOutput tells what the model really returns.
+func formatForModel(input, output []int64) (*modelFormat, error) {
+	if len(input) != 4 || input[2] <= 0 || input[3] <= 0 {
 		return yoloFormat, nil
 	}
+	var first *modelFormat
 	for _, f := range modelFormats {
-		if shape[2] == int64(f.inputSize) && shape[3] == int64(f.inputSize) {
+		if input[2] != int64(f.inputSize) || input[3] != int64(f.inputSize) {
+			continue
+		}
+		if f.checkOutput(output) == nil {
 			return f, nil
 		}
+		if first == nil {
+			first = f
+		}
 	}
-	return nil, fmt.Errorf("model input %v is not supported, want one of: %s", shape, describeFormats(modelFormats))
+	if first == nil {
+		return nil, fmt.Errorf("model input %v is not supported, want one of: %s", input, describeFormats(modelFormats))
+	}
+	return first, nil
 }
 
 // checkOutput reports an output that is not laid out the way decode reads it.

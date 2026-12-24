@@ -194,27 +194,42 @@ func TestNewGoBackend_RejectsWrongOutputSize(t *testing.T) {
 	}
 }
 
-// checkOutputLayouts builds a backend from models that take RF-DETR's input. A
-// transposed output has the right number of values and would be read as
-// nonsense, so only the exact layout may load.
+// checkOutputLayouts builds a backend from models that take the input of a
+// query model. A transposed output has the right number of values and would be
+// read as nonsense, so only the exact layout may load.
 func checkOutputLayouts(t *testing.T, build func(modelData []byte) (Backend, error)) {
 	t.Helper()
-	input := []int64{1, 3, 384, 384}
-	backend, err := build(constantModel(input, []int64{1, 300, 95}))
-	if err != nil {
-		t.Fatalf("the RF-DETR layout was refused: %v", err)
-	}
-	defer backend.Close()
-	if backend.format() != rfdetrFormat {
-		t.Errorf("model taken for %v, want RF-DETR", backend.format())
-	}
-	for _, output := range [][]int64{{1, 95, 300}, {1, 300, 91}, {300, 95}} {
+	for _, tc := range []struct {
+		format *modelFormat
+		wrong  [][]int64
+	}{
+		{rfdetrFormat, [][]int64{{1, 95, 300}, {1, 300, 91}, {300, 95}}},
+		// D-FINE shares its input with YOLOv8.
+		{dfineFormat, [][]int64{{1, 84, 300}, {1, 300, 80}, {300, 84}, {1, 8400, 84}}},
+	} {
+		var input, output []int64
+		for _, dim := range tc.format.inputShape() {
+			input = append(input, int64(dim))
+		}
+		for _, dim := range tc.format.outputShape {
+			output = append(output, int64(dim))
+		}
 		backend, err := build(constantModel(input, output))
-		if err == nil {
-			backend.Close()
-			t.Errorf("a model with output %v was accepted", output)
-		} else if !strings.Contains(err.Error(), "warm-up") {
-			t.Errorf("output %v: error %q does not say the warm-up failed", output, err)
+		if err != nil {
+			t.Fatalf("the %s layout was refused: %v", tc.format.name, err)
+		}
+		if backend.format() != tc.format {
+			t.Errorf("model taken for %v, want %v", backend.format(), tc.format)
+		}
+		backend.Close()
+		for _, output := range tc.wrong {
+			backend, err := build(constantModel(input, output))
+			if err == nil {
+				backend.Close()
+				t.Errorf("%s: a model with output %v was accepted", tc.format.name, output)
+			} else if !strings.Contains(err.Error(), "warm-up") {
+				t.Errorf("%s, output %v: error %q does not say the warm-up failed", tc.format.name, output, err)
+			}
 		}
 	}
 }

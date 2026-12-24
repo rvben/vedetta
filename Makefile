@@ -1,4 +1,4 @@
-.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench rfdetr-model coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy deploy-built test-deploy release-patch release-minor release-major
+.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench rfdetr-model dfine-model coreml-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy deploy-built test-deploy release-patch release-minor release-major
 
 BINARY := vedetta
 BUILD_DIR := ./build
@@ -35,6 +35,9 @@ ONNXRUNTIME_VERSION := 1.32.0# upd: pypi onnxruntime
 COREML_ONNX_MODEL ?= internal/detect/models/yolov8n.onnx
 RFDETR_REVISION := eae21cee0687a91bcf9fa071605c48d7705d2d91
 RFDETR_SOURCE ?=
+DFINE_REVISION := 89df95b0e8575ff9879f13351bafe69bbe8e6823
+DFINE_SOURCE ?=
+PREPARE_MODEL := uv run --no-project --python $(COREML_PYTHON_VERSION) --with onnxruntime==$(ONNXRUNTIME_VERSION) --with onnx --with onnxsim --with numpy python
 
 build:
 	go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY) ./cmd/vedetta
@@ -174,8 +177,14 @@ bench:
 # https://huggingface.co/onnx-community/rfdetr_nano-ONNX at $(RFDETR_REVISION).
 rfdetr-model:
 	@test -n "$(RFDETR_SOURCE)" || (echo "Set RFDETR_SOURCE to onnx/model.onnx from https://huggingface.co/onnx-community/rfdetr_nano-ONNX/tree/$(RFDETR_REVISION)"; exit 1)
-	uv run --no-project --python $(COREML_PYTHON_VERSION) --with onnxruntime==$(ONNXRUNTIME_VERSION) --with onnx --with onnxsim --with numpy \
-		python tools/rfdetr/prepare.py "$(RFDETR_SOURCE)" internal/detect/models/rfdetr-nano.onnx
+	$(PREPARE_MODEL) tools/detr/rfdetr.py "$(RFDETR_SOURCE)" internal/detect/models/rfdetr-nano.onnx
+
+# Rewrite the published D-FINE nano export into a model Vedetta's backends can
+# run. Download the source yourself from
+# https://huggingface.co/onnx-community/dfine-nano-coco-ONNX at $(DFINE_REVISION).
+dfine-model:
+	@test -n "$(DFINE_SOURCE)" || (echo "Set DFINE_SOURCE to onnx/model.onnx from https://huggingface.co/onnx-community/dfine-nano-coco-ONNX/tree/$(DFINE_REVISION)"; exit 1)
+	$(PREPARE_MODEL) tools/detr/dfine.py "$(DFINE_SOURCE)" internal/detect/models/dfine-nano.onnx
 
 # Convert an ONNX detection model into the archive the coreml backend loads
 # (macOS only: the conversion is ONNX Runtime's Core ML translation). Two

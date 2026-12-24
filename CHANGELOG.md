@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.5](https://github.com/rvben/vedetta/compare/v0.9.4...v0.9.5) - 2026-12-24
+
+### Added
+
+- **detect**: support RF-DETR nano as a detection model ([a523482](https://github.com/rvben/vedetta/commit/a523482ea371df1ff244c165d67e22833397bf53))
+- **detect**: run transformer models on the Go ONNX engine ([0133ce4](https://github.com/rvben/vedetta/commit/0133ce45efadbd91f903208898c1cd936a755d86))
+
+### Fixed
+
+- **docker**: build the hwaccel image with an LGPL FFmpeg ([19a1f37](https://github.com/rvben/vedetta/commit/19a1f37532f380916726e2350f3e09b4256a804c))
+- include third-party license notices with the binaries and images ([4f0be83](https://github.com/rvben/vedetta/commit/4f0be834473091fa1a5f3a7761ac03ac89ea13ab))
+- **detect**: download the face models only when a zone uses face recognition ([e824156](https://github.com/rvben/vedetta/commit/e82415672cf7f7389b030ecafa975025b03b5e0b))
+
 ## [0.9.4](https://github.com/rvben/vedetta/compare/v0.9.3...v0.9.4) - 2026-12-24
 
 ### Fixed

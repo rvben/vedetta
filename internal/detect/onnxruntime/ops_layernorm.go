@@ -74,15 +74,15 @@ func opLayerNormalization(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error
 		return []*Tensor{out}, nil
 	}
 
-	result, err := binaryOpSlow(out, scale, func(v, s float32) float32 { return v * s })
+	result, err := broadcastRows(out, scale, mulRows)
 	if err == nil && bias != nil {
-		result, err = binaryOpSlow(result[0], bias, func(v, b float32) float32 { return v + b })
+		result, err = broadcastRows(result, bias, addRows)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("layernormalization: %w", err)
 	}
-	if !shapesEqual(result[0].Shape, x.Shape) {
+	if !shapesEqual(result.Shape, x.Shape) {
 		return nil, fmt.Errorf("layernormalization: scale or bias does not broadcast to %v", x.Shape)
 	}
-	return result, nil
+	return []*Tensor{result}, nil
 }

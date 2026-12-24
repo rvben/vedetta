@@ -56,19 +56,24 @@ func opClip(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 	return []*Tensor{out}, nil
 }
 
+var (
+	maxRows = rowsOf(func(x, y float32) float32 { return max(x, y) })
+	powRows = rowsOf(func(x, y float32) float32 { return float32(math.Pow(float64(x), float64(y))) })
+)
+
 func opMax(inputs []*Tensor, _ *Attributes) ([]*Tensor, error) {
 	if len(inputs) < 1 {
 		return nil, fmt.Errorf("max: need at least 1 input")
 	}
-	result := inputs[:1]
+	result := inputs[0]
 	for _, next := range inputs[1:] {
 		var err error
-		result, err = binaryOpSlow(result[0], next, func(x, y float32) float32 { return max(x, y) })
+		result, err = broadcastRows(result, next, maxRows)
 		if err != nil {
 			return nil, fmt.Errorf("max: %w", err)
 		}
 	}
-	return []*Tensor{result[0]}, nil
+	return []*Tensor{result}, nil
 }
 
 func opPow(inputs []*Tensor, _ *Attributes) ([]*Tensor, error) {
@@ -85,7 +90,9 @@ func opPow(inputs []*Tensor, _ *Attributes) ([]*Tensor, error) {
 		return []*Tensor{out}, nil
 	}
 
-	return binaryOpSlow(base, exponent, func(x, y float32) float32 {
-		return float32(math.Pow(float64(x), float64(y)))
-	})
+	out, err := broadcastRows(base, exponent, powRows)
+	if err != nil {
+		return nil, fmt.Errorf("pow: %w", err)
+	}
+	return []*Tensor{out}, nil
 }

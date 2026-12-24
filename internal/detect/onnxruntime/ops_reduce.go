@@ -12,7 +12,7 @@ func init() {
 }
 
 func opReduceMean(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
-	out, count, err := reduce(inputs, attrs, 0, func(acc, v float32) float32 { return acc + v })
+	out, count, err := reduce(inputs, attrs, 0, sumFold)
 	if err != nil {
 		return nil, fmt.Errorf("reducemean: %w", err)
 	}
@@ -25,7 +25,7 @@ func opReduceMean(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 }
 
 func opReduceSum(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
-	out, _, err := reduce(inputs, attrs, 0, func(acc, v float32) float32 { return acc + v })
+	out, _, err := reduce(inputs, attrs, 0, sumFold)
 	if err != nil {
 		return nil, fmt.Errorf("reducesum: %w", err)
 	}
@@ -33,17 +33,55 @@ func opReduceSum(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
 }
 
 func opReduceMax(inputs []*Tensor, attrs *Attributes) ([]*Tensor, error) {
-	out, _, err := reduce(inputs, attrs, float32(math.Inf(-1)), func(acc, v float32) float32 { return max(acc, v) })
+	out, _, err := reduce(inputs, attrs, float32(math.Inf(-1)), maxFold)
 	if err != nil {
 		return nil, fmt.Errorf("reducemax: %w", err)
 	}
 	return []*Tensor{out}, nil
 }
 
+// rowFold accumulates one run of input elements: into a single value when the
+// run is reduced, or element by element into dst when it is kept.
+type rowFold struct {
+	into func(acc float32, row []float32) float32
+	each func(dst, row []float32)
+}
+
+var (
+	sumFold = rowFold{
+		into: func(acc float32, row []float32) float32 {
+			for _, v := range row {
+				acc += v
+			}
+			return acc
+		},
+		each: func(dst, row []float32) {
+			row = row[:len(dst)]
+			for i := range dst {
+				dst[i] += row[i]
+			}
+		},
+	}
+	maxFold = rowFold{
+		into: func(acc float32, row []float32) float32 {
+			for _, v := range row {
+				acc = max(acc, v)
+			}
+			return acc
+		},
+		each: func(dst, row []float32) {
+			row = row[:len(dst)]
+			for i := range dst {
+				dst[i] = max(dst[i], row[i])
+			}
+		},
+	}
+)
+
 // reduce folds the reduced dimensions of the first input into one value each,
 // starting from initial. It also returns how many input elements went into
 // every output element.
-func reduce(inputs []*Tensor, attrs *Attributes, initial float32, fold func(acc, v float32) float32) (*Tensor, int, error) {
+func reduce(inputs []*Tensor, attrs *Attributes, initial float32, fold rowFold) (*Tensor, int, error) {
 	if len(inputs) < 1 || inputs[0] == nil {
 		return nil, 0, fmt.Errorf("need at least 1 input")
 	}
@@ -74,11 +112,6 @@ func reduce(inputs []*Tensor, attrs *Attributes, initial float32, fold func(acc,
 	if len(data.Data) == 0 {
 		return out, count, nil
 	}
-	if ndim == 0 {
-		out.Data[0] = fold(initial, data.Data[0])
-		return out, count, nil
-	}
-
 	outStrides := make([]int, ndim)
 	step := 1
 	for d := ndim - 1; d >= 0; d-- {
@@ -88,33 +121,29 @@ func reduce(inputs []*Tensor, attrs *Attributes, initial float32, fold func(acc,
 		}
 	}
 
-	last := ndim - 1
-	inner := int(data.Shape[last])
-	coords := make([]int, last)
-	base := 0
+	inStrides := make([]int, ndim)
+	step = 1
+	for d := ndim - 1; d >= 0; d-- {
+		inStrides[d] = step
+		step *= int(data.Shape[d])
+	}
+
+	// A kept dimension never joins a reduced one: only one of them moves
+	// through the output.
+	dims, strides := mergeDims(data.Shape, inStrides, outStrides)
+	last := len(dims) - 1
+	inner := dims[last]
+	kept := strides[1][last] != 0
+	walk := newRowWalk(dims[:last], strides[1][:last])
 	for start := 0; start < len(data.Data); start += inner {
 		row := data.Data[start : start+inner]
-		if reduced[last] {
-			acc := out.Data[base]
-			for _, v := range row {
-				acc = fold(acc, v)
-			}
-			out.Data[base] = acc
+		base := walk.pos[0]
+		if kept {
+			fold.each(out.Data[base:base+inner], row)
 		} else {
-			dst := out.Data[base : base+inner]
-			for i, v := range row {
-				dst[i] = fold(dst[i], v)
-			}
+			out.Data[base] = fold.into(out.Data[base], row)
 		}
-		for d := last - 1; d >= 0; d-- {
-			coords[d]++
-			base += outStrides[d]
-			if coords[d] < int(data.Shape[d]) {
-				break
-			}
-			base -= outStrides[d] * coords[d]
-			coords[d] = 0
-		}
+		walk.next()
 	}
 	return out, count, nil
 }

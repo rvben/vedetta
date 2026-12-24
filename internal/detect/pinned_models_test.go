@@ -171,7 +171,7 @@ func TestDetectorLoadsTheNamedModel(t *testing.T) {
 		want     *modelFormat
 		wantName string
 	}{
-		{"no name", config.DetectConfig{}, yoloFormat, "yolov8n"},
+		{"no name", config.DetectConfig{}, dfineFormat, "rtmdet-tiny"},
 		{"yolov8n", config.DetectConfig{Model: "yolov8n"}, yoloFormat, "yolov8n"},
 		{"rtmdet-tiny", config.DetectConfig{Model: "rtmdet-tiny"}, dfineFormat, "rtmdet-tiny"},
 		{"model_path wins", config.DetectConfig{Model: "rtmdet-tiny", ModelPath: configured}, rfdetrFormat, configured},

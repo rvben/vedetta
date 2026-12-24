@@ -14,8 +14,8 @@ their publishers say. This is a description of the sources, not legal advice.
 
 | Model | Used for | License | The license lets everyone use, change and redistribute it, also commercially |
 | --- | --- | --- | --- |
-| [YOLOv8n](#yolov8n) | Object detection, the default | AGPL-3.0 | Only under the terms of the AGPL, or with a license bought from Ultralytics |
-| [RTMDet-tiny](#rtmdet-tiny) | Object detection with `detect.model: rtmdet-tiny` | Apache-2.0 | Yes, keep the license and notices |
+| [RTMDet-tiny](#rtmdet-tiny) | Object detection, the default | Apache-2.0 | Yes, keep the license and notices |
+| [YOLOv8n](#yolov8n) | Object detection with `detect.model: yolov8n` | AGPL-3.0 | Only under the terms of the AGPL, or with a license bought from Ultralytics |
 | [YuNet](#yunet) | Finding faces | MIT | Yes, keep the license and copyright notice |
 | [face-reidentification-retail-0095](#face-reidentification-retail-0095) | Comparing faces | Apache-2.0 | Yes, keep the license and notices |
 | [OSNet x0.25](#osnet-x025) | Recognizing the same object again | MIT | Yes, keep the license and copyright notice |
@@ -29,18 +29,6 @@ The optional models for crying recognition are not downloaded by Vedetta. See
 the [audio benchmark guide](../tools/audiobench/README.md).
 
 ## Object detection
-
-### YOLOv8n
-
-- **Made by:** Ultralytics.
-- **License:** [AGPL-3.0](https://github.com/ultralytics/ultralytics/blob/main/LICENSE).
-  According to [Ultralytics](https://www.ultralytics.com/license), the license
-  covers its trained models as well as its code, and whoever uses either has to
-  publish their whole project under AGPL-3.0 or buy an Enterprise License. Choose
-  another model if that does not suit you.
-- **Trained on:** COCO.
-- **Changes:** exported to ONNX with Ultralytics 8.4.24, and from there to Core
-  ML with `make coreml-model`.
 
 ### RTMDet-tiny
 
@@ -60,6 +48,18 @@ in the middle. The conversion stretches them so that `detect.score_threshold`
 has a useful range: of the people the model finds in COCO's validation pictures,
 90% are right at a threshold of 0.3 and 98% at 0.65. The order of the scores stays
 the same, so the accuracy does too.
+
+### YOLOv8n
+
+- **Made by:** Ultralytics.
+- **License:** [AGPL-3.0](https://github.com/ultralytics/ultralytics/blob/main/LICENSE).
+  According to [Ultralytics](https://www.ultralytics.com/license), the license
+  covers its trained models as well as its code, and whoever uses either has to
+  publish their whole project under AGPL-3.0 or buy an Enterprise License. Choose
+  another model if that does not suit you.
+- **Trained on:** COCO.
+- **Changes:** exported to ONNX with Ultralytics 8.4.24, and from there to Core
+  ML with `make coreml-model`.
 
 ### Accuracy of object detection
 

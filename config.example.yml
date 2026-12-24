@@ -51,9 +51,9 @@ cameras:
         # enter_delay: 3s      # time in the zone before presence reports it entered (0s to 1m). Like the fields above, it seeds the zone once; later edits go through the web UI or API.
 
 detect:
-  # Model to download: "yolov8n" (default, AGPL-3.0) or "rtmdet-tiny" (Apache-2.0,
-  # takes more time per frame). docs/MODELS.md describes both.
-  # model: yolov8n
+  # Model to download: "rtmdet-tiny" (default, Apache-2.0) or "yolov8n" (AGPL-3.0,
+  # takes less time per frame). docs/MODELS.md describes both.
+  # model: rtmdet-tiny
   model_path: ""  # a model file of your own instead: YOLOv8 or a prepared D-FINE nano or RF-DETR nano in ONNX format
   # Inference backend. "auto" (default) and "go" run the built-in CPU runtime.
   # "coreml" runs the model on the GPU through Core ML (macOS only); it takes

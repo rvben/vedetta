@@ -16,8 +16,8 @@ type objectModel struct {
 // objectModels lists the models detect.model can name. The first one is used
 // when it names none.
 var objectModels = []objectModel{
-	{name: "yolov8n", onnxFile: yolov8nFileName, coreMLArchive: yolov8nCoreMLFileName},
 	{name: "rtmdet-tiny", onnxFile: rtmdetTinyFileName, coreMLArchive: rtmdetTinyCoreMLFileName},
+	{name: "yolov8n", onnxFile: yolov8nFileName, coreMLArchive: yolov8nCoreMLFileName},
 }
 
 func objectModelNamed(name string) (objectModel, error) {

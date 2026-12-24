@@ -106,10 +106,12 @@ test('offline camera is actionable, preserves history, and recovers when online'
     window.checkCameraAvailability(false);
   });
   await expect.poll(() => page.evaluate(() => window.__blockNextAvailability)).toBe(false);
+  // The page polls on its own as well, so a slow start has already counted some.
+  const before = mocked.statusRequestCount();
   mocked.setStatus({ online: true, sleeping: false, stream_error: '' });
   await page.getByRole('button', { name: 'Try again' }).click();
 
-  await expect.poll(() => mocked.statusRequestCount()).toBe(2);
+  await expect.poll(() => mocked.statusRequestCount()).toBe(before + 1);
   await expect(page.locator('#live-offline')).toBeHidden();
   await expect.poll(() => page.evaluate(() => window.__availabilityStartedLive)).toBe(1);
 });

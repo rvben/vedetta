@@ -80,6 +80,7 @@ test-deploy:
 build-release:
 	GOOS=linux GOARCH=amd64 go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-linux-amd64 ./cmd/vedetta
 	GOOS=linux GOARCH=arm64 go build $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-linux-arm64 ./cmd/vedetta
+	go run ./cmd/vedetta licenses > $(BUILD_DIR)/THIRD_PARTY_NOTICES.txt
 
 # Prove a build reports the version it was built with. A missing -X flag is
 # invisible until a user reports "Version dev", and it disables the update
@@ -257,13 +258,30 @@ check-generated:
 	(cd "$$tmp" && $(OAPI_CODEGEN)); \
 	cmp internal/api/generated.go "$$tmp/generated.go"
 
+# License texts of the Go code in the binaries, embedded and printed by
+# `vedetta licenses`. A dependency update that adds a module or changes a
+# license fails check-licenses, so that someone reads the new terms before
+# running `make licenses`.
+LICENSES := internal/api/static/licenses.txt
+.PHONY: licenses check-licenses
+licenses:
+	go run ./tools/licenses -out $(LICENSES)
+
+check-licenses:
+	@set -eu; \
+	mkdir -p $(BUILD_DIR); \
+	go run ./tools/licenses -out $(BUILD_DIR)/licenses.txt; \
+	cmp $(LICENSES) $(BUILD_DIR)/licenses.txt || \
+	{ echo "Third-party licenses changed. Read them with: diff $(LICENSES) $(BUILD_DIR)/licenses.txt"; \
+	echo "Then run make licenses and commit the result."; exit 1; }
+
 # The local pre-push gate. Deliberately excludes vulncheck: every target here
 # runs offline against the code in the working tree, so the gate answers "is my
 # change sound" and nothing else. vulncheck depends on a database fetched over
 # the network and on advisories published after the code was written, so a
 # newly disclosed CVE would redden an unchanged tree and, because the release
 # job needs this target, silently block publication.
-check: lint vet test-js test-vendor-sync test-audio-bench test-deploy test-race
+check: lint vet check-licenses test-js test-vendor-sync test-audio-bench test-deploy test-race
 
 # Validate the proposed pins in an isolated tool directory. The updater
 # rejects changes to its proposal, so use read-only module and codegen checks.
@@ -285,8 +303,8 @@ docker-push:
 	docker push $(DOCKER_IMAGE):latest
 
 # Hardware-accelerated image variant (VA-API + NVDEC, linux/amd64). Includes
-# libavcodec and libva, so it is larger than the default static image; pull it
-# only on hosts that pass through a GPU (--device /dev/dri or --gpus all).
+# libva and an LGPL build of libavcodec, so it is larger than the default
+# image; pull it only on hosts that pass through a GPU (--device /dev/dri or --gpus all).
 # Doubles as the CI compile-check for the -tags hwaccel build path.
 docker-build-hwaccel:
 	docker build --build-arg VERSION=$(VERSION) -f Dockerfile.hwaccel -t $(DOCKER_IMAGE):$(VERSION)-hwaccel -t $(DOCKER_IMAGE):hwaccel .

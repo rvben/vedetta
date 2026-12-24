@@ -268,6 +268,13 @@ func runSubcommand(args []string) bool {
 	switch args[0] {
 	case "version", "-version", "--version":
 		fmt.Println(Version)
+	case "licenses":
+		text, err := api.Licenses()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "licenses:", err)
+			os.Exit(1)
+		}
+		_, _ = os.Stdout.Write(text)
 	case "healthcheck":
 		runHealthcheck()
 	case "discover":

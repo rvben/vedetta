@@ -85,10 +85,12 @@ omitted audio cannot be repaired retroactively.
 Go 1.26 or newer is required to build the current tree. Release artifacts are
 available on the [GitHub Releases page](https://github.com/rvben/vedetta/releases).
 
-On first use, Vedetta can download pinned detection models and, when enabled,
-the OpenH264 runtime. Downloaded artifacts are size-limited and checksum
-verified. Offline installations can provide the model and codec library ahead
-of time; see [Camera setup](docs/CAMERAS.md) and
+On first use, Vedetta downloads pinned models for object detection and
+re-identification and, when enabled, the OpenH264 runtime. The face models are
+downloaded only once an enabled zone uses `face_recognition`. Their licenses
+differ from Vedetta's; see [License](#license). Downloaded artifacts are
+size-limited and checksum verified. Offline installations can provide the model
+and codec library ahead of time; see [Camera setup](docs/CAMERAS.md) and
 [Hardware decoding](docs/HARDWARE_DECODE.md).
 
 ## Minimal configuration
@@ -394,7 +396,24 @@ Camera reports have their own structured issue template.
 
 ## License
 
-Vedetta is licensed under the [Apache License 2.0](LICENSE).
+Vedetta is licensed under the [Apache License 2.0](LICENSE). The binaries and
+images also contain third-party code; `vedetta licenses` prints every license
+text.
+
+The models and the OpenH264 library are not part of Vedetta. It downloads them
+to your machine, and each has its own license:
+
+| Download | When | License |
+|----------|------|---------|
+| YOLOv8n | Object detection, unless `detect.model_path` names another model | [AGPL-3.0](https://github.com/ultralytics/ultralytics/blob/main/LICENSE), from Ultralytics |
+| OSNet x0.25 | Object re-identification | Code [MIT](https://github.com/KaiyangZhou/deep-person-reid/blob/master/LICENSE), from Torchreid |
+| SCRFD and MobileFaceNet | An enabled zone uses `face_recognition` (off by default) | [Non-commercial research only](https://github.com/deepinsight/insightface#license), from InsightFace |
+| OpenH264 | Software decoding, with `codecs.openh264.auto_install` | [Cisco's binary license](https://www.openh264.org/BINARY_LICENSE.txt) |
+
+The container images add Debian packages, whose licenses are in
+`/usr/share/doc`. The `hwaccel` image also contains an LGPL-2.1 build of FFmpeg
+with only the H.264 hardware decoders; its license and complete source are in
+`/usr/share/doc/vedetta-ffmpeg`.
 
 ### Local crying recognition
 

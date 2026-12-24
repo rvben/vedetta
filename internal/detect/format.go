@@ -33,14 +33,6 @@ func (f *modelFormat) inputShape() []int { return []int{1, 3, f.inputSize, f.inp
 
 func (f *modelFormat) inputLen() int { return 3 * f.inputSize * f.inputSize }
 
-func (f *modelFormat) outputLen() int {
-	n := 1
-	for _, dim := range f.outputShape {
-		n *= dim
-	}
-	return n
-}
-
 func (f *modelFormat) String() string {
 	return fmt.Sprintf("%s %v to %v", f.name, f.inputShape(), f.outputShape)
 }

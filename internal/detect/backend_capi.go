@@ -347,7 +347,10 @@ func (b *CAPIBackend) Run(input []float32) ([]float32, error) {
 	if err := b.model.checkOutput(shape); err != nil {
 		return nil, err
 	}
-	n := b.model.outputLen()
+	n := 1
+	for _, dim := range shape {
+		n *= int(dim)
+	}
 
 	// Reuse output buffer across runs.
 	if cap(b.outputBuf) < n {

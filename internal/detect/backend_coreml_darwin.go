@@ -34,7 +34,11 @@ func NewCoreMLBackend(compiledModelPath string) (*CoreMLBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &CoreMLBackend{handle: handle, model: model, output: make([]float32, model.outputLen())}, nil
+	size := 1
+	for _, dim := range model.outputShape {
+		size *= dim
+	}
+	return &CoreMLBackend{handle: handle, model: model, output: make([]float32, size)}, nil
 }
 
 // openCoreMLModel loads a compiled model that maps one float32 array to

@@ -80,7 +80,7 @@ detection produces events.
 ### Detection and recognition
 
 `internal/media` decodes selected H.264 frames. `internal/detect` performs motion
-analysis, YOLOv8, D-FINE or RF-DETR inference, tracking, face work, and model management.
+analysis, YOLOv8, RTMDet, D-FINE or RF-DETR inference, tracking, face work, and model management.
 `internal/reid` manages object embeddings and known-object matching.
 `internal/event` turns detections into durable events, artifacts, Activities,
 notifications, and integration messages. An Activity stays open until its
@@ -100,10 +100,10 @@ which decides how frames are prepared and detections read
 backends, not detector providers.
 
 The models are not part of the repository or the binaries.
-[Models](MODELS.md) lists every one Vedetta downloads, with its author and
-license. A face embedding is only comparable with others of the same model,
-whose length identifies it, so `internal/faces` computes the embeddings of
-stored faces again from their crops after a model change.
+`internal/detect/pinned_models.go` lists every one Vedetta downloads, with its
+author, license and checksum. A face embedding is only comparable with others of
+the same model, whose length identifies it, so `internal/faces` computes the
+embeddings of stored faces again from their crops after a model change.
 
 ## Live and downstream streaming
 

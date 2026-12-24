@@ -358,7 +358,7 @@ func BenchmarkGoBackend_Run(b *testing.B) {
 
 // benchmarkBackends times one inference of every model present.
 func benchmarkBackends(b *testing.B, build func(modelData []byte) (Backend, error)) {
-	for _, name := range []string{"yolov8n", "dfine-nano", "rfdetr-nano"} {
+	for _, name := range []string{"yolov8n", "rtmdet-tiny", "dfine-nano", "rfdetr-nano"} {
 		b.Run(name, func(b *testing.B) {
 			modelData, err := os.ReadFile("models/" + name + ".onnx")
 			if err != nil {

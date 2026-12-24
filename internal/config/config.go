@@ -279,8 +279,9 @@ type Zone struct {
 const MaxZoneEnterDelay = time.Minute
 
 type DetectConfig struct {
-	ModelPath            string       `yaml:"model_path"`
-	Backend              string       `yaml:"backend"` // "auto" (default), "go", "onnxruntime_c", or "coreml"
+	Model                string       `yaml:"model"`      // Name of a model to download, e.g. "rtmdet-tiny"; empty = "yolov8n"
+	ModelPath            string       `yaml:"model_path"` // A model file to use instead of Model
+	Backend              string       `yaml:"backend"`    // "auto" (default), "go", "onnxruntime_c", or "coreml"
 	ScoreThreshold       float32      `yaml:"score_threshold"`
 	Motion               MotionConfig `yaml:"motion"`
 	Labels               []string     `yaml:"labels"`                 // Only emit events for these labels; empty = all

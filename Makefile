@@ -1,4 +1,4 @@
-.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench rfdetr-model dfine-model coreml-model face-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy deploy-built test-deploy release-patch release-minor release-major
+.PHONY: build build-capi build-hwaccel require-deploy-config build-deploy build-release verify-version run test test-js test-audio-bench test-cry-model test-browser vendor-web check-vendor test-race bench rtmdet-model rfdetr-model dfine-model coreml-model face-model lint lint-install vet vulncheck vulncheck-install clean fmt check check-deps generate check-generated docker-build docker-push docker-build-hwaccel docker-push-hwaccel deploy deploy-built test-deploy release-patch release-minor release-major
 
 BINARY := vedetta
 BUILD_DIR := ./build
@@ -186,13 +186,21 @@ dfine-model:
 	@test -n "$(DFINE_SOURCE)" || (echo "Set DFINE_SOURCE to onnx/model.onnx from https://huggingface.co/onnx-community/dfine-nano-coco-ONNX/tree/$(DFINE_REVISION)"; exit 1)
 	$(PREPARE_MODEL) tools/detr/dfine.py "$(DFINE_SOURCE)" internal/detect/models/dfine-nano.onnx
 
+# Convert OpenMMLab's RTMDet-tiny checkpoint to ONNX. Download it yourself from
+# the address tools/rtmdet/rtmdet.py names. The same source gives the same
+# bytes, whose checksum is rtmdetTinySHA256.
+rtmdet-model:
+	@test -n "$(RTMDET_SOURCE)" || (echo "Set RTMDET_SOURCE to the RTMDet-tiny checkpoint; see tools/rtmdet/rtmdet.py"; exit 1)
+	uv run --no-project --python $(PYTHON_VERSION) --with onnx --with numpy \
+		python tools/rtmdet/rtmdet.py "$(RTMDET_SOURCE)" internal/detect/models/rtmdet-tiny.onnx
+
 # Convert an ONNX detection model into the archive the coreml backend loads
 # (macOS only: the conversion is ONNX Runtime's Core ML translation). Two
-# exports are never the same bytes, so after publishing a new one of the
-# default model update coreMLArchiveSHA256 to the checksum this prints. Set
-# COREML_ONNX_MODEL to convert another model. Runs on Python
-# $(COREML_PYTHON_VERSION) rather than $(PYTHON_VERSION) because onnxruntime
-# publishes no wheel for the newer one.
+# exports are never the same bytes, so after publishing a new one update its
+# checksum in internal/detect/pinned_models.go to the one this prints. Set
+# COREML_ONNX_MODEL to convert another model than the default one. Runs on
+# Python $(COREML_PYTHON_VERSION) rather than $(PYTHON_VERSION) because
+# onnxruntime publishes no wheel for the newer one.
 coreml-model:
 	uv run --no-project --python $(COREML_PYTHON_VERSION) --with onnxruntime==$(ONNXRUNTIME_VERSION) --with numpy \
 		python tools/coreml/export.py "$(COREML_ONNX_MODEL)" "internal/detect/models/$(basename $(notdir $(COREML_ONNX_MODEL)))-coreml.zip"

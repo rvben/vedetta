@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rvben/vedetta/internal/artifact"
+	"github.com/rvben/vedetta/internal/config"
 )
 
 // The other tests run the models that are on disk, and Vedetta downloads the
@@ -131,5 +133,81 @@ func TestLoadPinnedModel_RefusesAnUnknownName(t *testing.T) {
 	writeTestFile(t, "other.onnx", "another model")
 	if data, _, err := loadPinnedModel("", "other.onnx"); err == nil {
 		t.Fatalf("loaded %q for a model that is not pinned", data)
+	}
+}
+
+func TestObjectModelsArePinned(t *testing.T) {
+	for _, m := range objectModels {
+		for _, file := range []string{m.onnxFile, m.coreMLArchive} {
+			if spec, ok := pinnedModels[file]; !ok || spec.Name != file {
+				t.Errorf("%s: %q is not a pinned model", m.name, file)
+			}
+		}
+	}
+}
+
+// detect.model decides which file is loaded, and the file decides how frames
+// are prepared and results are read. Every file here has a format of its own,
+// so the format tells which one was loaded.
+func TestDetectorLoadsTheNamedModel(t *testing.T) {
+	t.Chdir(t.TempDir())
+	shapes := func(f *modelFormat) string {
+		dims := func(shape []int) (out []int64) {
+			for _, d := range shape {
+				out = append(out, int64(d))
+			}
+			return out
+		}
+		return string(constantModel(dims(f.inputShape()), dims(f.outputShape)))
+	}
+	writeTestFile(t, yolov8nFileName, shapes(yoloFormat))
+	writeTestFile(t, rtmdetTinyFileName, shapes(dfineFormat))
+	configured := filepath.Join(t.TempDir(), "mine.onnx")
+	writeTestFile(t, configured, shapes(rfdetrFormat))
+
+	for _, tc := range []struct {
+		name     string
+		cfg      config.DetectConfig
+		want     *modelFormat
+		wantName string
+	}{
+		{"no name", config.DetectConfig{}, yoloFormat, "yolov8n"},
+		{"yolov8n", config.DetectConfig{Model: "yolov8n"}, yoloFormat, "yolov8n"},
+		{"rtmdet-tiny", config.DetectConfig{Model: "rtmdet-tiny"}, dfineFormat, "rtmdet-tiny"},
+		{"model_path wins", config.DetectConfig{Model: "rtmdet-tiny", ModelPath: configured}, rfdetrFormat, configured},
+		{"model_path is missing", config.DetectConfig{Model: "rtmdet-tiny", ModelPath: configured + ".bak"}, dfineFormat, "rtmdet-tiny"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cfg.Backend = "go"
+			d := &Detector{}
+			if err := d.init(tc.cfg); err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			if got := d.backend.format(); got != tc.want {
+				t.Fatalf("loaded a %s model, want %s", got.name, tc.want.name)
+			}
+			if d.modelName != tc.wantName {
+				t.Fatalf("the loaded model is called %q, want %q", d.modelName, tc.wantName)
+			}
+		})
+	}
+}
+
+// Falling back to the default would run a model the operator did not choose,
+// with its own license terms and its own meaning of a score.
+func TestDetectorRefusesAnUnknownModelName(t *testing.T) {
+	for _, backend := range []string{"go", coreMLBackendName} {
+		d := &Detector{}
+		err := d.init(config.DetectConfig{Model: "rtmdet", Backend: backend})
+		if err == nil {
+			d.Close()
+			t.Fatalf("%s: an unknown model name was accepted", backend)
+		}
+		for _, want := range []string{`"rtmdet"`, "yolov8n", "rtmdet-tiny"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q does not mention %s", backend, err, want)
+			}
+		}
 	}
 }

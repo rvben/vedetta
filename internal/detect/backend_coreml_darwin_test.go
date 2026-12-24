@@ -3,21 +3,22 @@
 package detect
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/rvben/vedetta/internal/artifact"
 )
 
 // These are where a developer keeps the model archives for these tests (make
 // coreml-model writes them there). They are not in the repository, so the tests
 // that need one skip without it.
 const (
-	coreMLTestArchive       = "models/" + coreMLArchiveName
+	coreMLTestArchive       = "models/" + yolov8nCoreMLFileName
+	coreMLRTMDetTestArchive = "models/" + rtmdetTinyCoreMLFileName
 	coreMLRFDETRTestArchive = "models/rfdetr-nano-coreml.zip"
 	coreMLDFINETestArchive  = "models/dfine-nano-coreml.zip"
 )
@@ -34,7 +35,7 @@ func compileTestCoreMLArchive(t testing.TB, archive string) string {
 	if _, err := os.Stat(archive); err != nil {
 		t.Skipf("%s not found, skipping", archive)
 	}
-	if !coreMLDefaultModelSupported() {
+	if !coreMLPinnedModelsSupported() {
 		t.Skip("the exported models need macOS 15 or later")
 	}
 
@@ -46,7 +47,7 @@ func compileTestCoreMLArchive(t testing.TB, archive string) string {
 	if err != nil || len(packages) != 1 {
 		t.Fatalf("archive holds %d model packages (%v), want 1", len(packages), err)
 	}
-	compiled, err := prepareCoreMLModel(packages[0], t.TempDir(), compileCoreMLModel, "")
+	compiled, err := prepareCoreMLModel(packages[0], artifact.Spec{}, t.TempDir(), compileCoreMLModel, "")
 	if err != nil {
 		t.Fatalf("compile model: %v", err)
 	}
@@ -65,35 +66,23 @@ func testInput(format *modelFormat) []float32 {
 	return input
 }
 
-// The archive the backend downloads is pinned by checksum, and the parity test
-// below runs whatever archive is on disk. This ties the two together: parity
-// proven on a different export says nothing about the pinned one.
-func TestCoreMLTestArchiveIsThePinnedOne(t *testing.T) {
-	data, err := os.ReadFile(coreMLTestArchive)
-	if err != nil {
-		t.Skipf("%s not found, skipping", coreMLTestArchive)
-	}
-	sum := sha256.Sum256(data)
-	if got := hex.EncodeToString(sum[:]); got != coreMLArchiveSHA256 {
-		t.Fatalf("%s has sha256 %s, the backend pins %s", coreMLTestArchive, got, coreMLArchiveSHA256)
-	}
-}
-
 func TestCoreMLBackend_MatchesGoBackend(t *testing.T) {
 	for _, tc := range []struct {
+		name          string
 		format        *modelFormat
 		onnx, archive string
 		// tolerance allows for the two runtimes ordering their float32
-		// arithmetic differently. YOLOv8 reports boxes in pixels up to 640 and
-		// scores up to 1, the others relative boxes and unbounded logits, which
-		// lose more precision on their way through much deeper networks.
+		// arithmetic differently, which adds up in the deeper networks. YOLOv8
+		// and RTMDet report boxes in pixels up to 640 and scores up to 1, the
+		// others relative boxes and unbounded logits.
 		tolerance float64
 	}{
-		{yoloFormat, "models/yolov8n.onnx", coreMLTestArchive, 0.01},
-		{rfdetrFormat, "models/rfdetr-nano.onnx", coreMLRFDETRTestArchive, 0.02},
-		{dfineFormat, "models/dfine-nano.onnx", coreMLDFINETestArchive, 0.02},
+		{"yolov8n", yoloFormat, "models/yolov8n.onnx", coreMLTestArchive, 0.01},
+		{"rtmdet-tiny", yoloFormat, "models/rtmdet-tiny.onnx", coreMLRTMDetTestArchive, 0.02},
+		{"rfdetr-nano", rfdetrFormat, "models/rfdetr-nano.onnx", coreMLRFDETRTestArchive, 0.02},
+		{"dfine-nano", dfineFormat, "models/dfine-nano.onnx", coreMLDFINETestArchive, 0.02},
 	} {
-		t.Run(tc.format.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			modelData, err := os.ReadFile(tc.onnx)
 			if err != nil {
 				t.Skipf("%s not found, skipping", tc.onnx)
@@ -326,6 +315,7 @@ func sameFloats(a, b []float32, tolerance float64) bool {
 func BenchmarkCoreMLBackend_Run(b *testing.B) {
 	for _, tc := range []struct{ name, archive string }{
 		{"yolov8n", coreMLTestArchive},
+		{"rtmdet-tiny", coreMLRTMDetTestArchive},
 		{"dfine-nano", coreMLDFINETestArchive},
 		{"rfdetr-nano", coreMLRFDETRTestArchive},
 	} {

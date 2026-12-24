@@ -24,7 +24,7 @@ before choosing cameras or hardware for a production installation.
   ONVIF Profile T talkback, and on-demand handling for sleeping battery cameras.
 - **Notifications:** [web push and Pushover](docs/notifications.md), with event
   photos, immediate doorbell alerts, and finalized detection incidents.
-- **Local intelligence:** motion-gated YOLOv8, D-FINE or RF-DETR detection,
+- **Local intelligence:** motion-gated YOLOv8, RTMDet, D-FINE or RF-DETR detection,
   greedy IoU object tracking, zones and presence, face recognition, and object re-identification.
 - **Operations:** guided setup, an installable web app, Prometheus metrics,
   optional OpenTelemetry traces and logs, health probes, and recording-gap and
@@ -210,7 +210,8 @@ outage.
 
 ```yaml
 detect:
-  model_path: ""        # empty uses the managed YOLOv8n model
+  model: yolov8n        # yolov8n | rtmdet-tiny, downloaded when needed
+  model_path: ""        # a model file of your own, instead of model
   score_threshold: 0.5
   motion:
     pixel_threshold: 25
@@ -230,23 +231,32 @@ available on macOS; VA-API and NVDEC require the opt-in Linux hardware build.
 
 #### Other detection models
 
-Setting `model_path` to one of these prepared models replaces YOLOv8n. On test
-frames from two cameras, D-FINE nano found more vehicles than YOLOv8n and about
-as many people, and RF-DETR nano mistook fewer objects for people. Neither is
-downloaded automatically, and their scores are not comparable with YOLOv8n's, so
-each needs its own `score_threshold`.
+`model: rtmdet-tiny` replaces YOLOv8n with RTMDet-tiny, which Vedetta downloads
+as well. It was made by OpenMMLab and may be used for any purpose, while YOLOv8n
+comes with the terms of the AGPL; see [License](#license). RTMDet-tiny needs more
+time per frame. On the pictures of the COCO benchmark it finds slightly more
+people, vehicles and animals than YOLOv8n, with as few mistakes
+([figures](docs/MODELS.md#accuracy-of-object-detection)). On test frames from two
+cameras it found about as many people and vehicles, and mistook far fewer
+objects for people. `score_threshold` means about the same for both models.
+
+You can also prepare a model yourself and set `model_path` to it. On the same
+frames, D-FINE nano found more vehicles than YOLOv8n and about as many people,
+and RF-DETR nano mistook fewer objects for people. Their scores are not
+comparable with YOLOv8n's, so each needs its own `score_threshold`.
 
 | Model | `score_threshold` to start at | Time per frame, compared with YOLOv8n |
 |---|---|---|
+| RTMDet-tiny | 0.5 | about 1.5 times through Core ML, twice with the Go engine |
 | D-FINE nano | 0.65 | about 1.5 times through Core ML, 3 to 4 times with the Go engine on macOS, twice with the Go engine on Linux |
 | RF-DETR nano | 0.7 | about 3 times through Core ML, 3 to 4 times with ONNX Runtime, 7 times with the Go engine on macOS, 4 to 5 times with the Go engine on Linux |
 
 On four cores of a recent AMD laptop processor, the Go engine on Linux takes
-about 0.09 seconds per frame with YOLOv8n, 0.18 with D-FINE nano and 0.42 with
-RF-DETR nano. Older and smaller processors take longer, most of all those
-without AVX2, so try YOLOv8n or D-FINE nano there first.
+about 0.09 seconds per frame with YOLOv8n, 0.18 with RTMDet-tiny or D-FINE nano
+and 0.42 with RF-DETR nano. Older and smaller processors take longer, most of
+all those without AVX2, so try YOLOv8n or RTMDet-tiny there first.
 
-Download `onnx/model.onnx` from the published export of
+To prepare one, download `onnx/model.onnx` from the published export of
 [D-FINE nano](https://huggingface.co/onnx-community/dfine-nano-coco-ONNX/tree/89df95b0e8575ff9879f13351bafe69bbe8e6823)
 or
 [RF-DETR nano](https://huggingface.co/onnx-community/rfdetr_nano-ONNX/tree/eae21cee0687a91bcf9fa071605c48d7705d2d91)
@@ -416,13 +426,15 @@ text.
 
 The models and the OpenH264 library are not part of Vedetta. It downloads them
 to your machine, and each has its own license. The licenses of all models except
-YOLOv8n let everyone use, change and redistribute them, also commercially.
+YOLOv8n let everyone use, change and redistribute them, also commercially; for
+object detection without AGPL-3.0 set `detect.model: rtmdet-tiny`.
 [Models](docs/MODELS.md) records where each one comes from and what it was
 trained on.
 
 | Download | When | License |
 |----------|------|---------|
-| YOLOv8n | Object detection, unless `detect.model_path` names another model | [AGPL-3.0](https://github.com/ultralytics/ultralytics/blob/main/LICENSE), from Ultralytics |
+| YOLOv8n | Object detection, unless `detect.model` or `detect.model_path` names another model | [AGPL-3.0](https://github.com/ultralytics/ultralytics/blob/main/LICENSE), from Ultralytics |
+| RTMDet-tiny | Object detection with `detect.model: rtmdet-tiny` | [Apache-2.0](https://github.com/open-mmlab/mmdetection/blob/v3.3.0/LICENSE), from OpenMMLab |
 | OSNet x0.25 | Object re-identification | [MIT](https://github.com/KaiyangZhou/deep-person-reid/blob/master/LICENSE), from Torchreid |
 | YuNet | An enabled zone uses `face_recognition` (off by default) | [MIT](https://huggingface.co/opencv/face_detection_yunet/blob/main/LICENSE), from the OpenCV Zoo |
 | face-reidentification-retail-0095 | An enabled zone uses `face_recognition` (off by default) | [Apache-2.0](https://github.com/openvinotoolkit/open_model_zoo/blob/master/LICENSE), from Intel |

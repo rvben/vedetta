@@ -56,7 +56,7 @@ static size_t vd_scalar_count(const vd_coreml_shape *shape) {
     return count;
 }
 
-int vd_coreml_default_model_supported(void) {
+int vd_coreml_pinned_models_supported(void) {
     if (@available(macOS 15.0, *)) {
         return 1;
     }

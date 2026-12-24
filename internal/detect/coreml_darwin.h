@@ -10,9 +10,9 @@
 // moves the result to dst, which must not exist. Returns 0 on success.
 int vd_coreml_compile(const char *src, const char *dst, char **err);
 
-// vd_coreml_default_model_supported reports whether this system can load the
-// default model, which targets macOS 15.
-int vd_coreml_default_model_supported(void);
+// vd_coreml_pinned_models_supported reports whether this system can load the
+// models that are downloaded, which target macOS 15.
+int vd_coreml_pinned_models_supported(void);
 
 #define VD_COREML_MAX_DIMS 5
 

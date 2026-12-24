@@ -2,6 +2,7 @@ package detect
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rvben/vedetta/internal/artifact"
 	"github.com/rvben/vedetta/internal/config"
 )
 
@@ -47,11 +49,11 @@ func TestPrepareCoreMLModel_CompilesAPackageOnce(t *testing.T) {
 	cache := t.TempDir()
 	compiler := &countingCompiler{}
 
-	first, err := prepareCoreMLModel(pkg, cache, compiler.compile, "")
+	first, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compiler.compile, "")
 	if err != nil {
 		t.Fatalf("first prepare: %v", err)
 	}
-	second, err := prepareCoreMLModel(pkg, cache, compiler.compile, "")
+	second, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compiler.compile, "")
 	if err != nil {
 		t.Fatalf("second prepare: %v", err)
 	}
@@ -81,11 +83,11 @@ func TestPrepareCoreMLModel_FollowsALinkToThePackage(t *testing.T) {
 	cache := t.TempDir()
 	compiler := &countingCompiler{}
 
-	direct, err := prepareCoreMLModel(pkg, cache, compiler.compile, "")
+	direct, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compiler.compile, "")
 	if err != nil {
 		t.Fatalf("prepare package: %v", err)
 	}
-	linked, err := prepareCoreMLModel(link, cache, compiler.compile, "")
+	linked, err := prepareCoreMLModel(link, artifact.Spec{}, cache, compiler.compile, "")
 	if err != nil {
 		t.Fatalf("prepare link: %v", err)
 	}
@@ -101,14 +103,14 @@ func TestPrepareCoreMLModel_ChangedPackageIsCompiledAgain(t *testing.T) {
 	cache := t.TempDir()
 	compiler := &countingCompiler{}
 
-	before, err := prepareCoreMLModel(pkg, cache, compiler.compile, "")
+	before, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compiler.compile, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(pkg, "Data", "weights.bin"), []byte("retrained"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	after, err := prepareCoreMLModel(pkg, cache, compiler.compile, "")
+	after, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compiler.compile, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +128,7 @@ func TestPrepareCoreMLModel_RebuildsTheCopyThatFailedOnce(t *testing.T) {
 	cache := t.TempDir()
 	compiler := &countingCompiler{}
 
-	compiled, err := prepareCoreMLModel(pkg, cache, compiler.compile, "")
+	compiled, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compiler.compile, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +141,7 @@ func TestPrepareCoreMLModel_RebuildsTheCopyThatFailedOnce(t *testing.T) {
 		t.Fatal("the cached model has no id")
 	}
 
-	if _, err := prepareCoreMLModel(pkg, cache, compiler.compile, failed); err != nil {
+	if _, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compiler.compile, failed); err != nil {
 		t.Fatal(err)
 	}
 	if compiler.calls != 2 {
@@ -156,7 +158,7 @@ func TestPrepareCoreMLModel_RebuildsTheCopyThatFailedOnce(t *testing.T) {
 	if err := os.WriteFile(fresh, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareCoreMLModel(pkg, cache, compiler.compile, failed); err != nil {
+	if _, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compiler.compile, failed); err != nil {
 		t.Fatal(err)
 	}
 	if compiler.calls != 2 {
@@ -190,7 +192,7 @@ func TestPrepareCoreMLModel_UsesTheCopyAnotherProcessPublished(t *testing.T) {
 		return os.Mkdir(dst, 0o755)
 	}
 
-	got, err := prepareCoreMLModel(pkg, cache, compile, "")
+	got, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compile, "")
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -215,7 +217,7 @@ func TestPrepareCoreMLModel_FailedCompileLeavesTheCacheEmpty(t *testing.T) {
 	want := errors.New("compiler said no")
 	compiler := &countingCompiler{err: want}
 
-	_, err := prepareCoreMLModel(pkg, cache, compiler.compile, "")
+	_, err := prepareCoreMLModel(pkg, artifact.Spec{}, cache, compiler.compile, "")
 	if !errors.Is(err, want) {
 		t.Fatalf("error = %v, want one wrapping the compiler's", err)
 	}
@@ -235,7 +237,7 @@ func TestPrepareCoreMLModel_UsesACompiledModelAsItIs(t *testing.T) {
 	}
 	compiler := &countingCompiler{}
 
-	got, err := prepareCoreMLModel(compiled, t.TempDir(), compiler.compile, "")
+	got, err := prepareCoreMLModel(compiled, artifact.Spec{}, t.TempDir(), compiler.compile, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +246,7 @@ func TestPrepareCoreMLModel_UsesACompiledModelAsItIs(t *testing.T) {
 	}
 
 	missing := filepath.Join(t.TempDir(), "absent"+coreMLCompiledExt)
-	if _, err := prepareCoreMLModel(missing, t.TempDir(), compiler.compile, ""); err == nil {
+	if _, err := prepareCoreMLModel(missing, artifact.Spec{}, t.TempDir(), compiler.compile, ""); err == nil {
 		t.Fatal("a missing compiled model was accepted")
 	}
 }
@@ -253,7 +255,7 @@ func TestPrepareCoreMLModel_UsesACompiledModelAsItIs(t *testing.T) {
 // replaced by the default model behind the operator's back.
 func TestPrepareCoreMLModel_RejectsOtherModelFormats(t *testing.T) {
 	compiler := &countingCompiler{}
-	_, err := prepareCoreMLModel("/models/yolov8n.onnx", t.TempDir(), compiler.compile, "")
+	_, err := prepareCoreMLModel("/models/yolov8n.onnx", artifact.Spec{}, t.TempDir(), compiler.compile, "")
 	if err == nil {
 		t.Fatal("an ONNX model was accepted")
 	}
@@ -279,33 +281,77 @@ func TestDetector_CoreMLWithoutSupportFailsInsteadOfFallingBack(t *testing.T) {
 	}
 }
 
-// The default model reaches the compiler through a checksum-verified archive.
-// Seeding the archive stands in for the download, which takes the same path
-// from there on.
-func TestFetchDefaultCoreMLPackage_UnpacksAVerifiedArchive(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("models", coreMLArchiveName))
+// writeTestArchive creates a zip archive holding a model package with one file,
+// and returns its bytes and the spec that pins them.
+func writeTestArchive(t *testing.T, name, content string) ([]byte, artifact.Spec) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(name + coreMLPackageExt + "/Manifest.json")
 	if err != nil {
-		t.Skipf("models/%s not found, skipping", coreMLArchiveName)
-	}
-	// An archive that is not the pinned one would be discarded and fetched
-	// again, and this test must not reach the network.
-	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != coreMLArchiveSHA256 {
-		t.Skipf("models/%s is not the pinned archive, skipping", coreMLArchiveName)
-	}
-	archiveDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(archiveDir, coreMLArchiveName), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := w.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), artifact.Spec{
+		Name:     name + "-coreml.zip",
+		SHA256:   hex.EncodeToString(sum[:]),
+		MaxBytes: maxModelBytes,
+	}
+}
 
-	pkg, err := fetchDefaultCoreMLPackage(archiveDir, t.TempDir())
-	if err != nil {
-		t.Fatalf("fetchDefaultCoreMLPackage: %v", err)
-	}
-	if !strings.HasSuffix(pkg, coreMLPackageExt) {
-		t.Fatalf("got %q, want a %s directory", pkg, coreMLPackageExt)
-	}
-	if _, err := os.Stat(filepath.Join(pkg, "Manifest.json")); err != nil {
-		t.Fatalf("unpacked package has no manifest: %v", err)
+// A downloaded model reaches the compiler through its verified archive, and
+// each model keeps a compiled copy of its own.
+func TestPrepareCoreMLModel_CompilesTheArchiveItIsGiven(t *testing.T) {
+	modelDir := t.TempDir()
+	cache := filepath.Join(modelDir, "coreml")
+	compiledFrom := make(map[string]string)
+
+	for _, name := range []string{"first", "second"} {
+		data, archive := writeTestArchive(t, name, name)
+		// Seeding the archive stands in for the download, which takes the same
+		// path from there on.
+		if err := os.WriteFile(filepath.Join(modelDir, archive.Name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var manifest []byte
+		calls := 0
+		compile := func(src, dst string) error {
+			calls++
+			var err error
+			if manifest, err = os.ReadFile(filepath.Join(src, "Manifest.json")); err != nil {
+				return err
+			}
+			return os.Mkdir(dst, 0o755)
+		}
+		compiled, err := prepareCoreMLModel("", archive, cache, compile, "")
+		if err != nil {
+			t.Fatalf("prepare %s: %v", name, err)
+		}
+		if string(manifest) != name {
+			t.Fatalf("compiled the package holding %q, want %q", manifest, name)
+		}
+		if other, taken := compiledFrom[compiled]; taken {
+			t.Fatalf("%s and %s share the compiled model %s", name, other, compiled)
+		}
+		compiledFrom[compiled] = name
+
+		// The compiled copy is found again without the archive.
+		if err := os.Remove(filepath.Join(modelDir, archive.Name)); err != nil {
+			t.Fatal(err)
+		}
+		again, err := prepareCoreMLModel("", archive, cache, compile, "")
+		if err != nil {
+			t.Fatalf("prepare %s again: %v", name, err)
+		}
+		if again != compiled || calls != 1 {
+			t.Fatalf("got %q after %d compiles, want %q after 1", again, calls, compiled)
+		}
 	}
 }
 

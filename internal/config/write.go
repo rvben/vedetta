@@ -251,7 +251,7 @@ func UpdateRecording(path string, rec RecordingConfig) error {
 
 // UpdateDetect updates only the UI-editable fields of the detect section
 // (score_threshold and labels) while preserving all other fields such as
-// model_path, backend, motion, and object_match_threshold.
+// model, model_path, backend, motion, and object_match_threshold.
 func UpdateDetect(path string, detect DetectConfig) error {
 	defer lockConfig(path)()
 

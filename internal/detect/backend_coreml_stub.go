@@ -28,4 +28,4 @@ func (b *CoreMLBackend) Name() string { return "Core ML [not compiled]" }
 
 func compileCoreMLModel(_, _ string) error { return errCoreMLNotCompiledIn }
 
-func coreMLDefaultModelSupported() bool { return false }
+func coreMLPinnedModelsSupported() bool { return false }

@@ -16,6 +16,17 @@ yolov8n-coreml.zip
     Changed:   exported to ONNX with Ultralytics 8.4.24 and converted from there
                to Core ML with "make coreml-model" of the Vedetta repository
 
+rtmdet-tiny.onnx
+rtmdet-tiny-coreml.zip
+    Model:     RTMDet-tiny
+    Copyright: Copyright 2018-2023 OpenMMLab. All rights reserved.
+    License:   Apache License 2.0
+    Source:    https://github.com/open-mmlab/mmdetection/tree/v3.3.0/configs/rtmdet
+    Changed:   converted to ONNX with "make rtmdet-model" of the Vedetta
+               repository, with the input normalization and the box decoding
+               built in and the scores rescaled; converted from there to Core ML
+               with "make coreml-model"
+
 face_detection_yunet_2023mar.onnx
     Model:     YuNet
     Copyright: Copyright (c) 2020 Shiqi Yu <shiqi.yu@gmail.com>
@@ -94,7 +105,7 @@ SOFTWARE.
 
 
 ==============================================================================
-Apache License 2.0: face-reidentification-retail-0095
+Apache License 2.0: RTMDet-tiny, face-reidentification-retail-0095
 ==============================================================================
 
                                  Apache License

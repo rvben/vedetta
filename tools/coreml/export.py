@@ -38,8 +38,9 @@ WEIGHTS_ITEM_ID = "00000000-0000-4000-8000-000000000002"
 ZIP_TIMESTAMP = (2020, 1, 1, 0, 0, 0)
 
 
-def translate(onnx_path: Path, cache_dir: Path) -> Path:
-    """Runs the Core ML translation and returns the package directory it wrote."""
+def translate(onnx_path: Path, cache_dir: Path) -> tuple[Path, str]:
+    """Runs the Core ML translation and returns the package directory it wrote
+    and the notice in the ONNX model, which is empty if it has none."""
     if "CoreMLExecutionProvider" not in ort.get_available_providers():
         raise SystemExit("this onnxruntime build has no Core ML execution provider; run on macOS")
 
@@ -72,7 +73,7 @@ def translate(onnx_path: Path, cache_dir: Path) -> Path:
         raise SystemExit(
             f"expected the whole model in one Core ML package, found {len(packages)}"
         )
-    return packages[0]
+    return packages[0], session.get_modelmeta().description
 
 
 def package_files(package: Path, name: str) -> dict[str, bytes]:
@@ -123,7 +124,10 @@ def main() -> int:
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory() as cache:
-        files = package_files(translate(args.onnx, Path(cache)), f"{args.onnx.stem}.mlpackage")
+        package, notice = translate(args.onnx, Path(cache))
+        files = package_files(package, f"{args.onnx.stem}.mlpackage")
+    if notice:
+        files["NOTICE.txt"] = f"{notice}\nConverted to Core ML by the Vedetta project.\n".encode()
     write_archive(files, args.out)
 
     digest = hashlib.sha256(args.out.read_bytes()).hexdigest()

@@ -15,6 +15,14 @@ const (
 	maxArchiveBytes = 128 << 20
 )
 
+// modelCacheDir returns the directory that downloaded models are kept in.
+func modelCacheDir() string {
+	if dir, err := os.UserCacheDir(); err == nil {
+		return filepath.Join(dir, "vedetta")
+	}
+	return filepath.Join(os.TempDir(), "vedetta-cache")
+}
+
 func ensureCachedArtifact(spec artifact.Spec, destPath string) (string, error) {
 	if err := artifact.VerifyFile(destPath, spec); err == nil {
 		return destPath, nil

@@ -69,10 +69,10 @@ func coreMLShape(shape C.vd_coreml_shape) []int {
 	return dims
 }
 
-// coreMLDefaultModelSupported reports whether this system can load the default
-// model.
-func coreMLDefaultModelSupported() bool {
-	return C.vd_coreml_default_model_supported() != 0
+// coreMLPinnedModelsSupported reports whether this system can load the Core ML
+// models that are downloaded.
+func coreMLPinnedModelsSupported() bool {
+	return C.vd_coreml_pinned_models_supported() != 0
 }
 
 // Run executes inference through Core ML.

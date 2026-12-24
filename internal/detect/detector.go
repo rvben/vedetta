@@ -1,11 +1,11 @@
 package detect
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"image"
 	"log/slog"
-	"os"
 	"sync"
 
 	"github.com/rvben/vedetta/internal/config"
@@ -25,6 +25,7 @@ type Detector struct {
 	mu           sync.Mutex
 	config       config.DetectConfig
 	backend      Backend
+	modelName    string // what detect.model or detect.model_path calls the loaded model
 	enabled      bool
 	inputBuf     []float32       // reusable preprocessing buffer, guarded by mu
 	labelAllowed map[string]bool // nil = allow all labels
@@ -51,7 +52,7 @@ func New(cfg config.DetectConfig) *Detector {
 	}
 
 	d.enabled = true
-	slog.Info("object detection initialized", "model", d.backend.format().name, "backend", d.backend.Name())
+	slog.Info("object detection initialized", "model", d.modelName, "format", d.backend.format().name, "backend", d.backend.Name())
 
 	return d
 }
@@ -229,18 +230,23 @@ func (d *Detector) Close() {
 }
 
 func (d *Detector) init(cfg config.DetectConfig) error {
+	model, err := objectModelNamed(cfg.Model)
+	if err != nil {
+		return err
+	}
+
 	// Core ML runs its own model format, so it resolves model_path itself and
 	// never loads the ONNX model.
 	if cfg.Backend == coreMLBackendName {
-		backend, err := openCoreMLBackend(cfg.ModelPath)
+		backend, err := openCoreMLBackend(cfg.ModelPath, pinnedModels[model.coreMLArchive])
 		if err != nil {
 			return err
 		}
-		d.backend = backend
+		d.backend, d.modelName = backend, cmp.Or(cfg.ModelPath, model.name)
 		return nil
 	}
 
-	modelData, err := d.loadModelData(cfg.ModelPath)
+	modelData, path, err := loadPinnedModel(cfg.ModelPath, model.onnxFile)
 	if err != nil {
 		return fmt.Errorf("load model: %w", err)
 	}
@@ -250,7 +256,10 @@ func (d *Detector) init(cfg config.DetectConfig) error {
 		return err
 	}
 
-	d.backend = backend
+	d.backend, d.modelName = backend, model.name
+	if path == cfg.ModelPath {
+		d.modelName = path
+	}
 	return nil
 }
 
@@ -296,50 +305,4 @@ func selectBackend(preference string, modelData []byte) (Backend, error) {
 	default:
 		return nil, fmt.Errorf("unknown backend %q: use \"auto\", \"go\", \"onnxruntime_c\", or \"coreml\"", preference)
 	}
-}
-
-// loadModelData resolves model bytes from config path, embedded data, common locations, or auto-download.
-func (d *Detector) loadModelData(modelPath string) ([]byte, error) {
-	if modelPath != "" {
-		slog.Info("loading model from path", "path", modelPath)
-		data, err := os.ReadFile(modelPath)
-		if err == nil {
-			return data, nil
-		}
-		slog.Warn("configured model not found, will try cache/download", "path", modelPath, "error", err)
-	}
-
-	if len(embeddedModel) > 0 {
-		slog.Info("using embedded model")
-		return embeddedModel, nil
-	}
-
-	// Check common local paths
-	candidates := []string{
-		"yolov8n.onnx",
-	}
-	for _, path := range candidates {
-		if data, err := os.ReadFile(path); err == nil {
-			slog.Info("found model at", "path", path)
-			return data, nil
-		}
-	}
-	if data, err := readVerifiedCachedModel(cachedModelPath()); err == nil {
-		slog.Info("found verified cached model at", "path", cachedModelPath())
-		return data, nil
-	} else if err != nil && !os.IsNotExist(err) {
-		slog.Warn("cached model failed verification, re-downloading", "path", cachedModelPath(), "error", err)
-	}
-
-	// Auto-download as last resort
-	path, err := downloadModel()
-	if err != nil {
-		return nil, fmt.Errorf("auto-download model: %w", err)
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read downloaded model: %w", err)
-	}
-	return data, nil
 }

@@ -12,6 +12,20 @@ import (
 const (
 	pinnedModelsURL = "https://github.com/rvben/vedetta/releases/download/v0.0.1-models/"
 
+	// YOLOv8n by Ultralytics, AGPL-3.0: https://github.com/ultralytics/ultralytics
+	yolov8nFileName       = "yolov8n.onnx"
+	yolov8nSHA256         = "8dafc1bdfdeb0edf001542a26a0d9e395f9ff7aa145df2e28df11d2800ab562b"
+	yolov8nCoreMLFileName = "yolov8n-coreml.zip"
+	yolov8nCoreMLSHA256   = "289e1a47a760ebf1f5fdd1fa29b1381601e3e81097945bbec25204b20b92e4ed"
+
+	// RTMDet-tiny by OpenMMLab, trained on ImageNet and COCO, Apache License
+	// 2.0: https://github.com/open-mmlab/mmdetection. `make rtmdet-model`
+	// converts it to the input and output of YOLOv8.
+	rtmdetTinyFileName       = "rtmdet-tiny.onnx"
+	rtmdetTinySHA256         = "0ba79f508bd6cf5a5081cd62f2b7b63a1bc4037a2701565dd37ed4437e533606"
+	rtmdetTinyCoreMLFileName = "rtmdet-tiny-coreml.zip"
+	rtmdetTinyCoreMLSHA256   = "c90e41643698afc2b8c2a572623527ee41ee52676391e83eeee7fe26bfd1ad25"
+
 	// YuNet by Shiqi Yu, MIT license, as published in the OpenCV Zoo:
 	// https://huggingface.co/opencv/face_detection_yunet
 	yunetFileName = "face_detection_yunet_2023mar.onnx"
@@ -29,11 +43,16 @@ const (
 )
 
 // pinnedModels are the models that are downloaded when a feature needs them, by
-// file name.
+// file name. The Core ML archives are tools/coreml/export.py's conversions of
+// the ONNX model with the same name.
 var pinnedModels = map[string]artifact.Spec{
-	yunetFileName:        pinnedModel(yunetFileName, yunetSHA256),
-	faceEmbedderFileName: pinnedModel(faceEmbedderFileName, faceEmbedderSHA256),
-	osnetFileName:        pinnedModel(osnetFileName, osnetSHA256),
+	yolov8nFileName:          pinnedModel(yolov8nFileName, yolov8nSHA256),
+	yolov8nCoreMLFileName:    pinnedModel(yolov8nCoreMLFileName, yolov8nCoreMLSHA256),
+	rtmdetTinyFileName:       pinnedModel(rtmdetTinyFileName, rtmdetTinySHA256),
+	rtmdetTinyCoreMLFileName: pinnedModel(rtmdetTinyCoreMLFileName, rtmdetTinyCoreMLSHA256),
+	yunetFileName:            pinnedModel(yunetFileName, yunetSHA256),
+	faceEmbedderFileName:     pinnedModel(faceEmbedderFileName, faceEmbedderSHA256),
+	osnetFileName:            pinnedModel(osnetFileName, osnetSHA256),
 }
 
 func pinnedModel(fileName, sha256 string) artifact.Spec {

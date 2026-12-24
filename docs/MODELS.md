@@ -15,6 +15,7 @@ their publishers say. This is a description of the sources, not legal advice.
 | Model | Used for | License | The license lets everyone use, change and redistribute it, also commercially |
 | --- | --- | --- | --- |
 | [YOLOv8n](#yolov8n) | Object detection, the default | AGPL-3.0 | Only under the terms of the AGPL, or with a license bought from Ultralytics |
+| [RTMDet-tiny](#rtmdet-tiny) | Object detection with `detect.model: rtmdet-tiny` | Apache-2.0 | Yes, keep the license and notices |
 | [YuNet](#yunet) | Finding faces | MIT | Yes, keep the license and copyright notice |
 | [face-reidentification-retail-0095](#face-reidentification-retail-0095) | Comparing faces | Apache-2.0 | Yes, keep the license and notices |
 | [OSNet x0.25](#osnet-x025) | Recognizing the same object again | MIT | Yes, keep the license and copyright notice |
@@ -22,7 +23,7 @@ their publishers say. This is a description of the sources, not legal advice.
 The files are published in the
 [`v0.0.1-models`](https://github.com/rvben/vedetta/releases/tag/v0.0.1-models)
 release, together with their license texts. Their checksums are in
-`internal/detect`.
+`internal/detect/pinned_models.go`.
 
 The optional models for crying recognition are not downloaded by Vedetta. See
 the [audio benchmark guide](../tools/audiobench/README.md).
@@ -41,6 +42,41 @@ the [audio benchmark guide](../tools/audiobench/README.md).
 - **Changes:** exported to ONNX with Ultralytics 8.4.24, and from there to Core
   ML with `make coreml-model`.
 
+### RTMDet-tiny
+
+- **Made by:** OpenMMLab, [MMDetection](https://github.com/open-mmlab/mmdetection/tree/v3.3.0/configs/rtmdet).
+- **License:** [Apache-2.0](https://github.com/open-mmlab/mmdetection/blob/v3.3.0/LICENSE).
+- **Source:** the checkpoint `rtmdet_tiny_8xb32-300e_coco_20220902_112414-78e30dcc.pth`.
+- **Trained on:** COCO. Its backbone, CSPNeXt-tiny, was
+  [trained by OpenMMLab](https://github.com/open-mmlab/mmdetection/tree/v3.3.0/configs/rtmdet/classification)
+  on ImageNet-1k, from scratch and without another model as its teacher.
+- **Changes:** `make rtmdet-model` converts the checkpoint to ONNX without
+  changing what the network computes. It builds the normalization of the picture
+  and the decoding of the boxes into the model, and spreads out the scores. The
+  Core ML version is made from it with `make coreml-model`.
+
+RTMDet scores a box by how well it fits, which leaves most scores close together
+in the middle. The conversion stretches them so that `detect.score_threshold`
+has a useful range: of the people the model finds in COCO's validation pictures,
+90% are right at a threshold of 0.3 and 98% at 0.65. The order of the scores stays
+the same, so the accuracy does too.
+
+### Accuracy of object detection
+
+Measured on the 5,000 validation pictures of COCO, scaled the way Vedetta scales
+a frame, which is why the figures are a little below the published ones:
+
+| Model | AP, all 80 classes | AP, people | People found at 0.5 | Of those found, really people |
+| --- | --- | --- | --- | --- |
+| YOLOv8n | 36.0 | 51.5 | 51% | 95% |
+| RTMDet-tiny | 39.9 | 52.5 | 52% | 96% |
+
+At a threshold of 0.5, RTMDet-tiny also finds more vehicles than YOLOv8n (38%
+against 34%) and more animals (51% against 47%), at about the same share of
+mistakes. COCO holds many small and partly hidden objects, so the shares found
+are lower than on a camera that looks at a driveway. The
+[README](../README.md#other-detection-models) compares the time per frame.
+
 ### Models that Vedetta runs but does not publish
 
 `detect.model_path` also accepts these. You download them from their makers and
@@ -56,7 +92,7 @@ on ImageNet-1k and on pictures chosen from ImageNet-22k. The model that chose
 them, ResNeXt101 32x16d WSL, is published by Facebook under
 [CC BY-NC 4.0](https://github.com/facebookresearch/WSL-Images). D-FINE holds none
 of its weights, but whether choosing pictures with it affects the license of the
-result is not settled.
+result is not settled. RTMDet-tiny does not raise that question.
 
 **RF-DETR nano**, by Roboflow, is published under
 [Apache-2.0](https://github.com/roboflow/rf-detr/blob/develop/LICENSE). Its
@@ -142,8 +178,8 @@ trained it on belong to other people, and come with terms of their own:
 
 | Pictures | Models trained on them | What their publishers say |
 | --- | --- | --- |
-| [COCO](https://cocodataset.org/#termsofuse) | YOLOv8n, D-FINE nano, RF-DETR nano | The annotations are licensed under CC BY 4.0. "The COCO Consortium does not own the copyright of the images", which are photos from Flickr with a license chosen by each photographer. In the annotation file, 69% of the 118,287 training pictures have a Creative Commons license that excludes commercial use. |
-| [ImageNet](https://www.image-net.org/download.php) | OSNet x0.25, the backbone of D-FINE nano | Whoever requests access agrees to use the pictures "only for non-commercial research and educational purposes". |
+| [COCO](https://cocodataset.org/#termsofuse) | YOLOv8n, RTMDet-tiny, D-FINE nano, RF-DETR nano | The annotations are licensed under CC BY 4.0. "The COCO Consortium does not own the copyright of the images", which are photos from Flickr with a license chosen by each photographer. In the annotation file, 69% of the 118,287 training pictures have a Creative Commons license that excludes commercial use. |
+| [ImageNet](https://www.image-net.org/download.php) | OSNet x0.25, the backbones of RTMDet-tiny and D-FINE nano | Whoever requests access agrees to use the pictures "only for non-commercial research and educational purposes". |
 | [WIDER FACE](http://shuoyang1213.me/WIDERFACE/) | YuNet | No license is stated. |
 | [VGGFace2](https://web.archive.org/web/20191216191335/http://www.robots.ox.ac.uk/~vgg/data/vgg_face2/) | face-reidentification-retail-0095 | Offered "for commercial/research purposes under a Creative Commons Attribution-ShareAlike 4.0 International License", while "the copyright remains with the original owners of the image". |
 

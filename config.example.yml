@@ -51,14 +51,17 @@ cameras:
         # enter_delay: 3s      # time in the zone before presence reports it entered (0s to 1m). Like the fields above, it seeds the zone once; later edits go through the web UI or API.
 
 detect:
-  model_path: ""  # path to a YOLOv8 or a prepared D-FINE nano or RF-DETR nano ONNX model; empty uses YOLOv8n
+  # Model to download: "yolov8n" (default, AGPL-3.0) or "rtmdet-tiny" (Apache-2.0,
+  # takes more time per frame). docs/MODELS.md describes both.
+  # model: yolov8n
+  model_path: ""  # a model file of your own instead: YOLOv8 or a prepared D-FINE nano or RF-DETR nano in ONNX format
   # Inference backend. "auto" (default) and "go" run the built-in CPU runtime.
   # "coreml" runs the model on the GPU through Core ML (macOS only); it takes
-  # no model_path for the default model, or a .mlpackage / .mlmodelc directory.
+  # a downloaded model, or a model_path that is a .mlpackage / .mlmodelc directory.
   # A named backend is used exactly: if it cannot start, object detection is
   # off rather than quietly on another backend.
   # backend: auto
-  score_threshold: 0.5  # start D-FINE at 0.65 and RF-DETR at 0.7; their scores are not comparable with YOLOv8
+  score_threshold: 0.5  # start D-FINE at 0.65 and RF-DETR at 0.7; their scores are not comparable with those of the downloaded models
   object_match_threshold: 0.75  # cosine similarity threshold for object re-ID (0.0-1.0). Higher avoids matching look-alike vehicles to the wrong named object; per-object overrides are also supported.
   motion:
     pixel_threshold: 25

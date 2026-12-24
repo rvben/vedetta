@@ -297,17 +297,24 @@ async function serveWebRTC(page, { audio = false, preferWebRTC = true } = {}) {
   return camera;
 }
 
-// Linux WebKit sometimes presents only the first few WebRTC pictures, or none,
-// while it keeps decoding; a bare video element does the same. The player then
-// rightly leaves WebRTC, so load the page again until the browser shows a
-// moving picture. Any other failure to start is left to the test to report.
-async function openMovingCamera(page, camera) {
+// Linux WebKit sometimes stops presenting WebRTC pictures while it keeps
+// decoding. Most often it shows only the first few or none, which a bare video
+// element does too; rarely its media pipeline fails later and the element
+// reports an error. The player then rightly leaves WebRTC, so a test that needs
+// a moving picture loads the page again, up to this many times.
+function reloadsWhenFrozen(page) {
   const linuxWebKit = process.platform === 'linux' &&
     page.context().browser().browserType().name() === 'webkit';
+  return linuxWebKit ? 5 : 0;
+}
+
+// Load the camera page until the browser shows a moving picture. Any other
+// failure to start is left to the test to report.
+async function openMovingCamera(page, camera) {
   for (let reloads = 0; ; reloads++) {
     camera.liveRequests.length = 0;
     await page.goto('/camera?name=test');
-    if (!linuxWebKit || reloads === 5) return;
+    if (reloads === reloadsWhenFrozen(page)) return;
     const frozen = await page.evaluate(async () => {
       const video = document.getElementById('live-video');
       const deadline = performance.now() + 10000;
@@ -332,25 +339,33 @@ async function openMovingCamera(page, camera) {
   }
 }
 
-test('a moving WebRTC picture stays live past the startup deadlines', async ({ page }) => {
-  const camera = await serveWebRTC(page);
-  await openMovingCamera(page, camera);
-  const video = page.locator('#live-video');
-  await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/, { timeout: 10000 });
-  await expect(page.locator('#stream-connecting')).toBeHidden();
+// Count the seconds out of 20 in which the picture changes. With stopWhenFrozen,
+// return null as soon as a playing video presents nothing new for two seconds,
+// which is before the player gives up on it.
+function countMovingSeconds(video, stopWhenFrozen) {
   // Sample the alternating picture independently of WebKit's MediaStream
   // clock and frame callbacks, which can lag behind the displayed video.
-  const movingSeconds = await video.evaluate(async v => {
+  return video.evaluate(async (v, stopWhenFrozen) => {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 1;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const start = performance.now();
     const changes = new Set();
     let previous;
+    let last;
+    let lastAt = start;
     for (;;) {
       await new Promise(resolve => setTimeout(resolve, 100));
       const elapsed = performance.now() - start;
       if (elapsed >= 20000) return changes.size;
+      const quality = v.getVideoPlaybackQuality();
+      const presented = quality.totalVideoFrames - quality.droppedVideoFrames;
+      if (presented !== last || v.paused || v.readyState < 2) {
+        last = presented;
+        lastAt = performance.now();
+      } else if (stopWhenFrozen && performance.now() - lastAt > 2000) {
+        return null;
+      }
       ctx.drawImage(v, 0, 0, 1, 1);
       const [red, , blue] = ctx.getImageData(0, 0, 1, 1).data;
       if (Math.abs(red - blue) > 100) {
@@ -359,7 +374,22 @@ test('a moving WebRTC picture stays live past the startup deadlines', async ({ p
         previous = color;
       }
     }
-  });
+  }, stopWhenFrozen);
+}
+
+test('a moving WebRTC picture stays live past the startup deadlines', async ({ page }) => {
+  const camera = await serveWebRTC(page);
+  const video = page.locator('#live-video');
+  const maxReloads = reloadsWhenFrozen(page);
+  // A picture that freezes near the end of a sample costs a whole attempt.
+  if (maxReloads) test.slow();
+  let movingSeconds = null;
+  for (let reloads = 0; movingSeconds === null; reloads++) {
+    await openMovingCamera(page, camera);
+    await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/, { timeout: 10000 });
+    await expect(page.locator('#stream-connecting')).toBeHidden();
+    movingSeconds = await countMovingSeconds(video, reloads < maxReloads);
+  }
   expect(camera.liveRequests.filter(url => url.endsWith('/webrtc/offer'))).toHaveLength(1);
   await expect(page.locator('#vc-time')).toHaveText('Live');
   await expect(page.locator('#btn-go-live')).toHaveClass(/is-live/);

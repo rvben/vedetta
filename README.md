@@ -238,12 +238,13 @@ each needs its own `score_threshold`.
 
 | Model | `score_threshold` to start at | Time per frame, compared with YOLOv8n |
 |---|---|---|
-| D-FINE nano | 0.65 | about 1.5 times through Core ML, 3 to 4 times with the Go engine on macOS, about the same with the Go engine on Linux |
-| RF-DETR nano | 0.7 | about 3 times through Core ML, 3 to 4 times with ONNX Runtime, 7 times with the Go engine on macOS |
+| D-FINE nano | 0.65 | about 1.5 times through Core ML, 3 to 4 times with the Go engine on macOS, twice with the Go engine on Linux |
+| RF-DETR nano | 0.7 | about 3 times through Core ML, 3 to 4 times with ONNX Runtime, 7 times with the Go engine on macOS, 4 to 5 times with the Go engine on Linux |
 
-The Go engine on Linux takes seconds per frame with every model, and close to
-four times as long with RF-DETR nano as with YOLOv8n, so use RF-DETR nano with
-`backend: coreml`.
+On four cores of a recent AMD laptop processor, the Go engine on Linux takes
+about 0.09 seconds per frame with YOLOv8n, 0.18 with D-FINE nano and 0.42 with
+RF-DETR nano. Older and smaller processors take longer, most of all those
+without AVX2, so try YOLOv8n or D-FINE nano there first.
 
 Download `onnx/model.onnx` from the published export of
 [D-FINE nano](https://huggingface.co/onnx-community/dfine-nano-coco-ONNX/tree/89df95b0e8575ff9879f13351bafe69bbe8e6823)

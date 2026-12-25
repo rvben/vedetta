@@ -161,3 +161,11 @@ test('setup records the full stream and watches the small one', async ({ page })
   await page.locator('#add-cameras').click();
   expect((await added).postDataJSON().cameras).toEqual([{ name: 'Porch', url: sub, record_url: main }]);
 });
+
+test('identifying someone offers the people already known', async ({ page }) => {
+  await page.goto('/people');
+  await expect(page.locator('#people-grid')).toContainText('8 faces');
+  await page.getByRole('button', { name: /^Identify (face|person) from/ }).first().click();
+  await expect(page.locator('#id-modal')).toBeVisible();
+  await expect(page.locator('#id-modal-results')).toContainText('Ruben');
+});

@@ -299,6 +299,7 @@
       fetch('/api/people').then(readJSONResponse).then(function(data) {
         var people = data.items || data || [];
         peopleData = people;
+        _unidentifiedPeople = people.filter(function(p) { return p.name && !p.ignore; });
         renderPeople(people);
       }).catch(function() {
         renderInlineError('people-grid', {
@@ -689,9 +690,6 @@
           message: 'The review queue could not be retrieved.',
           retry: loadUnidentified
         });
-
-      // Cache people for inline picker
-      _unidentifiedPeople = (peopleData || []).filter(function(p) { return p.name && !p.ignore; });
     }
 
     var _idModalEvents = [];

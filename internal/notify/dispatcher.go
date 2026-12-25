@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -564,8 +565,12 @@ func (d *NotificationDispatcher) recordResult(r SendResult, endpoint string) {
 		d.logger.Warn("push send timeout", "endpoint_host", hostOnly(endpoint))
 	case r.Err != nil:
 		d.metrics.PushSendError.Add(1)
+		err := r.Err
+		if failed, ok := errors.AsType[*url.Error](err); ok {
+			err = failed.Err // without the endpoint, which is a secret address
+		}
 		d.logger.Warn("push send error",
-			"endpoint_host", hostOnly(endpoint), "error", r.Err)
+			"endpoint_host", hostOnly(endpoint), "error", err)
 	case r.Status == 401 || r.Status == 403:
 		d.metrics.PushSend401.Add(1)
 		d.logger.Error("push send 401/403",

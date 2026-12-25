@@ -2,6 +2,7 @@ package rtsp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -572,11 +573,14 @@ func (s *Source) notifyDisconnect() {
 	}
 }
 
+var errInvalidURL = errors.New("the stream address is not valid; special characters in the user name or password must be percent-encoded")
+
 func (s *Source) connectOnce(ctx context.Context) error {
 	started := time.Now()
 	u, err := base.ParseURL(s.url)
 	if err != nil {
-		return err
+		// The parser quotes the address, password included.
+		return errInvalidURL
 	}
 
 	client := &gortsplib.Client{

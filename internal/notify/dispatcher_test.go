@@ -1,12 +1,14 @@
 package notify
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"image"
 	"io"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -531,4 +533,19 @@ func waitForCalls(t *testing.T, fs *fakeSender, want int) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %d sends, got %d", want, len(fs.Calls()))
+}
+
+// Whoever knows a push address can send to that phone.
+func TestDispatcherKeepsPushAddressesOutOfTheLog(t *testing.T) {
+	const endpoint = "https://push.example.net/send/hush-hush"
+	store := newFakeStore()
+	seedAlice(store, endpoint)
+	d := newTestDispatcher(t, store, &fakeSender{})
+	var log bytes.Buffer
+	d.logger = slog.New(slog.NewTextHandler(&log, nil))
+
+	d.recordResult(SendResult{Err: &url.Error{Op: "Post", URL: endpoint, Err: errors.New("connection refused")}}, endpoint)
+	if text := log.String(); !strings.Contains(text, "connection refused") || strings.Contains(text, "hush-hush") {
+		t.Errorf("log: %s", text)
+	}
 }

@@ -17,11 +17,15 @@ type Broker struct {
 
 // DiscoverBrokers scans the local network for MQTT brokers via mDNS.
 func DiscoverBrokers(timeout time.Duration) ([]Broker, error) {
+	return discoverBrokers(timeout)
+}
+
+func discoverBrokers(timeout time.Duration, options ...zeroconf.ClientOption) ([]Broker, error) {
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
 
-	resolver, err := zeroconf.NewResolver(nil)
+	resolver, err := zeroconf.NewResolver(options...)
 	if err != nil {
 		return nil, err
 	}
@@ -59,8 +63,8 @@ func DiscoverBrokers(timeout time.Duration) ([]Broker, error) {
 		return nil, err
 	}
 
-	<-ctx.Done()
-	close(entries)
+	// The resolver closes entries when ctx expires. It does so in a goroutine
+	// of its own, where a second close would take the whole process down.
 	<-done
 
 	return brokers, nil

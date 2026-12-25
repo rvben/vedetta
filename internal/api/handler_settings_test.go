@@ -533,15 +533,6 @@ func TestDismissUpdate_WithChecker(t *testing.T) {
 	}
 }
 
-func TestDiscoverMQTTBrokers(t *testing.T) {
-	// mDNS discovery requires network access and uses zeroconf which may panic
-	// in CI environments. Skip unless running integration tests explicitly.
-	if testing.Short() {
-		t.Skip("skipping mDNS discovery test in short mode")
-	}
-	t.Skip("skipping mDNS discovery: zeroconf double-close in test environments")
-}
-
 func TestGetRecordingSettings(t *testing.T) {
 	srv, _ := newTestServer(t)
 	srv.SetRecordingConfig(config.RecordingConfig{

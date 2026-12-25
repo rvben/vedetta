@@ -72,11 +72,23 @@ type Hub struct {
 	// shares one Source per URL and any subsystem may open it first, so the
 	// policy cannot live on whichever caller happens to win the race.
 	onDemand map[string]bool
+
+	// held marks URLs whose cameras are switched off. A Source for one exists
+	// so subsystems can attach to it, but it is not dialed until Release, so
+	// no viewer can turn a camera back on by opening its stream.
+	held map[string]bool
 }
 
 type managedSource struct {
 	source *Source
+	// cancel is nil while the URL is held and the Source is not dialed.
 	cancel context.CancelFunc
+}
+
+func (ms *managedSource) stop() {
+	if ms.cancel != nil {
+		ms.cancel()
+	}
 }
 
 // NewHub creates a new RTSP hub.
@@ -88,6 +100,7 @@ func NewHub(ctx context.Context) *Hub {
 		reconnectSinks: make(map[string][]*atomic.Int64),
 		transports:     make(map[string]string),
 		onDemand:       make(map[string]bool),
+		held:           make(map[string]bool),
 		ctx:            ctx,
 		cancel:         cancel,
 	}
@@ -145,15 +158,25 @@ func (h *Hub) GetOrCreateWithTransport(url, transport string) *Source {
 	}
 
 	src := newSource(url, transport, h.onDemand[url])
-	srcCtx, srcCancel := context.WithCancel(h.ctx)
 	for _, sink := range h.reconnectSinks[url] {
 		src.AddReconnectSink(sink)
 	}
 
-	h.sources[url] = &managedSource{
-		source: src,
-		cancel: srcCancel,
+	ms := &managedSource{source: src}
+	h.sources[url] = ms
+	if !h.held[url] {
+		h.dialLocked(ms)
 	}
+
+	slog.Info("RTSP hub created source", "url", SanitizeURL(url), "held", h.held[url])
+	return src
+}
+
+// dialLocked starts connecting ms. h.mu must be held.
+func (h *Hub) dialLocked(ms *managedSource) {
+	src := ms.source
+	srcCtx, srcCancel := context.WithCancel(h.ctx)
+	ms.cancel = srcCancel
 
 	go func() {
 		// On-demand streams have short publication windows. Never queue
@@ -171,9 +194,31 @@ func (h *Hub) GetOrCreateWithTransport(url, transport string) *Source {
 		}
 		src.Connect(srcCtx)
 	}()
+}
 
-	slog.Info("RTSP hub created source", "url", SanitizeURL(url))
-	return src
+// Hold disconnects url and keeps it disconnected until Release. A Source asked
+// for in the meantime is handed out without being dialed.
+func (h *Hub) Hold(url string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if url == "" || h.held[url] {
+		return
+	}
+	h.held[url] = true
+	h.removeLocked(url)
+}
+
+// Release lifts a Hold and connects the Source that was asked for meanwhile.
+func (h *Hub) Release(url string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.held[url] {
+		return
+	}
+	delete(h.held, url)
+	if ms, ok := h.sources[url]; ok && ms.cancel == nil {
+		h.dialLocked(ms)
+	}
 }
 
 // RegisterReconnectSink records that the given counter wants every reconnect on
@@ -228,9 +273,12 @@ func (h *Hub) Health(url string) (SourceHealth, bool) {
 func (h *Hub) Remove(url string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.removeLocked(url)
+}
 
+func (h *Hub) removeLocked(url string) {
 	if ms, ok := h.sources[url]; ok {
-		ms.cancel()
+		ms.stop()
 		delete(h.sources, url)
 		slog.Info("RTSP hub removed source", "url", SanitizeURL(url))
 	}
@@ -253,7 +301,7 @@ func (h *Hub) Close() {
 	defer h.mu.Unlock()
 
 	for url, ms := range h.sources {
-		ms.cancel()
+		ms.stop()
 		delete(h.sources, url)
 	}
 

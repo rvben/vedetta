@@ -32,15 +32,8 @@ func (s *Server) StopCamera(w http.ResponseWriter, r *http.Request, name string)
 
 	s.recorder.StopCameraRecording(name)
 
-	// Disconnect RTSP source(s) to free camera connection slots.
-	if s.hub != nil {
-		detectURL := cam.DetectURL()
-		recordURL := cam.RecordURL()
-		s.hub.Remove(detectURL)
-		if recordURL != detectURL {
-			s.hub.Remove(recordURL)
-		}
-	}
+	// Frees the camera's connection slots and keeps viewers from reopening them.
+	s.cameras.HoldStoppedStreams()
 
 	if err := s.db.SetCameraStopped(name, true); err != nil {
 		slog.Error("failed to persist camera stopped state", "camera", name, "error", err)

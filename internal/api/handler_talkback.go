@@ -24,6 +24,10 @@ func (s *Server) GetTalkbackCapabilities(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
 		return
 	}
+	if s.cameras.IsStopped(name) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "camera is stopped"})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.talkback.Capabilities(ctx, cam.RecordURL()))
@@ -38,6 +42,10 @@ func (s *Server) PostTalkbackOffer(w http.ResponseWriter, r *http.Request, name 
 	cam := s.cameras.GetCamera(name)
 	if cam == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
+		return
+	}
+	if s.cameras.IsStopped(name) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "camera is stopped"})
 		return
 	}
 	var offer webrtc.SessionDescription

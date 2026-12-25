@@ -469,6 +469,7 @@ func initSubsystems(ctx context.Context, cfg *config.Config, db *storage.DB, ser
 	startMQTTPublishers(ctx, cfg, db, &sub, diskMonitor)
 
 	sub.manager.Start(ctx, stoppedCameras)
+	sub.manager.HoldStoppedStreams()
 	server.PrimeLiveHLS(sub.hub, sub.manager.RunningCameraDetectURLs())
 	sub.ptzClients = probePTZClients(cfg)
 	startCameraStatusPublisher(ctx, &sub)

@@ -186,6 +186,32 @@ func (m *Manager) RunningCameraDetectURLs() []string {
 	return urls
 }
 
+// HoldStoppedStreams disconnects the streams of every stopped camera and keeps
+// them disconnected, so no viewer can bring a stopped camera back on. A stream
+// that a running camera shares stays connected. Which cameras run is read under
+// the same lock, so that no camera can start in between and be held.
+func (m *Manager) HoldStoppedStreams() {
+	if m.hub == nil {
+		return
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	inUse := make(map[string]bool, 2*len(m.running))
+	for name := range m.running {
+		if cam, ok := m.cameras[name]; ok {
+			inUse[cam.DetectURL()] = true
+			inUse[cam.RecordURL()] = true
+		}
+	}
+	for _, cam := range m.cameras {
+		for _, url := range []string{cam.DetectURL(), cam.RecordURL()} {
+			if !inUse[url] {
+				m.hub.Hold(url)
+			}
+		}
+	}
+}
+
 // CameraStatuses returns the status of all managed cameras in config-file order.
 func (m *Manager) CameraStatuses() []CameraStatus {
 	m.mu.RLock()
@@ -253,6 +279,10 @@ func (m *Manager) StartCamera(ctx context.Context, name string) error {
 		}
 	}
 
+	if m.hub != nil {
+		m.hub.Release(cam.DetectURL())
+		m.hub.Release(cam.RecordURL())
+	}
 	camCtx, camCancel := context.WithCancel(ctx)
 	cam.sceneStore = m.sceneStore
 	stopped := cam.Start(camCtx)

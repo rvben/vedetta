@@ -185,6 +185,10 @@ func NewSetupMode(cfg config.APIConfig, db *storage.DB, configPath, dataDir stri
 		mux:                  http.NewServeMux(),
 		sseClients:           make(map[chan []byte]struct{}),
 		setupMode:            true,
+		detectionHub:         newDetectionHub(),
+		mjpegViewers:         newMJPEGViewers(),
+		hlsViewers:           newHLSViewers(),
+		doorbellMetrics:      newDoorbellMetrics(),
 		objectRematchRunning: make(map[int64]bool),
 		objectRematchPending: make(map[int64]bool),
 	}

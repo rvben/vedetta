@@ -852,6 +852,36 @@ func TestRecordingConsumer_WriteFailureEndsTheRunOn(t *testing.T) {
 	})
 }
 
+// A segment that ran on can hold hours. A packet that crashes the recorder
+// costs the frames in memory, not the file.
+func TestRecordingConsumer_PanicKeepsWhatIsOnDisk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newBlockedOpenRig(t, 10, &rtsp.TrackInfo{Codec: "PCMA", ClockRate: 8000, ChannelCount: 1, PayloadType: 8})
+		r.play(time.Minute)
+		first, sent := r.currentPath(), int(r.sent)
+		r.rc.OnVideoRTP(nil)
+		synctest.Wait()
+		if got := r.currentPath(); got != "" {
+			t.Fatalf("%s is still open after a panic", got)
+		}
+		frames, holds := recordedFrames(t, first)
+		if len(frames) < sent-2*2*r.fps || len(frames) >= sent {
+			t.Errorf("the file holds %d of %d frames, want all but the last seconds", len(frames), sent)
+		}
+		row, ok := r.stub.get(first)
+		if !ok || r.stub.wasRemoved(first) {
+			t.Fatal("the file has no row")
+		}
+		if got := row.EndTime.Sub(row.StartTime); (got - holds).Abs() > time.Millisecond {
+			t.Errorf("the segment is registered for %v and holds %v", got, holds)
+		}
+		r.play(10 * time.Second)
+		if got := r.currentPath(); got == "" || got == first {
+			t.Errorf("recording did not go on in a new segment: %q", got)
+		}
+	})
+}
+
 // The next file is open before the segment closes, so a panic during that close
 // leaves it with nothing recorded to it. It has to go, or it stays on disk
 // without a row.
@@ -889,6 +919,61 @@ func TestRecordingConsumer_PanicWhileSwitchingLeavesNoUnknownFile(t *testing.T) 
 		if got := r.segments(); len(got) != 2 {
 			t.Errorf("registered are %d segments, want the first and the one after the panic", len(got))
 		}
+	})
+}
+
+// A panic while the finished segment is registered must not leave its row
+// without the real end.
+func TestRecordingConsumer_PanicWhileRegisteringIsMadeGood(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newBlockedOpenRig(t, 10, nil)
+		panics := 1
+		r.rc.onSegment = func(info SegmentInfo) {
+			if info.SizeBytes > 0 && panics > 0 {
+				panics--
+				panic("the segment cannot be registered")
+			}
+			r.stub.save(info)
+		}
+		r.play(testSegLen - time.Second)
+		first := r.currentPath()
+		r.play(time.Minute)
+		if got := r.currentPath(); panics != 0 || got == "" || got == first {
+			t.Fatalf("%d panics to go, open is %q, want the panic and a new segment", panics, got)
+		}
+		_, holds := recordedFrames(t, first)
+		row, _ := r.stub.get(first)
+		if got := row.EndTime.Sub(row.StartTime); row.SizeBytes == 0 || (got-holds).Abs() > time.Millisecond {
+			t.Errorf("the segment is registered for %v with %d bytes and holds %v", got, row.SizeBytes, holds)
+		}
+	})
+}
+
+// The end of the segment is registered while a panic is being handled. A panic
+// in there as well must not take the process down.
+func TestRecordingConsumer_PanicWhileHandlingAPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newBlockedOpenRig(t, 10, nil)
+		r.rc.onSegment = func(info SegmentInfo) {
+			if info.SizeBytes > 0 {
+				panic("the segment cannot be registered")
+			}
+			r.stub.save(info)
+		}
+		r.play(time.Minute)
+		first := r.currentPath()
+		r.rc.OnVideoRTP(nil)
+		synctest.Wait()
+		if got := r.currentPath(); got != "" {
+			t.Fatalf("%s is still open after a panic", got)
+		}
+		r.play(10 * time.Second)
+		if got := r.currentPath(); got == "" || got == first {
+			t.Errorf("recording did not go on in a new segment: %q", got)
+		}
+		r.rc.mu.Lock()
+		r.rc.onSegment = r.stub.save
+		r.rc.mu.Unlock()
 	})
 }
 

@@ -871,6 +871,24 @@ func (sw *SegmentWriter) Close() (time.Duration, error) {
 	return duration, errors.Join(errs...)
 }
 
+// CloseFlushed ends the segment with the media that already reached the file,
+// and returns the duration of its video. It is for a caller that cannot trust
+// the samples still in memory: those are dropped.
+func (sw *SegmentWriter) CloseFlushed() (time.Duration, error) {
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	if r := sw.recordingAudio; r != nil && r.encoder != nil {
+		r.encoder.Close()
+		r.encoder = nil
+	}
+	var spillErr error
+	if sw.audioSpill != nil {
+		spillErr = sw.audioSpill.Close()
+		sw.audioSpill = nil
+	}
+	return sw.flushedDuration(), errors.Join(sw.f.Close(), spillErr)
+}
+
 func (sw *SegmentWriter) flushGOP() error {
 	return sw.flushPart(len(sw.pendingVideoSamples), len(sw.pendingAudioSamples))
 }

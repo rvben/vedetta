@@ -522,18 +522,30 @@ func (rc *RecordingConsumer) rotateAtDiscontinuity() {
 }
 
 // discardWriterAfterPanic drops the current segment writer after a panic so a
-// half-updated GOP buffer can't trigger repeated panics. Called with rc.mu
-// held. The partial segment file is best-effort closed and removed.
+// half-updated GOP buffer can't trigger repeated panics. The segment ends with
+// the media that is on disk, and is removed if that is none. A panic in here
+// is recovered as well: the caller is already past its own recover. Called with
+// rc.mu held.
 func (rc *RecordingConsumer) discardWriterAfterPanic() {
 	if rc.writer == nil {
 		return
 	}
-	defer rc.writerDir.Close()
-	_, _ = rc.writer.Close()
-	rc.removeSegment()
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("recovered from panic while ending a segment",
+				"camera", rc.camera, "path", rc.segPath, "panic", r, "stack", string(debug.Stack()))
+		}
+		rc.writer = nil
+		rc.currentPath = ""
+		rc.writerDir.Close()
+	}()
 	rc.endOverrun()
-	rc.writer = nil
-	rc.currentPath = ""
+	// The file is closed already if the panic came after that.
+	duration, err := rc.writer.CloseFlushed()
+	if err != nil && !errors.Is(err, os.ErrClosed) {
+		slog.Error("close segment after a panic", "camera", rc.camera, "path", rc.segPath, "error", err)
+	}
+	rc.finishSegment(duration, duration == 0)
 }
 
 // removeSegment deletes a segment file and retracts the row registered for it
@@ -1143,15 +1155,9 @@ func (rc *RecordingConsumer) closeCurrentSegment() (wroteMedia bool) {
 		return false
 	}
 
-	defer rc.writerDir.Close()
 	rc.endOverrun()
 	duration, closeErr := rc.writer.Close()
 	rc.updateAudioError()
-	// Honest times: the writer's first sample (the keyframe that opened the
-	// file, media tick 0) plus the media duration actually written. The
-	// projected record from startSegment used file-creation time and the
-	// nominal segment length; this upsert corrects both.
-	start := rc.writer.StartTime()
 	if closeErr != nil {
 		// The final flush failed, so every sample since the last successful
 		// flush is gone. Trim the segment to the media that actually reached
@@ -1166,34 +1172,46 @@ func (rc *RecordingConsumer) closeCurrentSegment() (wroteMedia bool) {
 		duration = durable
 	}
 
-	info, statErr := rc.writerDir.Stat(filepath.Base(rc.segPath))
-	switch {
-	case statErr != nil && !errors.Is(statErr, os.ErrNotExist):
-		slog.Warn("cannot verify closed segment", "camera", rc.camera, "path", rc.segPath, "error", statErr)
-	case statErr != nil || info.Size() == 0:
-		rc.removeSegment()
-	case closeErr != nil && duration == 0:
-		// Nothing survived the failed flush: the file holds at most an init
-		// segment, which carries no media.
-		rc.removeSegment()
-	default:
-		if rc.onSegment != nil {
-			rc.onSegment(SegmentInfo{
-				Camera:    rc.camera,
-				Path:      rc.segPath,
-				StartTime: start,
-				EndTime:   start.Add(duration),
-				SizeBytes: info.Size(),
-			})
-		}
-		slog.Debug("segment completed", "camera", rc.camera, "path", rc.segPath,
-			"duration", duration.Round(time.Second), "size", info.Size())
-		wroteMedia = closeErr == nil && duration > 0
-	}
-
+	// When nothing survived the failed flush, the file holds at most an init
+	// segment, which carries no media.
+	kept := rc.finishSegment(duration, closeErr != nil && duration == 0)
+	// Not deferred: discardWriterAfterPanic needs the directory after a panic.
+	rc.writerDir.Close()
 	rc.writer = nil
 	rc.currentPath = ""
-	return wroteMedia
+	return kept && closeErr == nil && duration > 0
+}
+
+// finishSegment registers the closed file of the open segment with the video
+// duration it holds, or removes the file if it is empty. It reports whether
+// the segment was registered. Called with mu held and rc.writer closed.
+func (rc *RecordingConsumer) finishSegment(duration time.Duration, empty bool) bool {
+	info, err := rc.writerDir.Stat(filepath.Base(rc.segPath))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("cannot verify closed segment", "camera", rc.camera, "path", rc.segPath, "error", err)
+		return false
+	}
+	if empty || err != nil || info.Size() == 0 {
+		rc.removeSegment()
+		return false
+	}
+	// Honest times: the writer's first sample (the keyframe that opened the
+	// file, media tick 0) plus the media duration actually written. The
+	// projected record from startSegment used file-creation time and the
+	// nominal segment length; this upsert corrects both.
+	start := rc.writer.StartTime()
+	if rc.onSegment != nil {
+		rc.onSegment(SegmentInfo{
+			Camera:    rc.camera,
+			Path:      rc.segPath,
+			StartTime: start,
+			EndTime:   start.Add(duration),
+			SizeBytes: info.Size(),
+		})
+	}
+	slog.Debug("segment completed", "camera", rc.camera, "path", rc.segPath,
+		"duration", duration.Round(time.Second), "size", info.Size())
+	return true
 }
 
 // WrittenVideo returns the last successfully flushed video interval, even

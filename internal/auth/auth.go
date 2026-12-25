@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -70,6 +71,7 @@ type Checker struct {
 	exposure       string
 	trustedProxies []netip.Prefix
 	proxyHeader    string
+	allowedOrigins []string
 
 	mu            sync.Mutex
 	loginFailures map[string]*failureRecord
@@ -97,6 +99,7 @@ func New(authCfg config.AuthConfig, apiCfg config.APIConfig, db *storage.DB) *Ch
 		done:           make(chan struct{}),
 		trustedProxies: parseTrustedProxies(apiCfg.TrustedProxies),
 		proxyHeader:    authCfg.Proxy.Header,
+		allowedOrigins: apiCfg.AllowedOrigins,
 	}
 
 	samples := make([][]byte, len(authCfg.Users))
@@ -125,6 +128,7 @@ func NewFromDB(authCfg config.AuthConfig, apiCfg config.APIConfig, db *storage.D
 		done:           make(chan struct{}),
 		trustedProxies: parseTrustedProxies(apiCfg.TrustedProxies),
 		proxyHeader:    authCfg.Proxy.Header,
+		allowedOrigins: apiCfg.AllowedOrigins,
 	}
 
 	c.reloadUsers()
@@ -554,6 +558,9 @@ func (c *Checker) authenticateBearerToken(r *http.Request) (*Principal, error) {
 }
 
 func (c *Checker) RequireCSRF(r *http.Request, p *Principal) bool {
+	if p != nil && p.Kind == AuthKindProxy && !isSafeMethod(r.Method) {
+		return c.fromOwnPage(r)
+	}
 	if p == nil || p.Kind != AuthKindSession || isSafeMethod(r.Method) {
 		return true
 	}
@@ -570,6 +577,31 @@ func (c *Checker) RequireCSRF(r *http.Request, p *Principal) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(header), []byte(p.CSRFToken)) == 1
+}
+
+// fromOwnPage reports whether a change behind a sign-in proxy was sent by one
+// of Vedetta's own pages or by a program. The proxy vouches for every request
+// of a signed-in browser, including those another website makes it send.
+func (c *Checker) fromOwnPage(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site == "same-origin" || site == "none" {
+		return true
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		// Browsers name the origin of every change; programs send neither.
+		return site == ""
+	}
+	for _, allowed := range c.allowedOrigins {
+		if strings.EqualFold(strings.TrimSpace(allowed), origin) {
+			return true
+		}
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || site != "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host) || strings.EqualFold(u.Host, strings.TrimSpace(r.Header.Get("X-Forwarded-Host")))
 }
 
 func (c *Checker) CreateToken(username, name string, scopes []string, remoteIP string) (*storage.APIToken, string, error) {

@@ -189,6 +189,9 @@ auth:
   #                           # Authelia: "Remote-User" (default)
   #                           # Authentik: "X-authentik-username"
   #                           # oauth2-proxy: "X-Forwarded-User"
+  #                           # The proxy must overwrite this header on every request. It must also
+  #                           # pass on Host or X-Forwarded-Host; if it cannot, add the address you
+  #                           # open Vedetta at to api.allowed_origins.
 
 notifications:
   # Web push VAPID subscriber claim (RFC 8292 "sub"). Used by the push

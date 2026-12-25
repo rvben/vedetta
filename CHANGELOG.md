@@ -6,10 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/rvben/vedetta/compare/v0.9.5...v0.10.0) - 2026-12-25
+
 ### Changed
 
 - **detect**: RTMDet-tiny (Apache-2.0) is the default object detection model instead of YOLOv8n (AGPL-3.0). An installation whose configuration names no model downloads it at the first start. It takes about twice as long per frame with the Go engine and 1.5 times through Core ML. Set `detect.model: yolov8n` to keep YOLOv8n, for instance on a slow computer or without an internet connection ([2d2d057](https://github.com/rvben/vedetta/commit/2d2d057d2236e1dc12a8af4e991e858682049f65), [f78867a](https://github.com/rvben/vedetta/commit/f78867a11985d32bc1592cb5942f16555668c330))
 - **faces**: face recognition uses YuNet (MIT) and Intel's face-reidentification-retail-0095 (Apache-2.0) instead of the InsightFace models, whose weights are for non-commercial research only. Stored faces are converted from their saved pictures when face recognition starts. The log names the people who need a new face because no picture is left. Copy the database before you upgrade if you may want to go back, because earlier versions do not recognize converted faces ([details](https://github.com/rvben/vedetta/blob/main/docs/MODELS.md#changing-over-from-the-insightface-models)) ([e04c0f5](https://github.com/rvben/vedetta/commit/e04c0f5725b14a7408c2d3cae4ba427980c16e11), [9bd95a0](https://github.com/rvben/vedetta/commit/9bd95a0b28de7585230af46ecb3daa5050f0e7ad))
+
+### Added
+
+- **detect**: support D-FINE nano as a detection model ([8533c1d](https://github.com/rvben/vedetta/commit/8533c1d56009d02b5f8c7d75877eeacce46d91ec))
+
+### Fixed
+
+- **ui**: keep the timeline playhead whole at both ends of the day ([8331550](https://github.com/rvben/vedetta/commit/83315502a30d934f435f9405f29ba91176617c6f))
+- **stream**: stop a viewer's stats logger when the stream manager closes ([6b8a45b](https://github.com/rvben/vedetta/commit/6b8a45b9a909d767164b2e95073b4dd7f0cb1b17))
+- **people**: recognize a person who was named from a face ([314ba8a](https://github.com/rvben/vedetta/commit/314ba8a869d8215910a53a8ceadce82b1d7f22d1))
+
+### Performance
+
+- **onnxruntime**: multiply matrices with vector instructions on Linux ([ee297b1](https://github.com/rvben/vedetta/commit/ee297b1c1a955429902da3c7d9a1d06e431018ae))
+- **onnxruntime**: broadcast and reduce whole rows at a time ([99a3664](https://github.com/rvben/vedetta/commit/99a3664b978fe21e263adef4a6b88314994cd596))
 
 ## [0.9.5](https://github.com/rvben/vedetta/compare/v0.9.4...v0.9.5) - 2026-12-24
 

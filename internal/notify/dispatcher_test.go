@@ -549,3 +549,54 @@ func TestDispatcherKeepsPushAddressesOutOfTheLog(t *testing.T) {
 		t.Errorf("log: %s", text)
 	}
 }
+
+// The best picture of an incident can be of something the user muted, while
+// the incident also holds something they want to hear about.
+func TestActivityAlertsWhenAnyOfItsLabelsIsOn(t *testing.T) {
+	db, err := storage.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	start := time.Now().UTC().Add(-time.Hour)
+	for _, ev := range []camera.Event{
+		{ID: "car", CameraName: "drive", Label: "car", Score: 0.9, Category: camera.CategoryAlert, SnapshotAvailable: true, Timestamp: start},
+		{ID: "person", CameraName: "drive", Label: "person", Score: 0.8, Category: camera.CategoryAlert, SnapshotAvailable: true, Timestamp: start.Add(time.Second)},
+		{ID: "dog", CameraName: "drive", Label: "dog", Score: 0.8, Category: camera.CategoryDetection, SnapshotAvailable: true, Timestamp: start.Add(2 * time.Second)},
+	} {
+		if err := db.SaveEvent(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.FinalizeDueActivities(time.Now().UTC(), 10); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := db.PendingActivityNotifications(10)
+	if err != nil || len(pending) != 1 || pending[0].PrimaryEvent.ID != "car" {
+		t.Fatalf("pending %+v, %v", pending, err)
+	}
+
+	for _, tc := range []struct {
+		muted []string
+		want  int
+	}{
+		{nil, 1},
+		{[]string{"car"}, 1},
+		{[]string{"car", "person"}, 0},
+	} {
+		store := newFakeStore()
+		seedAlice(store, "https://push.example/a")
+		for _, label := range tc.muted {
+			store.disabledPrefs["alice|drive|"+label] = true
+		}
+		sender := &fakeSender{}
+		d := newTestDispatcher(t, store, sender)
+		if !d.EnqueueActivity(pending[0]) {
+			t.Fatal("not accepted")
+		}
+		d.handleJob(t.Context(), <-d.jobs)
+		if got := len(sender.Calls()); got != tc.want {
+			t.Errorf("with %v muted: %d alerts, want %d", tc.muted, got, tc.want)
+		}
+	}
+}

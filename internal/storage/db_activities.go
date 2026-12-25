@@ -65,6 +65,7 @@ type Activity struct {
 	EventCount       int                          `json:"event_count"`
 	DurationSeconds  int64                        `json:"duration_seconds"`
 	Labels           []string                     `json:"labels"`
+	AlertLabels      []string                     `json:"-"` // labels of the evidence that makes this an alert
 	Zones            []string                     `json:"zones"`
 	RecognizedNames  []string                     `json:"recognized_names"`
 	HasDoorbell      bool                         `json:"has_doorbell"`
@@ -758,6 +759,7 @@ func (d *DB) hydrateActivity(activity *Activity, includeEvents bool) error {
 	activity.EventCount = len(events)
 	activity.DurationSeconds = max(int64(activity.EndTime.Sub(activity.StartTime).Seconds()), 0)
 	labels := map[string]struct{}{}
+	alertLabels := map[string]struct{}{}
 	zones := map[string]struct{}{}
 	names := map[string]struct{}{}
 	best := -1
@@ -765,6 +767,9 @@ func (d *DB) hydrateActivity(activity *Activity, includeEvents bool) error {
 	for i, event := range events {
 		if event.Label != "" {
 			labels[event.Label] = struct{}{}
+			if event.Category != camera.CategoryDetection && !event.FalsePositive {
+				alertLabels[event.Label] = struct{}{}
+			}
 		}
 		if event.ZoneName != "" {
 			zones[event.ZoneName] = struct{}{}
@@ -799,6 +804,7 @@ func (d *DB) hydrateActivity(activity *Activity, includeEvents bool) error {
 		}
 	}
 	activity.Labels = sortedKeys(labels)
+	activity.AlertLabels = sortedKeys(alertLabels)
 	activity.Zones = sortedKeys(zones)
 	activity.RecognizedNames = sortedKeys(names)
 	activity.PrimaryEvent = events[best]

@@ -350,7 +350,13 @@ func (d *NotificationDispatcher) handleJob(ctx context.Context, job notification
 	payload := BuildPayload(ev, d.snapshotSigner)
 	identity := ev.CameraName + ":" + ev.Label
 	activityID := ""
+	labels := []string{ev.Label}
 	if job.activity != nil {
+		// An incident can hold more than its best picture shows. Whoever muted
+		// cars still wants to hear of the person who got out of one.
+		if len(job.activity.AlertLabels) > 0 {
+			labels = job.activity.AlertLabels
+		}
 		payload = BuildActivityPayload(*job.activity, d.snapshotSigner)
 		identity = "activity:" + job.activity.ID
 		activityID = job.activity.ID
@@ -366,7 +372,7 @@ func (d *NotificationDispatcher) handleJob(ctx context.Context, job notification
 		outcome.record(d.dispatchTestToUser(ctx, job.targetUser, payload))
 	} else {
 		for _, user := range users {
-			outcome.record(d.dispatchToUser(ctx, user, ev, identity, payload, job.immediate))
+			outcome.record(d.dispatchToUser(ctx, user, ev, labels, identity, payload, job.immediate))
 		}
 	}
 
@@ -479,18 +485,25 @@ func indexOfImageKey(s string) int {
 // reason is finer-grained than the metric each gate increments: a user with no
 // registered device and a user who switched notifications off share the
 // EventsDisabled counter, and the /metrics contract keeps them merged, but the
-// log distinguishes them.
-func (d *NotificationDispatcher) dispatchToUser(ctx context.Context, user string, ev camera.Event, identity string, payload []byte, bypassCooldown bool) dropReason {
+// log distinguishes them. The user is notified when at least one of labels is
+// switched on for them.
+func (d *NotificationDispatcher) dispatchToUser(ctx context.Context, user string, ev camera.Event, labels []string, identity string, payload []byte, bypassCooldown bool) dropReason {
 	// 1. Mute check.
 	if muted, _, _ := d.store.GetKV("notify:" + user + ":muted"); muted == "1" {
 		d.metrics.EventsMuted.Add(1)
 		return dropMuted
 	}
 	// 2. Pref check (wildcard-aware via storage layer).
-	enabled, err := d.store.IsNotificationEnabled(user, ev.CameraName, ev.Label)
-	if err != nil {
-		d.logger.Error("pref check", "user", user, "error", err)
-		return dropStoreError
+	enabled := false
+	for _, label := range labels {
+		var err error
+		if enabled, err = d.store.IsNotificationEnabled(user, ev.CameraName, label); err != nil {
+			d.logger.Error("pref check", "user", user, "error", err)
+			return dropStoreError
+		}
+		if enabled {
+			break
+		}
 	}
 	if !enabled {
 		d.metrics.EventsDisabled.Add(1)

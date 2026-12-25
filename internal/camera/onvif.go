@@ -661,6 +661,22 @@ func grabThumbnailHTTP(host, username, password string) ([]byte, error) {
 	return nil, fmt.Errorf("no HTTP snapshot endpoint responded with a JPEG")
 }
 
+// onvifResponseLimit is far above any real ONVIF answer.
+const onvifResponseLimit = 5 << 20
+
+// readONVIFResponse reads a camera's answer without letting the camera decide
+// how much memory that takes.
+func readONVIFResponse(resp *http.Response) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, onvifResponseLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > onvifResponseLimit {
+		return nil, fmt.Errorf("ONVIF response is larger than %d bytes", onvifResponseLimit)
+	}
+	return data, nil
+}
+
 // sanitizeName converts a camera name to a config-friendly identifier.
 func sanitizeName(name string) string {
 	return config.SanitizeCameraName(name)

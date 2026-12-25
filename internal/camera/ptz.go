@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -117,7 +116,7 @@ func (c *PTZClient) soapRequest(action, body string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := readONVIFResponse(resp)
 	if err != nil {
 		return nil, fmt.Errorf("reading SOAP response: %w", err)
 	}
@@ -314,7 +313,7 @@ func NewPTZClient(rtspURL string) (*PTZClient, error) {
 			slog.Debug("PTZ probe failed", "host", host, "port", port, "error", doErr)
 			continue
 		}
-		data, readErr := io.ReadAll(resp.Body)
+		data, readErr := readONVIFResponse(resp)
 		resp.Body.Close()
 		cancel()
 		if readErr != nil || resp.StatusCode != http.StatusOK {
@@ -409,7 +408,7 @@ func sendAuthRequest(httpClient *http.Client, endpoint, body, action, username, 
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := readONVIFResponse(resp)
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}

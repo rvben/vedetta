@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
-	"io"
 	"log/slog"
 	mathrand "math/rand/v2"
 	"net/http"
@@ -59,6 +58,10 @@ type OnvifEventSubscriber struct {
 // candidatePorts lists the ONVIF device-service ports to probe, in order.
 // Reolink uses 8000; many others use 80 or 2020; 8080 is a fallback.
 var candidatePorts = []string{"8000", "2020", "80", "8080"}
+
+// emptyPullPause spaces out polls of a camera that does not hold a poll open.
+// It is short enough that a doorbell press still arrives at once.
+const emptyPullPause = 500 * time.Millisecond
 
 func NewOnvifEventSubscriber(cameraName, rtspURL string, events chan<- OnvifEvent) (*OnvifEventSubscriber, error) {
 	u, err := url.Parse(rtspURL)
@@ -128,7 +131,7 @@ func (s *OnvifEventSubscriber) discoverEventService(ctx context.Context) string 
 				"url", deviceURL, "error", err)
 			continue
 		}
-		data, readErr := io.ReadAll(resp.Body)
+		data, readErr := readONVIFResponse(resp)
 		resp.Body.Close()
 		if readErr != nil || resp.StatusCode != http.StatusOK {
 			slog.Debug("ONVIF GetServices bad response", "camera", s.cameraName,
@@ -211,9 +214,18 @@ func (s *OnvifEventSubscriber) subscribe(ctx context.Context) error {
 		default:
 		}
 
+		pulled := time.Now()
 		events, err := s.pullMessages(ctx)
 		if err != nil {
 			return fmt.Errorf("pull messages: %w", err)
+		}
+		// Some cameras answer at once instead of waiting for an event.
+		if len(events) == 0 && time.Since(pulled) < emptyPullPause {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(emptyPullPause):
+			}
 		}
 
 		for _, ev := range events {
@@ -301,7 +313,7 @@ func (s *OnvifEventSubscriber) soapRequest(ctx context.Context, endpoint, body, 
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := readONVIFResponse(resp)
 	if err != nil {
 		return nil, err
 	}

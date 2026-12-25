@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"math"
@@ -177,5 +178,64 @@ func TestClamp(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("clamp(%f, %f, %f) = %f, want %f", tc.v, tc.lo, tc.hi, got, tc.want)
 		}
+	}
+}
+
+// A saved face can come from a detector that places the landmarks elsewhere. Its
+// vector only compares with those of new faces once the eyes, nose and mouth
+// are where alignFace puts them.
+func TestEmbedRealigned(t *testing.T) {
+	marks := [5]color.RGBA{{R: 250, A: 255}, {G: 250, A: 255}, {B: 250, A: 255}, {R: 250, G: 250, A: 255}, {G: 250, B: 250, A: 255}}
+	saved := image.NewRGBA(image.Rect(0, 0, AlignedFaceSize, AlignedFaceSize))
+	fillRect(saved, saved.Rect, color.RGBA{R: 90, G: 90, B: 90, A: 255})
+	var landmarks [5][2]float32
+	for i, c := range canonicalLandmarks {
+		x, y := int(c[0])-14, int(c[1])-11
+		landmarks[i] = [2]float32{float32(x), float32(y)}
+		fillRect(saved, image.Rect(x-3, y-3, x+4, y+4), marks[i])
+	}
+	small := faceDetection{box: [4]int{0, 0, 20, 20}, score: 0.99, landmarks: [5][2]float32{{2, 2}, {9, 2}, {5, 6}, {3, 9}, {8, 9}}}
+	face := faceDetection{box: [4]int{5, 5, 90, 100}, score: 0.8, landmarks: landmarks}
+
+	// embedded returns the image that is embedded when the detector answers so.
+	embedded := func(found []faceDetection, failure error) (*image.RGBA, error) {
+		t.Helper()
+		var got *image.RGBA
+		vector, err := embedRealigned(saved, func(img *image.RGBA) ([]faceDetection, error) {
+			if img != saved {
+				t.Error("the detector looked at another image")
+			}
+			return found, failure
+		}, func(img *image.RGBA) ([]float32, error) {
+			got = img
+			return []float32{1}, nil
+		})
+		if err == nil && len(vector) != 1 {
+			t.Errorf("vector = %v, want that of the embedder", vector)
+		}
+		return got, err
+	}
+
+	for name, found := range map[string][]faceDetection{"alone": {face}, "with a smaller face": {small, face, small}} {
+		aligned, err := embedded(found, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if aligned.Rect != saved.Rect {
+			t.Fatalf("%s: aligned face is %v", name, aligned.Rect)
+		}
+		for i, c := range canonicalLandmarks {
+			if got := aligned.RGBAAt(int(math.Round(c[0])), int(math.Round(c[1]))); got != marks[i] {
+				t.Errorf("%s: landmark %d shows %v, want %v", name, i, got, marks[i])
+			}
+		}
+	}
+
+	if same, err := embedded(nil, nil); err != nil || same != saved {
+		t.Errorf("without a face: image changed = %v, error = %v", same != saved, err)
+	}
+	broken := errors.New("no such output")
+	if img, err := embedded(nil, broken); !errors.Is(err, broken) || img != nil {
+		t.Errorf("failing detector: embedded an image = %v, error = %v", img != nil, err)
 	}
 }

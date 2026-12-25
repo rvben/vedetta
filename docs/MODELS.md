@@ -153,6 +153,9 @@ pictures of the faces.
 - A person is recognized again if at least one of their faces still has its
   picture. The log names the numbers of the people for whom none is left; assign
   a new face to each of them on the People page.
+- A converted face is recognized a little less often than a new one, because the
+  saved picture was cut out by the old model. If someone is missed often, assign
+  one or two new faces to them.
 - If the drive with the snapshots is not there at that moment, the log says so.
   Restart Vedetta when it is back, and the remaining faces are converted.
 - Going back to an earlier version takes a copy of the database from before the

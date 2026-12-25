@@ -151,8 +151,8 @@ func TestFaceModelsWaitForPrepare(t *testing.T) {
 			if calls.Add(1) == 1 {
 				return errors.New("database is locked")
 			}
-			// The model answers every face with zeros, which embed refuses. That
-			// error is its answer, and shows the loaded model was run.
+			// The detector here has no outputs for a face, which is an error.
+			// It shows that the loaded detector looks at the saved image.
 			_, err := embed(image.NewRGBA(image.Rect(0, 0, AlignedFaceSize, AlignedFaceSize)))
 			prepared <- errors.Join(fr.Availability(), err)
 			return nil
@@ -170,7 +170,7 @@ func TestFaceModelsWaitForPrepare(t *testing.T) {
 	if !errors.Is(during, ErrFaceModelsFailed) {
 		t.Errorf("availability while preparing = %v, want not ready", during)
 	}
-	if !strings.Contains(during.Error(), "without a direction") {
-		t.Errorf("embedding while preparing gave %v, want the answer of the loaded model", during)
+	if !strings.Contains(during.Error(), "face detector has no output") {
+		t.Errorf("embedding while preparing gave %v, want the answer of the loaded detector", during)
 	}
 }

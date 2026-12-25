@@ -3,6 +3,7 @@ package detect
 import (
 	"errors"
 	"fmt"
+	"image"
 	"log/slog"
 	"time"
 
@@ -29,6 +30,12 @@ type faceModels struct {
 	embedder *faceEmbedder
 }
 
+// embedSaved returns the vector of a saved aligned face, so that it can be
+// compared with the faces these models find.
+func (m faceModels) embedSaved(saved *image.RGBA) ([]float32, error) {
+	return embedRealigned(saved, m.detector.detect, m.embedder.embed)
+}
+
 func loadFaceModels(cfg FaceRecognizerConfig) (faceModels, error) {
 	detector, err := loadFaceSession(cfg.DetectorModelPath, yunetFileName)
 	if err != nil {
@@ -40,7 +47,7 @@ func loadFaceModels(cfg FaceRecognizerConfig) (faceModels, error) {
 	}
 	models := faceModels{detector: &faceDetector{session: detector}, embedder: &faceEmbedder{session: embedder}}
 	if cfg.Prepare != nil {
-		if err := cfg.Prepare(models.embedder.embed); err != nil {
+		if err := cfg.Prepare(models.embedSaved); err != nil {
 			return faceModels{}, fmt.Errorf("prepare stored faces: %w", err)
 		}
 	}

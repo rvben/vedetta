@@ -57,10 +57,10 @@ type FaceRecognizerConfig struct {
 	SaveCrop          func(*image.RGBA) string // Optional writer for aligned face images.
 
 	// Prepare runs when the models are loaded, before the first face is
-	// recognized. It gets the function that embeds an aligned face, so that
-	// stored embeddings can be brought in line with the model. An error counts
-	// as a failure to load, which is tried again later.
-	Prepare func(embed func(aligned *image.RGBA) ([]float32, error)) error
+	// recognized. It gets the function that embeds the saved image of a face,
+	// so that stored embeddings can be brought in line with the models. An
+	// error counts as a failure to load, which is tried again later.
+	Prepare func(embed func(saved *image.RGBA) ([]float32, error)) error
 }
 
 // NewFaceRecognizer creates a face recognition pipeline. It starts switched off

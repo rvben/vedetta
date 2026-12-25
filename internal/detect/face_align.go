@@ -174,6 +174,25 @@ func alignFace(src *image.RGBA, landmarks [5][2]float32) *image.RGBA {
 	return dst
 }
 
+// embedRealigned returns the vector of a saved aligned face, after aligning it
+// again with the landmarks detect finds in it. The detector that aligned it
+// before may place them elsewhere, and two faces only compare well when they are
+// aligned alike. Without a face in it the image is embedded as it is.
+func embedRealigned(saved *image.RGBA, detect func(*image.RGBA) ([]faceDetection, error), embed func(*image.RGBA) ([]float32, error)) ([]float32, error) {
+	faces, err := detect(saved)
+	if err != nil {
+		return nil, err
+	}
+	// Someone in the background can be in the image too, but smaller.
+	aligned, largest := saved, 0
+	for _, face := range faces {
+		if area := (face.box[2] - face.box[0]) * (face.box[3] - face.box[1]); area > largest {
+			aligned, largest = alignFace(saved, face.landmarks), area
+		}
+	}
+	return embed(aligned)
+}
+
 func bilinear(c00, c10, c01, c11, fx, fy float64) float64 {
 	return c00*(1-fx)*(1-fy) + c10*fx*(1-fy) + c01*(1-fx)*fy + c11*fx*fy
 }

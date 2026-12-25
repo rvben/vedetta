@@ -27,8 +27,8 @@ var errImageUnreachable = errors.New("image unreachable")
 // ErrNotFound means that the face or the person does not exist.
 var ErrNotFound = errors.New("face or person not found")
 
-// Embedder computes the vector of an aligned face.
-type Embedder func(aligned *image.RGBA) ([]float32, error)
+// Embedder computes the vector of a face from its saved image.
+type Embedder func(saved *image.RGBA) ([]float32, error)
 
 // Reembed replaces the stored vectors of another face model, which cannot be
 // compared with the vectors of this one. It computes each from the saved image
@@ -202,7 +202,7 @@ func embedCrop(path string, open func(string) (*os.File, error), embed Embedder)
 	if size := img.Bounds().Size(); size != image.Pt(detect.AlignedFaceSize, detect.AlignedFaceSize) {
 		return nil, fmt.Errorf("the image is %dx%d, not an aligned face", size.X, size.Y)
 	}
-	aligned := image.NewRGBA(image.Rect(0, 0, detect.AlignedFaceSize, detect.AlignedFaceSize))
-	draw.Draw(aligned, aligned.Rect, img, img.Bounds().Min, draw.Src)
-	return embed(aligned)
+	saved := image.NewRGBA(image.Rect(0, 0, detect.AlignedFaceSize, detect.AlignedFaceSize))
+	draw.Draw(saved, saved.Rect, img, img.Bounds().Min, draw.Src)
+	return embed(saved)
 }

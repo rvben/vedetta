@@ -92,7 +92,7 @@ func (s *Server) AddCameraManage(w http.ResponseWriter, r *http.Request) {
 		Name      string                    `json:"name"`
 		URL       string                    `json:"url"`
 		RecordURL string                    `json:"record_url"`
-		Enabled   bool                      `json:"enabled"`
+		Enabled   *bool                     `json:"enabled"`
 		Detect    config.DetectStreamConfig `json:"detect"`
 		Record    config.StreamConfig       `json:"record"`
 	}
@@ -115,7 +115,7 @@ func (s *Server) AddCameraManage(w http.ResponseWriter, r *http.Request) {
 		Name:      name,
 		URL:       req.URL,
 		RecordURL: req.RecordURL,
-		Enabled:   &req.Enabled,
+		Enabled:   req.Enabled,
 		Detect:    req.Detect,
 		Record:    req.Record,
 	}

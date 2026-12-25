@@ -351,6 +351,15 @@ func AppendCamera(path string, cam CameraConfig, comment string) error {
 		camerasSeq = seqNode
 	}
 
+	switch {
+	case camerasSeq.Kind == yaml.SequenceNode:
+	case camerasSeq.Kind == yaml.ScalarNode && camerasSeq.Tag == "!!null":
+		// "cameras:" with nothing under it. Children added to a null are lost.
+		camerasSeq.Kind, camerasSeq.Tag, camerasSeq.Value = yaml.SequenceNode, "!!seq", ""
+	default:
+		return fmt.Errorf("unexpected YAML structure: cameras is not a list")
+	}
+
 	// Reject a name the config already carries, applying the same rule Load
 	// enforces so an accepted append cannot produce a file the next start
 	// refuses to read.
@@ -614,15 +623,25 @@ func UpdateAuthPassword(path string, username, newHash string) error {
 // marshalCameraNode creates a yaml.Node for a CameraConfig, adding a head
 // comment if provided.
 func marshalCameraNode(cam CameraConfig, comment string) (*yaml.Node, error) {
-	// Build a minimal struct with only set fields for cleaner YAML
+	// Write only what was set, for cleaner YAML.
 	camYAML := struct {
-		Name      string `yaml:"name"`
-		URL       string `yaml:"url"`
-		RecordURL string `yaml:"record_url,omitempty"`
+		Name      string              `yaml:"name"`
+		URL       string              `yaml:"url"`
+		RecordURL string              `yaml:"record_url,omitempty"`
+		Enabled   *bool               `yaml:"enabled,omitempty"`
+		Detect    *DetectStreamConfig `yaml:"detect,omitempty"`
+		Record    *StreamConfig       `yaml:"record,omitempty"`
 	}{
 		Name:      cam.Name,
 		URL:       cam.URL,
 		RecordURL: cam.RecordURL,
+		Enabled:   cam.Enabled,
+	}
+	if cam.Detect != (DetectStreamConfig{}) {
+		camYAML.Detect = &cam.Detect
+	}
+	if cam.Record != (StreamConfig{}) {
+		camYAML.Record = &cam.Record
 	}
 
 	var camNode yaml.Node

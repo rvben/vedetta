@@ -540,18 +540,11 @@ func (r *Recorder) deleteSegmentsScoped(req DeleteRequest) (*DeleteResult, error
 		if _, isOpen := openPaths[s.Path]; isOpen {
 			continue
 		}
-		if req.DryRun {
-			res.Segments++
-			res.Bytes += s.SizeBytes
-			continue
+		found, err := r.deleteSegment(s, req.DryRun)
+		if errors.Is(err, errVolumeUnavailable) {
+			return res, err
 		}
-		if err := r.segments.removeSegmentFile(s.Path); err != nil {
-			if errors.Is(err, errVolumeUnavailable) {
-				return res, err
-			}
-			continue
-		}
-		if err := r.db.DeleteSegmentByID(s.ID); err == nil {
+		if found {
 			res.Segments++
 			res.Bytes += s.SizeBytes
 		}
@@ -719,41 +712,75 @@ func deleteEventFile(root *os.Root, path string, dryRun bool) (int64, error) {
 	return info.Size(), nil
 }
 
+// deleteFreeBytes removes the oldest recordings that together reach the target.
+// An index entry without a file frees nothing and is passed over, so a dry run
+// reports the same recordings as the deletion it stands for.
 func (r *Recorder) deleteFreeBytes(req DeleteRequest) (*DeleteResult, error) {
-	segs, err := r.db.OldestSegmentsUntilBytes(req.FreeBytesTarget)
-	if err != nil {
-		return nil, err
-	}
 	res := &DeleteResult{}
-	openPaths := r.openSegmentPaths()
 	cameras := make(map[string]struct{})
-	for _, s := range segs {
-		if _, isOpen := openPaths[s.Path]; isOpen {
-			continue
+	defer func() {
+		for c := range cameras {
+			res.Cameras = append(res.Cameras, c)
 		}
-		if req.DryRun {
-			res.Segments++
-			res.Bytes += s.SizeBytes
-			cameras[s.Camera] = struct{}{}
-			continue
+		sort.Strings(res.Cameras)
+	}()
+	// A recording that cannot be removed still counts towards the target. Newer
+	// ones that no dry run named must not go in its place.
+	var selected int64
+	// A recording that ends during the deletion was not in the dry run either.
+	openPaths := make(map[string]struct{})
+	maps.Copy(openPaths, r.openSegmentPaths())
+	for segs, err := range r.db.OldestSegmentBatches() {
+		if err != nil {
+			return res, err
 		}
-		if err := r.segments.removeSegmentFile(s.Path); err != nil {
+		maps.Copy(openPaths, r.openSegmentPaths())
+		for _, s := range segs {
+			if selected >= req.FreeBytesTarget {
+				return res, nil
+			}
+			if _, isOpen := openPaths[s.Path]; isOpen {
+				continue
+			}
+			found, err := r.deleteSegment(s, req.DryRun)
 			if errors.Is(err, errVolumeUnavailable) {
 				return res, err
 			}
-			continue
-		}
-		if err := r.db.DeleteSegmentByID(s.ID); err == nil {
+			if err != nil {
+				selected += s.SizeBytes
+				continue
+			}
+			if !found {
+				continue
+			}
+			selected += s.SizeBytes
 			res.Segments++
 			res.Bytes += s.SizeBytes
 			cameras[s.Camera] = struct{}{}
 		}
 	}
-	for c := range cameras {
-		res.Cameras = append(res.Cameras, c)
-	}
-	sort.Strings(res.Cameras)
 	return res, nil
+}
+
+// deleteSegment removes one recording and its index entry, or only looks for
+// the file in a dry run. found reports whether there is or was a file. A file
+// that is gone counts as deleted even when its entry stays behind: a later cleanup
+// finds no file for that entry and drops it.
+func (r *Recorder) deleteSegment(s storage.SegmentRecord, dryRun bool) (found bool, err error) {
+	if dryRun {
+		return r.segments.hasSegmentFile(s)
+	}
+	found, err = r.segments.removeSegmentFile(s)
+	if err != nil {
+		if !errors.Is(err, errVolumeUnavailable) {
+			slog.Error("cannot delete recording", "camera", s.Camera, "path", s.Path, "error", err)
+		}
+		return false, err
+	}
+	if err := r.db.DeleteSegmentByID(s.ID); err != nil {
+		slog.Error("deleted a recording but not its index entry", "camera", s.Camera, "path", s.Path, "error", err)
+	}
+	return found, nil
 }
 
 // TryRunCleanupAsync starts a background retention pass. Returns

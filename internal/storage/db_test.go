@@ -2034,28 +2034,39 @@ func TestCameraSegmentUsageBoundaries(t *testing.T) {
 	}
 }
 
-func TestOldestSegmentsUntilBytes(t *testing.T) {
+// Every finalized segment appears once, oldest first, also when several start
+// at the same moment and when the caller deletes what it was given.
+func TestOldestSegmentBatches(t *testing.T) {
 	db := newTestDB(t)
 	base := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
-	mustInsertSegment(t, db, "cam-a", base.AddDate(0, 0, 0), 100)
-	mustInsertSegment(t, db, "cam-a", base.AddDate(0, 0, 1), 200)
-	mustInsertSegment(t, db, "cam-b", base.AddDate(0, 0, 2), 400)
-
-	got, err := db.OldestSegmentsUntilBytes(250)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sum int64
-	for _, s := range got {
-		sum += s.SizeBytes
-	}
-	if sum < 250 {
-		t.Errorf("sum %d under target", sum)
-	}
-	for i := 1; i < len(got); i++ {
-		if got[i].StartTime.Before(got[i-1].StartTime) {
-			t.Errorf("not oldest-first at index %d", i)
+	const count = 2*segmentBatchSize + 10
+	for i := range count {
+		camera := "cam-a"
+		if i%2 == 1 {
+			camera = "cam-b"
 		}
+		mustInsertSegment(t, db, camera, base.Add(time.Duration(i/2)*time.Minute), 100)
+	}
+	mustInsertSegment(t, db, "cam-c", base, 0)
+
+	seen := make(map[int64]bool)
+	var last time.Time
+	for segs, err := range db.OldestSegmentBatches() {
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range segs {
+			if seen[s.ID] || s.SizeBytes == 0 || s.StartTime.Before(last) {
+				t.Fatalf("unexpected segment %+v after %v", s, last)
+			}
+			seen[s.ID], last = true, s.StartTime
+			if err := db.DeleteSegmentByID(s.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(seen) != count {
+		t.Errorf("walked %d segments, want %d", len(seen), count)
 	}
 }
 

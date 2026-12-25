@@ -506,14 +506,16 @@ func (sr *SegmentRecorder) FindSegments(cameraName string, from, to time.Time) [
 }
 
 // RemoveSegment deletes a segment file and removes it from the database.
-func (sr *SegmentRecorder) RemoveSegment(cameraName string, segPath string) error {
-	if err := sr.removeSegmentFile(segPath); err != nil {
-		return err
+// removed reports whether there was a file to delete.
+func (sr *SegmentRecorder) RemoveSegment(seg storage.SegmentRecord) (removed bool, err error) {
+	removed, err = sr.removeSegmentFile(seg)
+	if err != nil {
+		return removed, err
 	}
-	if err := sr.db.DeleteSegment(segPath); err != nil {
-		return fmt.Errorf("delete segment from database: %w", err)
+	if err := sr.db.DeleteSegment(seg.Path); err != nil {
+		return removed, fmt.Errorf("delete segment from database: %w", err)
 	}
-	return nil
+	return removed, nil
 }
 
 // AllSegments returns all segments for a given camera.

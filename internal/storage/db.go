@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"os"
 	"sort"
@@ -1101,48 +1102,41 @@ func (d *DB) SegmentsByCameraInRange(camera string, from, to time.Time) ([]Segme
 	return scanSegments(rows)
 }
 
-// OldestSegmentsUntilBytes returns finalized segments in start time order
-// until their combined size reaches targetBytes or the candidates run out.
-// Returns nil when targetBytes <= 0.
-func (d *DB) OldestSegmentsUntilBytes(targetBytes int64) ([]SegmentRecord, error) {
-	if targetBytes <= 0 {
-		return nil, nil
+// segmentBatchSize bounds how many index entries OldestSegmentBatches holds.
+const segmentBatchSize = 256
+
+// OldestSegmentBatches walks the finalized segments of all cameras in start
+// time order. No query is open while the caller handles a batch, so it can
+// delete the entries it was given.
+func (d *DB) OldestSegmentBatches() iter.Seq2[[]SegmentRecord, error] {
+	return func(yield func([]SegmentRecord, error) bool) {
+		var last SegmentRecord
+		for {
+			segs, err := d.segmentsAfter(last)
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			if len(segs) == 0 || !yield(segs, nil) || len(segs) < segmentBatchSize {
+				return
+			}
+			last = segs[len(segs)-1]
+		}
 	}
+}
+
+func (d *DB) segmentsAfter(last SegmentRecord) ([]SegmentRecord, error) {
 	rows, err := d.db.Query(`
 		SELECT id, camera, path, start_time, end_time, size_bytes, recompressed, recompressed_at, recompress_failures
 		FROM segments
-		WHERE size_bytes > 0
-		ORDER BY start_time ASC`)
+		WHERE size_bytes > 0 AND (start_time, id) > (?, ?)
+		ORDER BY start_time, id
+		LIMIT ?`, utc(last.StartTime), last.ID, segmentBatchSize)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-
-	var out []SegmentRecord
-	var sum int64
-	for rows.Next() {
-		var seg SegmentRecord
-		var recompressedAt sql.NullTime
-		if err := rows.Scan(
-			&seg.ID, &seg.Camera, &seg.Path,
-			&seg.StartTime, &seg.EndTime, &seg.SizeBytes,
-			&seg.Recompressed, &recompressedAt, &seg.RecompressFailures,
-		); err != nil {
-			return nil, err
-		}
-		if recompressedAt.Valid {
-			seg.RecompressedAt = recompressedAt.Time
-		}
-		out = append(out, seg)
-		sum += seg.SizeBytes
-		if sum >= targetBytes {
-			break
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return scanSegments(rows)
 }
 
 // excludeKinds returns the SQL fragment and arguments that keep rows whose last

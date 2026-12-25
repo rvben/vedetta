@@ -168,7 +168,7 @@ func TestSegmentRecorder_RemoveSegment(t *testing.T) {
 		{Camera: "cam1", Path: filepath.Join(sr.baseDir, "seg2.mp4"), StartTime: now.Add(-10 * time.Minute), EndTime: now},
 	})
 
-	_ = sr.RemoveSegment("cam1", filepath.Join(sr.baseDir, "seg1.mp4"))
+	_, _ = sr.RemoveSegment(storage.SegmentRecord{Camera: "cam1", Path: filepath.Join(sr.baseDir, "seg1.mp4")})
 
 	segs := sr.AllSegments("cam1")
 	if len(segs) != 1 {

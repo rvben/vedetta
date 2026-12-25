@@ -395,7 +395,10 @@ func TestSegmentIndexLegacyReplacementRequiresExplicitPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec = New(cfg, config.EventConfig{}, nil, db, nil, "", "", nil)
-	if res, err := rec.DeleteStorage(req); err != nil || res.Segments != 1 {
+	if res, err := rec.DeleteStorage(req); err != nil || res.Segments != 0 {
 		t.Fatalf("cleanup after explicit pairing: %v, %v", res, err)
+	}
+	if left, err := db.GetAllSegments("cam"); err != nil || len(left) != 0 {
+		t.Fatalf("%d entries left for a file that is gone, error %v", len(left), err)
 	}
 }

@@ -179,7 +179,7 @@ func (r *Recorder) enforceStorageCap() {
 				"camera", seg.Camera,
 				"path", seg.Path,
 			)
-			if err := r.segments.RemoveSegment(seg.Camera, seg.Path); err != nil {
+			if _, err := r.segments.RemoveSegment(seg); err != nil {
 				slog.Error("failed to remove segment", "path", seg.Path, "error", err)
 				if errors.Is(err, errVolumeUnavailable) {
 					return
@@ -268,7 +268,7 @@ func (r *Recorder) cleanSegments() {
 			"path", seg.Path,
 			"age", time.Since(seg.EndTime).Round(time.Hour),
 		)
-		if err := r.segments.RemoveSegment(seg.Camera, seg.Path); err != nil {
+		if _, err := r.segments.RemoveSegment(seg); err != nil {
 			slog.Error("failed to remove segment", "path", seg.Path, "error", err)
 			if errors.Is(err, errVolumeUnavailable) {
 				return

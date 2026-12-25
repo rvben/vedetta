@@ -418,7 +418,7 @@ func TestStartupScanWaitsForRetention(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	err = r.segments.RemoveSegment("porch", expired)
+	_, err = r.segments.RemoveSegment(storage.SegmentRecord{Camera: "porch", Path: expired})
 	r.segmentOpMu.Unlock()
 	if err != nil {
 		t.Fatal(err)

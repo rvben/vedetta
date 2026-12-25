@@ -251,20 +251,65 @@ func (sr *SegmentRecorder) prepareSegmentDir(dir string) error {
 	return root.MkdirAll(rel, 0o755)
 }
 
-func (sr *SegmentRecorder) removeSegmentFile(path string) error {
+// segmentFile returns the file an index entry stands for, relative to root, or
+// "" without one. An entry from a former recording.path is looked for where the
+// scan at startup would relocate it. Files at the former path are left alone.
+func (sr *SegmentRecorder) segmentFile(root *os.Root, seg storage.SegmentRecord) (string, error) {
+	rel, local := recordingRelative(sr.baseDir, seg.Path)
+	if !local {
+		rel = filepath.Join(seg.Camera, "segments", filepath.Base(seg.Path))
+		if !filepath.IsLocal(rel) {
+			return "", nil
+		}
+	}
+	info, err := root.Lstat(rel)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil || local {
+		return rel, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != seg.SizeBytes {
+		return "", nil
+	}
+	indexed, err := sr.db.GetSegmentByPath(filepath.Join(sr.baseDir, rel))
+	if err != nil {
+		return "", err
+	}
+	if indexed != nil {
+		return "", nil // The file has an entry of its own.
+	}
+	return rel, nil
+}
+
+// hasSegmentFile reports whether removeSegmentFile has a file to delete.
+func (sr *SegmentRecorder) hasSegmentFile(seg storage.SegmentRecord) (bool, error) {
 	root, err := sr.openVolume()
 	if err != nil {
-		return fmt.Errorf("%w: %w", errVolumeUnavailable, err)
+		return false, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
 	}
 	defer root.Close()
-	rel, err := filepath.Rel(sr.baseDir, path)
+	rel, err := sr.segmentFile(root, seg)
+	return err == nil && rel != "", err
+}
+
+// removeSegmentFile deletes the file an index entry stands for. removed reports
+// whether a file went.
+func (sr *SegmentRecorder) removeSegmentFile(seg storage.SegmentRecord) (removed bool, err error) {
+	root, err := sr.openVolume()
 	if err != nil {
-		return err
+		return false, fmt.Errorf("%w: %w", errVolumeUnavailable, err)
 	}
-	if err := root.Remove(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	defer root.Close()
+	rel, err := sr.segmentFile(root, seg)
+	if err != nil || rel == "" {
+		return false, err
 	}
-	return nil
+	err = root.Remove(rel)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Directory listings can predate a newly opened segment. Confirm absence

@@ -153,7 +153,7 @@ func TestBrowserAcceptanceServer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = setupDB.Close() })
 	setupDone := make(chan struct{})
-	setup := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Exposure: "lan"}, setupDB, setupPath, setupDone)
+	setup := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Exposure: "lan"}, setupDB, setupPath, filepath.Dir(setupPath), setupDone)
 	setupHTTP := httptest.NewServer(setup.securityHeadersMiddleware(apiBodyLimitMiddleware(setup.mux)))
 	t.Cleanup(setupHTTP.Close)
 	handler := srv.securityHeadersMiddleware(srv.readyMiddleware(authMiddleware(srv, apiBodyLimitMiddleware(srv.mux))))

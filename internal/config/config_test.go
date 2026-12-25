@@ -601,6 +601,88 @@ func TestLoadOrDefaultMissingFile(t *testing.T) {
 	}
 }
 
+// What setup stores must be found again by the start that reads the file setup
+// wrote, whatever folder either start was made from.
+func TestSetupUsesTheFoldersOfTheFileItWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	during, setupMode, err := LoadOrDefault(path)
+	if err != nil || !setupMode {
+		t.Fatalf("setup mode %v, %v", setupMode, err)
+	}
+	if err := WriteInitialConfig(path, filepath.Dir(during.Storage.DBPath), "admin", "hash"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []struct{ name, during, after string }{
+		{"database", during.Storage.DBPath, after.Storage.DBPath},
+		{"recordings", during.Recording.Path, after.Recording.Path},
+		{"snapshots", during.Events.SnapshotPath, after.Events.SnapshotPath},
+	} {
+		if p.during != p.after {
+			t.Errorf("%s: %q during setup, %q afterwards", p.name, p.during, p.after)
+		}
+	}
+}
+
+// Without a config folder it can write to, the server keeps its data in the
+// working directory. The YAML that setup then shows for copying has to name
+// that folder, as its place is not the one of the file.
+func TestSetupWithoutAWritableConfigFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(t *testing.T, dir string)
+	}{
+		{"missing", func(*testing.T, string) {}},
+		{"not writable", func(t *testing.T, dir string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root can write anywhere")
+			}
+			if err := os.Mkdir(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, configDir := t.TempDir(), filepath.Join(t.TempDir(), "config")
+			t.Chdir(data)
+			tc.make(t, configDir)
+			path := filepath.Join(configDir, "config.yml")
+
+			during, setupMode, err := LoadOrDefault(path)
+			if err != nil || !setupMode {
+				t.Fatalf("setup mode %v, %v", setupMode, err)
+			}
+			if want := filepath.Join(data, "vedetta.db"); during.Storage.DBPath != want {
+				t.Fatalf("database %q during setup, want %q", during.Storage.DBPath, want)
+			}
+
+			text, err := GenerateInitialConfigYAML(path, filepath.Dir(during.Storage.DBPath), "admin", "hash")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(configDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(configDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			after, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Storage.DBPath != during.Storage.DBPath || after.Recording.Path != during.Recording.Path || after.Events.SnapshotPath != during.Events.SnapshotPath {
+				t.Errorf("after saving the file: %q, %q, %q", after.Storage.DBPath, after.Recording.Path, after.Events.SnapshotPath)
+			}
+		})
+	}
+}
+
 func TestLoadOrDefaultValidFile(t *testing.T) {
 	path := writeConfig(t, `
 cameras:

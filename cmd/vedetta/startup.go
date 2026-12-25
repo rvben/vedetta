@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/rvben/vedetta/internal/api"
@@ -27,7 +28,7 @@ func runSetupMode(ctx context.Context, cancel context.CancelFunc, cfg *config.Co
 
 	setupDone := make(chan struct{})
 	setupAPI := api.SetupModeAPIConfig(cfg.API)
-	server := api.NewSetupMode(setupAPI, db, configPath, setupDone)
+	server := api.NewSetupMode(setupAPI, db, configPath, filepath.Dir(cfg.Storage.DBPath), setupDone)
 	slog.Info("open the web UI to complete setup", "url", fmt.Sprintf("http://localhost:%d/", setupAPI.Port))
 	go func() {
 		if err := server.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -46,8 +47,9 @@ func runSetupMode(ctx context.Context, cancel context.CancelFunc, cfg *config.Co
 
 	loaded, err := config.Load(configPath)
 	if err != nil {
+		// cfg holds the defaults with the folders already in use.
 		slog.Warn("config not found after setup, using defaults", "error", err)
-		loaded = config.Defaults()
+		loaded = cfg
 	}
 	return loaded, server, true
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -49,8 +50,9 @@ type yamlDetect struct {
 	ScoreThreshold float32 `yaml:"score_threshold"`
 }
 
-// WriteInitialConfig writes a new config.yml with auth credentials and all defaults.
-func WriteInitialConfig(path, username, passwordHash string) error {
+// WriteInitialConfig writes a new config.yml with auth credentials and all
+// defaults. dataDir is the folder that already holds the database.
+func WriteInitialConfig(path, dataDir, username, passwordHash string) error {
 	defer lockConfig(path)()
 
 	if _, err := os.Stat(path); err == nil {
@@ -59,7 +61,7 @@ func WriteInitialConfig(path, username, passwordHash string) error {
 		return fmt.Errorf("checking config: %w", err)
 	}
 
-	content, err := GenerateInitialConfigYAML(username, passwordHash)
+	content, err := GenerateInitialConfigYAML(path, dataDir, username, passwordHash)
 	if err != nil {
 		return fmt.Errorf("generating config: %w", err)
 	}
@@ -67,8 +69,15 @@ func WriteInitialConfig(path, username, passwordHash string) error {
 }
 
 // GenerateInitialConfigYAML returns the YAML string for an initial config with
-// auth credentials and default values. The output is loadable by Load().
-func GenerateInitialConfigYAML(username, passwordHash string) (string, error) {
+// auth credentials and default values. The output is loadable by Load(), and
+// keeps the data in dataDir once it is saved at path.
+func GenerateInitialConfigYAML(path, dataDir, username, passwordHash string) (string, error) {
+	inDataDir := func(name string) string {
+		if sameFolder(dataDir, filepath.Dir(path)) {
+			return "./" + name
+		}
+		return filepath.Join(dataDir, name)
+	}
 	cfg := yamlConfig{
 		Auth: yamlAuth{
 			Users: []AuthUser{
@@ -81,10 +90,10 @@ func GenerateInitialConfigYAML(username, passwordHash string) (string, error) {
 			Exposure: "lan",
 		},
 		Storage: StorageConfig{
-			DBPath: "./vedetta.db",
+			DBPath: inDataDir("vedetta.db"),
 		},
 		Recording: yamlRecording{
-			Path:          "./recordings",
+			Path:          inDataDir("recordings"),
 			Continuous:    true,
 			SegmentLength: "10m",
 			PreCapture:    "5s",
@@ -95,7 +104,7 @@ func GenerateInitialConfigYAML(username, passwordHash string) (string, error) {
 		Events: EventConfig{
 			CooldownSeconds: 30,
 			RetainDays:      90,
-			SnapshotPath:    "./snapshots",
+			SnapshotPath:    inDataDir("snapshots"),
 			SnapshotQuality: 85,
 		},
 		Detect: yamlDetect{
@@ -113,6 +122,12 @@ func GenerateInitialConfigYAML(username, passwordHash string) (string, error) {
 		return "", fmt.Errorf("closing encoder: %w", err)
 	}
 	return buf.String(), nil
+}
+
+func sameFolder(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	return errA == nil && errB == nil && absA == absB
 }
 
 // updateConfigSection reads the config file as a yaml.Node tree, finds or creates

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
@@ -584,7 +585,11 @@ func Defaults() *Config {
 func LoadOrDefault(path string) (*Config, bool, error) {
 	_, err := os.Stat(path)
 	if os.IsNotExist(err) {
-		return Defaults(), true, nil
+		// The file setup writes names these same folders. Everything stored
+		// before the next start would otherwise be left behind.
+		cfg := Defaults()
+		resolvePaths(cfg, setupDataDir(path))
+		return cfg, true, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("checking config file: %w", err)
@@ -594,6 +599,19 @@ func LoadOrDefault(path string) (*Config, bool, error) {
 		return nil, false, err
 	}
 	return cfg, false, nil
+}
+
+// setupDataDir returns the folder a first start keeps its data in: the one of
+// the config file, or the working directory when nothing can be stored there,
+// as in a container whose config folder belongs to another user.
+func setupDataDir(configPath string) string {
+	dir := filepath.Dir(configPath)
+	if unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
+		if wd, err := os.Getwd(); err == nil {
+			return wd
+		}
+	}
+	return dir
 }
 
 func Load(path string) (*Config, error) {

@@ -291,7 +291,7 @@ func TestSetupFlow_EndToEnd(t *testing.T) {
 	defer db.Close()
 
 	setupDone := make(chan struct{})
-	server := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db, configPath, setupDone)
+	server := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db, configPath, filepath.Dir(configPath), setupDone)
 
 	// Start on random port using httptest
 	ts := httptest.NewServer(server.mux)

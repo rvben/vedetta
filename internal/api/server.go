@@ -176,7 +176,8 @@ func New(cfg config.APIConfig, authChecker *auth.Checker, db *storage.DB) *Serve
 
 // NewSetupMode creates a Server that only serves setup/onboarding endpoints.
 // No auth middleware is applied. The setupDone channel is closed when setup completes.
-func NewSetupMode(cfg config.APIConfig, db *storage.DB, configPath string, setupDone chan struct{}) *Server {
+// dataDir is the folder of the database, which the new config file has to name.
+func NewSetupMode(cfg config.APIConfig, db *storage.DB, configPath, dataDir string, setupDone chan struct{}) *Server {
 	cfg = SetupModeAPIConfig(cfg)
 	s := &Server{
 		config:               cfg,
@@ -189,6 +190,7 @@ func NewSetupMode(cfg config.APIConfig, db *storage.DB, configPath string, setup
 	}
 
 	sh := NewSetupHandler(configPath, db, setupDone)
+	sh.dataDir = dataDir
 	s.setupHandler = sh
 
 	// Setup mode has no credentials to check yet, so the one-time code printed

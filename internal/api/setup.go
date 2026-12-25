@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 // SetupHandler serves the onboarding API endpoints used during initial setup.
 type SetupHandler struct {
 	configPath string
+	dataDir    string // holds the database, recordings and snapshots
 	db         *storage.DB
 	setupDone  chan struct{}
 	mu         sync.Mutex
@@ -38,10 +40,12 @@ type SetupHandler struct {
 	code string
 }
 
-// NewSetupHandler creates a handler for the setup/onboarding API.
+// NewSetupHandler creates a handler for the setup/onboarding API. It takes the
+// data to be in the folder of the config file.
 func NewSetupHandler(configPath string, db *storage.DB, setupDone chan struct{}) *SetupHandler {
 	return &SetupHandler{
 		configPath: configPath,
+		dataDir:    filepath.Dir(configPath),
 		db:         db,
 		setupDone:  setupDone,
 		thumbnails: make(map[string][]byte),
@@ -87,9 +91,9 @@ func (h *SetupHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 
 	h.setSessionCookies(w, r, req.Username)
 
-	if err := config.WriteInitialConfig(h.configPath, req.Username, passwordHash); err != nil {
+	if err := config.WriteInitialConfig(h.configPath, h.dataDir, req.Username, passwordHash); err != nil {
 		slog.Warn("config write failed, returning YAML for manual setup", "error", err)
-		yamlContent, genErr := config.GenerateInitialConfigYAML(req.Username, passwordHash)
+		yamlContent, genErr := config.GenerateInitialConfigYAML(h.configPath, h.dataDir, req.Username, passwordHash)
 		if genErr != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate config"})
 			return

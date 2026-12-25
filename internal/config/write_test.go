@@ -11,7 +11,7 @@ func TestWriteInitialConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yml")
 
-	err := WriteInitialConfig(path, "admin", "$2a$10$abc123hashedpassword")
+	err := WriteInitialConfig(path, dir, "admin", "$2a$10$abc123hashedpassword")
 	if err != nil {
 		t.Fatalf("WriteInitialConfig() error: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestAppendCamera(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yml")
 
-	err := WriteInitialConfig(path, "admin", "$2a$10$abc123hashedpassword")
+	err := WriteInitialConfig(path, dir, "admin", "$2a$10$abc123hashedpassword")
 	if err != nil {
 		t.Fatalf("WriteInitialConfig() error: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestAppendCamera_Multiple(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yml")
 
-	err := WriteInitialConfig(path, "admin", "$2a$10$abc123hashedpassword")
+	err := WriteInitialConfig(path, dir, "admin", "$2a$10$abc123hashedpassword")
 	if err != nil {
 		t.Fatalf("WriteInitialConfig() error: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestAppendCamera_Multiple(t *testing.T) {
 }
 
 func TestGenerateInitialConfigYAML(t *testing.T) {
-	yaml, err := GenerateInitialConfigYAML("myuser", "$2a$10$somehash")
+	yaml, err := GenerateInitialConfigYAML("config.yml", ".", "myuser", "$2a$10$somehash")
 	if err != nil {
 		t.Fatalf("GenerateInitialConfigYAML() error: %v", err)
 	}

@@ -18,7 +18,7 @@ import (
 // path, so a test can start a second one over the state the first left behind.
 func setupServerOver(t *testing.T, db *storage.DB, configPath string) (*Server, string) {
 	t.Helper()
-	srv := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db, configPath, make(chan struct{}))
+	srv := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db, configPath, filepath.Dir(configPath), make(chan struct{}))
 	return srv, srv.setupHandler.setupCode()
 }
 

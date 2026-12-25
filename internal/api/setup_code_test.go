@@ -41,9 +41,9 @@ func newSetupModeServer(t *testing.T) (*Server, string) {
 			return media.OpenH264Status{Supported: true, Available: true, Installed: true}, nil
 		},
 	)
-	db := setupTestDB(t)
+	db, dir := setupTestDB(t), t.TempDir()
 	srv := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db,
-		filepath.Join(t.TempDir(), "config.yml"), make(chan struct{}))
+		filepath.Join(dir, "config.yml"), dir, make(chan struct{}))
 	return srv, srv.setupHandler.setupCode()
 }
 

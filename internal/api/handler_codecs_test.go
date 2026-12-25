@@ -263,8 +263,8 @@ func TestSetupModeOpenH264RoutesRequireSetupCode(t *testing.T) {
 		},
 	)
 
-	db := setupTestDB(t)
-	server := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db, t.TempDir()+"/config.yml", make(chan struct{}))
+	db, dir := setupTestDB(t), t.TempDir()
+	server := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db, dir+"/config.yml", dir, make(chan struct{}))
 
 	code := server.setupHandler.setupCode()
 
@@ -288,8 +288,8 @@ func TestSetupModeOpenH264RoutesRequireSetupCode(t *testing.T) {
 }
 
 func TestSetupPageIncludesOpenH264InstallUI(t *testing.T) {
-	db := setupTestDB(t)
-	server := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db, t.TempDir()+"/config.yml", make(chan struct{}))
+	db, dir := setupTestDB(t), t.TempDir()
+	server := NewSetupMode(config.APIConfig{Host: "127.0.0.1", Port: 0}, db, dir+"/config.yml", dir, make(chan struct{}))
 
 	req := httptest.NewRequest(http.MethodGet, "/setup", nil)
 	w := httptest.NewRecorder()

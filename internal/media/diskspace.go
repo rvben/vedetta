@@ -36,12 +36,11 @@ type DiskSpace struct {
 	thresholdTime time.Time
 }
 
-// NewDiskSpace creates a monitor for the filesystem containing path.
+// NewDiskSpace creates a monitor for the filesystem containing path. It does
+// not touch the filesystem, the first query measures it.
 // The default static threshold is 256 MiB; configure with SetThreshold.
 func NewDiskSpace(path string) *DiskSpace {
-	ds := &DiskSpace{path: path, staticFloor: defaultStaticFloor}
-	_ = ds.refresh()
-	return ds
+	return &DiskSpace{path: path, staticFloor: defaultStaticFloor}
 }
 
 // Available returns the bytes available on the filesystem. The value is

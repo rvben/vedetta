@@ -281,9 +281,16 @@ func (sr *SegmentRecorder) volumeMarker() (string, error) {
 	return sr.marker, nil
 }
 
-// Open and verify the same directory handle used for the file operation.
-// A remount between the two cannot redirect a removal to a different disk.
+// openVolume opens the recording drive, or returns an error that WaitForDrive
+// understands when the drive does not answer in time.
 func (sr *SegmentRecorder) openVolume() (*os.Root, error) {
+	return sr.drive.open(sr.openVolumeBlocking)
+}
+
+// openVolumeBlocking waits for as long as the drive takes. Open and verify the
+// same directory handle used for the file operation: a remount between the two
+// cannot redirect a removal to a different disk.
+func (sr *SegmentRecorder) openVolumeBlocking() (*os.Root, error) {
 	marker, err := sr.volumeMarker()
 	if err != nil {
 		return nil, err
@@ -309,16 +316,26 @@ func openMarkedRoot(dir, marker string) (*os.Root, error) {
 }
 
 func (sr *SegmentRecorder) prepareSegmentDir(dir string) error {
-	root, err := sr.openVolume()
-	if err != nil {
-		return err
-	}
-	defer root.Close()
 	rel, err := filepath.Rel(sr.baseDir, dir)
 	if err != nil {
 		return err
 	}
-	return root.MkdirAll(rel, 0o755)
+	root, err := sr.drive.open(func() (*os.Root, error) {
+		root, err := sr.openVolumeBlocking()
+		if err != nil {
+			return nil, err
+		}
+		if err := root.MkdirAll(rel, 0o755); err != nil {
+			root.Close()
+			return nil, err
+		}
+		return root, nil
+	})
+	if err != nil {
+		return err
+	}
+	root.Close()
+	return nil
 }
 
 // segmentFile returns the file an index entry stands for, relative to root, or

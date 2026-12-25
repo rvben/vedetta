@@ -160,6 +160,12 @@ If the marker is missing, segment recording waits and retries. The health
 check reports a pause and segment cleanup preserves the index. Remount the
 original drive or restore the complete directory, including its marker.
 
+A drive that neither answers nor fails does not hold up Vedetta, not even
+at startup. After five seconds it logs `media drive does not answer, going on
+without it`. Live view, detection, notifications and the API keep working,
+and media on that drive cannot be opened. Event pictures go to the local
+reserve. Cameras that were not recording begin once the drive answers.
+
 If the first start cannot open the directory, for example because of its
 permissions, Vedetta pairs with it as soon as it can. This holds only for
 an index without media in that directory.

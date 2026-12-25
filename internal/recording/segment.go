@@ -31,6 +31,7 @@ type Segment struct {
 type SegmentRecorder struct {
 	config    config.RecordingConfig
 	baseDir   string
+	drive     driveGate
 	volumeMu  sync.Mutex
 	marker    string
 	waiting   int // sessions waiting for the recording directory, guarded by mu
@@ -44,10 +45,7 @@ type SegmentRecorder struct {
 	// reattachInterval overrides rtsp.ReattachInterval. Zero means the
 	// production interval; only tests set it.
 	reattachInterval time.Duration
-	// volumeOpenTimeout overrides the constant of that name. Zero means the
-	// production value; only tests set it.
-	volumeOpenTimeout time.Duration
-	sessions          map[string]*recordingSession
+	sessions         map[string]*recordingSession
 }
 
 // recordingSession is the single recording of one camera. Overlapping callers
@@ -66,6 +64,8 @@ type recordingSession struct {
 	stopped bool
 }
 
+// NewSegmentRecorder builds the recorder without touching the disk. The volume
+// is paired when something first opens it.
 func NewSegmentRecorder(cfg config.RecordingConfig, db *storage.DB, hub *rtsp.Hub) *SegmentRecorder {
 	baseDir := cfg.Path
 	if abs, err := filepath.Abs(baseDir); err == nil {
@@ -73,14 +73,13 @@ func NewSegmentRecorder(cfg config.RecordingConfig, db *storage.DB, hub *rtsp.Hu
 	}
 	disk := media.NewDiskSpace(baseDir)
 	disk.SetThreshold(uint64(cfg.MinDiskFreeBytes()), db.GetLargestSegmentSizeSince)
-	marker, err := recordingMarker(baseDir, db)
-	if err != nil {
-		slog.Warn("cannot identify recording root, preserving missing segment entries", "path", baseDir, "error", err)
+	if _, err := recordingVolumeState(baseDir, db); err != nil {
+		slog.Error("cannot read recording drive identity", "path", baseDir, "error", err)
 	}
 	return &SegmentRecorder{
 		config:   cfg,
 		baseDir:  baseDir,
-		marker:   marker,
+		drive:    driveGate{path: baseDir},
 		db:       db,
 		hub:      hub,
 		disk:     disk,
@@ -274,64 +273,38 @@ func (sr *SegmentRecorder) CurrentSegmentPaths() []CurrentSegment {
 	return out
 }
 
-// volumeOpenTimeout is how long the first open of the recording volume may take
-// before the camera counts as paused.
-const volumeOpenTimeout = 5 * time.Second
-
 // ensureSegmentDir creates segDir, retrying on failure until it succeeds or
 // ctx is cancelled. Returns false only if cancelled before success. The camera
-// counts as paused from the first failure, or once the first attempt outlasts
-// volumeOpenTimeout: a disk can block an open indefinitely without failing it.
+// counts as paused from the first failure, which includes a drive that does not
+// answer.
 func (sr *SegmentRecorder) ensureSegmentDir(ctx context.Context, cameraName, segDir string) bool {
 	const retryInterval = 5 * time.Second
-	loggedFailure := false
-
-	var waiting, finished bool // guarded by sr.mu
-	markWaiting := func() (first bool) {
-		sr.mu.Lock()
-		defer sr.mu.Unlock()
-		if waiting || finished {
-			return false
+	paused := false
+	defer func() {
+		if paused {
+			sr.addWaiting(-1)
 		}
-		waiting = true
-		sr.waiting++
-		return true
-	}
-	timeout := volumeOpenTimeout
-	if sr.volumeOpenTimeout > 0 {
-		timeout = sr.volumeOpenTimeout
-	}
-	stalled := time.AfterFunc(timeout, func() {
-		if markWaiting() {
-			slog.Error("recording paused, the recording volume does not answer",
-				"camera", cameraName, "path", segDir, "waited", timeout)
-		}
-	})
-	stopWaiting := func() {
-		stalled.Stop()
-		sr.mu.Lock()
-		defer sr.mu.Unlock()
-		if waiting && !finished {
-			sr.waiting--
-		}
-		finished = true
-	}
-	defer stopWaiting()
-	// A blocked open cannot be cancelled, so this function can outlive the
-	// recording. A camera that was stopped is not paused.
-	defer context.AfterFunc(ctx, stopWaiting)()
+	}()
 
 	for {
-		if err := sr.prepareSegmentDir(segDir); err == nil {
-			if loggedFailure {
+		err := sr.prepareSegmentDir(segDir)
+		if err == nil {
+			if paused {
 				slog.Info("segment directory created, recording resuming", "camera", cameraName)
 			}
 			return true
-		} else if !loggedFailure {
-			markWaiting()
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		if !paused {
+			paused = true
+			sr.addWaiting(1)
 			slog.Error("recording paused, retrying segment directory",
 				"camera", cameraName, "error", err)
-			loggedFailure = true
+		}
+		if WaitForDrive(ctx, err) {
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -339,6 +312,12 @@ func (sr *SegmentRecorder) ensureSegmentDir(ctx context.Context, cameraName, seg
 		case <-time.After(retryInterval):
 		}
 	}
+}
+
+func (sr *SegmentRecorder) addWaiting(n int) {
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	sr.waiting += n
 }
 
 func (sr *SegmentRecorder) recordLoop(ctx context.Context, cameraName, rtspURL, segDir string) {
@@ -386,8 +365,10 @@ func (sr *SegmentRecorder) recordLoop(ctx context.Context, cameraName, rtspURL, 
 			return nil, false
 		}
 		rc.SetPlaybackCache(&sr.playback)
+		// The consumer limits this open itself and keeps recording into the
+		// open file for as long as it takes.
 		rc.SetSegmentDirectory(func() (*os.Root, error) {
-			root, err := sr.openVolume()
+			root, err := sr.openVolumeBlocking()
 			if err != nil {
 				return nil, err
 			}
@@ -538,16 +519,20 @@ func (sr *SegmentRecorder) AllSegments(cameraName string) []Segment {
 	return segments
 }
 
-// ScanExistingSegments reconciles the filesystem with the database for a camera.
-func (sr *SegmentRecorder) ScanExistingSegments(cameraName, segDir string) {
-	slog.Info("scanning existing segments", "camera", cameraName, "dir", segDir)
-
+// ScanExistingSegments reconciles the filesystem with the database for a
+// camera. It returns an error only when it cannot open the recording drive.
+func (sr *SegmentRecorder) ScanExistingSegments(cameraName, segDir string) error {
 	root, err := sr.openVolume()
 	if err != nil {
-		slog.Warn("skipping segment scan", "camera", cameraName, "error", err)
-		return
+		return err
 	}
 	defer root.Close()
+	slog.Info("scanning existing segments", "camera", cameraName, "dir", segDir)
+	sr.scanSegments(root, cameraName, segDir)
+	return nil
+}
+
+func (sr *SegmentRecorder) scanSegments(root *os.Root, cameraName, segDir string) {
 	rel, err := filepath.Rel(sr.baseDir, segDir)
 	if err != nil {
 		slog.Error("invalid segment directory", "dir", segDir, "error", err)

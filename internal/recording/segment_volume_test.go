@@ -150,6 +150,9 @@ func TestSegmentIndexRestartWaitsForMarkedVolume(t *testing.T) {
 	defer cancel()
 	rig := newSessionTestRig(t, ctx)
 	root := rig.sr.baseDir
+	if _, err := rig.sr.volumeMarker(); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(root, root+".offline"); err != nil {
 		t.Fatal(err)
 	}

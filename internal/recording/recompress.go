@@ -114,13 +114,13 @@ func (r *Recompressor) Start(ctx context.Context) {
 		slog.Info("recompression: reset stuck clip failure counters", "clips", reset)
 	}
 
-	// Backfill missing clip sizes once, in bounded batches under the shared
-	// lock, before the worker starts. The largest-first query orders by
-	// clip_size_bytes, so legacy rows at 0 would otherwise lose to any
-	// positive-size candidate until nothing else was eligible.
-	backfilled := r.backfillClipSizes()
-
 	go func() {
+		// Backfill missing clip sizes once, in bounded batches under the shared
+		// lock, before the first scheduled pass. The largest-first query orders
+		// by clip_size_bytes, so legacy rows at 0 would otherwise lose to any
+		// positive-size candidate until nothing else was eligible.
+		backfilled := r.backfillClipSizes()
+
 		interval := r.cfg.Interval
 		if interval <= 0 {
 			interval = 30 * time.Second

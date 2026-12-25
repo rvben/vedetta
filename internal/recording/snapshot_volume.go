@@ -1,14 +1,12 @@
 package recording
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/rvben/vedetta/internal/storage"
@@ -16,13 +14,21 @@ import (
 
 // A primary snapshot directory outside recording.path has its own identity.
 // First use can be lazy, but the event row already contains the intended
-// filename by the time the saver runs. Check for older media at startup.
+// filename by the time the saver runs. Check the index for older media at
+// startup.
 type snapshotVolume struct {
 	dir    string
+	drive  driveGate
 	mu     sync.Mutex
 	marker string
 }
 
+func newSnapshotVolume(dir string) *snapshotVolume {
+	return &snapshotVolume{dir: dir, drive: driveGate{path: dir}}
+}
+
+// initSnapshotVolume lists the snapshot drives from the configuration and the
+// index, without touching a disk.
 func (r *Recorder) initSnapshotVolume() {
 	dirs, err := r.db.SnapshotDirectories()
 	if err != nil {
@@ -36,26 +42,24 @@ func (r *Recorder) initSnapshotVolume() {
 		return
 	}
 	if _, local := recordingRelative(r.segments.baseDir, dir); !local && r.snapshotPath != "" {
-		r.external = &snapshotVolume{dir: dir}
+		r.external = newSnapshotVolume(dir)
 		r.snapshotDrives = append(r.snapshotDrives, r.external)
 	}
 	for _, path := range dirs {
 		if r.external == nil || path != dir {
-			r.snapshotDrives = append(r.snapshotDrives, &snapshotVolume{dir: path})
+			r.snapshotDrives = append(r.snapshotDrives, newSnapshotVolume(path))
 		}
 	}
 	if r.snapshotFallbackPath != "" {
 		if path, err := filepath.Abs(r.snapshotFallbackPath); err == nil {
-			r.reserve = &snapshotVolume{dir: path}
+			r.reserve = newSnapshotVolume(path)
 			r.snapshotDrives = append(r.snapshotDrives, r.reserve)
 		}
 	}
-	root, err := r.openSnapshotDrive(r.external, false)
-	if err != nil {
-		slog.Warn("cannot verify snapshot directory", "path", dir, "error", err)
-	}
-	if root != nil {
-		root.Close()
+	if r.external != nil {
+		if _, err := r.snapshotVolumeState(r.external); err != nil {
+			slog.Error("cannot read snapshot drive identity", "path", dir, "error", err)
+		}
 	}
 }
 
@@ -117,19 +121,28 @@ func (r *Recorder) openSnapshotDrive(v *snapshotVolume, create bool) (*os.Root, 
 		if !r.independentReserve() {
 			return nil, errVolumeUnavailable
 		}
-		return os.OpenRoot(v.dir)
+		return v.drive.open(func() (*os.Root, error) { return os.OpenRoot(v.dir) })
 	}
+	return v.drive.open(func() (*os.Root, error) {
+		marker, err := r.snapshotMarker(v, create)
+		if err != nil || marker == "" {
+			return nil, err
+		}
+		return openMarkedRoot(v.dir, marker)
+	})
+}
+
+// snapshotMarker returns the marker of a paired drive. It is empty for a new
+// directory that nothing has created yet.
+func (r *Recorder) snapshotMarker(v *snapshotVolume, create bool) (string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.marker == "" {
 		if err := r.pairSnapshots(v, create); err != nil {
-			return nil, fmt.Errorf("pair snapshots at %q: %w", v.dir, err)
-		}
-		if v.marker == "" {
-			return nil, nil
+			return "", fmt.Errorf("pair snapshots at %q: %w", v.dir, err)
 		}
 	}
-	return openMarkedRoot(v.dir, v.marker)
+	return v.marker, nil
 }
 
 func (r *Recorder) eventMediaStat(recordings *os.Root, snapshots snapshotRoots, path string) (os.FileInfo, error) {
@@ -164,34 +177,33 @@ func (r *Recorder) indexedMediaPath(recordings *os.Root, snapshots snapshotRoots
 	return nil, path, nil
 }
 
-func (r *Recorder) pairSnapshots(v *snapshotVolume, create bool) error {
+// snapshotVolumeState returns the stored state of a snapshot drive and creates
+// it on first use. It reads only the index. A fresh index may initialize an
+// empty directory even if the first asynchronous save was interrupted. A legacy
+// index always needs proof, including after retention has expired its last
+// sample.
+func (r *Recorder) snapshotVolumeState(v *snapshotVolume) (string, error) {
 	key := storage.SnapshotVolumeKey + v.dir
 	state, found, err := r.db.GetKV(key)
+	if err != nil || found {
+		return state, err
+	}
+	samples, err := r.snapshotSamples(v)
+	if err != nil {
+		return "", err
+	}
+	state = newVolumeState(len(samples) > 0)
+	return state, r.db.SetKV(key, state)
+}
+
+func (r *Recorder) pairSnapshots(v *snapshotVolume, create bool) error {
+	state, err := r.snapshotVolumeState(v)
 	if err != nil {
 		return err
 	}
-	// A fresh index may initialize an empty directory even if the first
-	// asynchronous save was interrupted. A legacy index always needs proof,
-	// including after retention has expired its last sample.
-	var samples []string
-	if !found {
-		samples, err = r.snapshotSamples(v)
-		if err != nil {
-			return err
-		}
-		state = "pending:"
-		if len(samples) == 0 {
-			state = "fresh:"
-		}
-		state += markerPrefix + rand.Text()
-		if err := r.db.SetKV(key, state); err != nil {
-			return err
-		}
-	}
-	marker, fresh := strings.CutPrefix(state, "fresh:")
-	marker, pending := strings.CutPrefix(marker, "pending:")
-	if !strings.HasPrefix(marker, markerPrefix) || filepath.Base(marker) != marker {
-		return errors.New("invalid snapshot volume marker")
+	marker, fresh, pending, err := parseVolumeState(state)
+	if err != nil {
+		return err
 	}
 	if !fresh && !pending {
 		v.marker = marker
@@ -213,7 +225,8 @@ func (r *Recorder) pairSnapshots(v *snapshotVolume, create bool) error {
 	if info, err := root.Lstat(marker); errors.Is(err, os.ErrNotExist) {
 		// During an upgrade every event page can retry pairing. Only read
 		// the index again if this directory might contain a matching JPEG.
-		if pending && found && !emptySnapshotRoot(root) {
+		var samples []string
+		if pending && !emptySnapshotRoot(root) {
 			samples, err = r.snapshotSamples(v)
 			if err != nil {
 				return err
@@ -237,7 +250,7 @@ func (r *Recorder) pairSnapshots(v *snapshotVolume, create bool) error {
 	} else if !info.Mode().IsRegular() {
 		return errors.New("snapshot marker must be a regular file")
 	}
-	if err := r.db.SetKV(key, marker); err != nil {
+	if err := r.db.SetKV(storage.SnapshotVolumeKey+v.dir, marker); err != nil {
 		return err
 	}
 	v.marker = marker

@@ -1,6 +1,16 @@
 package recording
 
-import "github.com/rvben/vedetta/internal/media"
+import (
+	"time"
+
+	"github.com/rvben/vedetta/internal/media"
+)
+
+// StalledDriveErrorForTest is the error of a drive that does not answer until
+// answered is closed.
+func StalledDriveErrorForTest(answered <-chan struct{}) error {
+	return &driveStalledError{path: "/media", retryAt: time.Now().Add(time.Hour), answered: answered}
+}
 
 // LockForTest and UnlockForTest expose segmentOpMu for tests that need
 // to simulate an in-flight storage operation (e.g. asserting 409

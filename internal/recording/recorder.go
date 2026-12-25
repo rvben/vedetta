@@ -121,6 +121,7 @@ type Recorder struct {
 	snapshotDrives       []*snapshotVolume
 	snapshotIndexErr     error
 	exportProcess        func(context.Context, io.Writer, []media.ClipInput) error
+	staleExports         sync.Once
 
 	// segmentOpMu serializes every operation that creates, renames, or
 	// deletes a segment, clip, or snapshot file. Callers that perform
@@ -134,11 +135,17 @@ type Recorder struct {
 	storageCache atomic.Pointer[storageCache]
 }
 
+// New builds the recorder and prepares its drives. A drive that does not answer
+// within driveTimeout does not hold up the rest of the process.
 func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []config.CameraConfig, db *storage.DB, hub *rtsp.Hub, snapshotPath, snapshotFallbackPath string, snapshotSaver *snapshot.Saver) *Recorder {
-	if err := os.MkdirAll(cfg.Path, 0o755); err != nil {
-		slog.Error("failed to create recording directory", "path", cfg.Path, "error", err)
-	}
+	r := newRecorder(cfg, eventCfg, cameras, db, hub, snapshotPath, snapshotFallbackPath, snapshotSaver)
+	r.prepareDrives()
+	return r
+}
 
+// newRecorder builds the recorder from the configuration and the index. It does
+// not touch the recording or snapshot drives.
+func newRecorder(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []config.CameraConfig, db *storage.DB, hub *rtsp.Hub, snapshotPath, snapshotFallbackPath string, snapshotSaver *snapshot.Saver) *Recorder {
 	r := &Recorder{
 		config:               cfg,
 		eventConfig:          eventCfg,
@@ -156,13 +163,46 @@ func New(cfg config.RecordingConfig, eventCfg config.EventConfig, cameras []conf
 	r.segments.playback.OpenFile = r.OpenSegment
 	r.storageCache.Store(&storageCache{})
 	r.initSnapshotVolume()
-	// Discard stale exports only on the paired drive.
-	if root, err := r.segments.openVolume(); err == nil {
-		_ = root.RemoveAll(".exports")
-		root.Close()
-	}
 	r.recompressor = NewRecompressor(cfg.TieredStorage, cameras, r.segments, &r.segmentOpMu)
 	return r
+}
+
+// prepareDrives pairs the drives and tidies up after an earlier process. That
+// goes on in the background for a drive that does not answer, because live view,
+// detection and the API do not need the drive.
+func (r *Recorder) prepareDrives() {
+	root, err := r.segments.drive.open(func() (*os.Root, error) {
+		if err := os.MkdirAll(r.config.Path, 0o755); err != nil {
+			slog.Error("failed to create recording directory", "path", r.config.Path, "error", err)
+		}
+		root, err := r.segments.openVolumeBlocking()
+		if err == nil {
+			r.removeStaleExports(root)
+		}
+		return root, err
+	})
+	if err != nil {
+		slog.Warn("cannot identify recording root, preserving missing segment entries", "path", r.segments.baseDir, "error", err)
+	} else {
+		root.Close()
+	}
+	if r.external == nil {
+		return
+	}
+	root, err = r.openSnapshotDrive(r.external, false)
+	if err != nil {
+		slog.Warn("cannot verify snapshot directory", "path", r.external.dir, "error", err)
+	}
+	if root != nil {
+		root.Close()
+	}
+}
+
+// removeStaleExports discards what an earlier process left behind, once and
+// before this process creates an export of its own. root must be the paired
+// drive.
+func (r *Recorder) removeStaleExports(root *os.Root) {
+	r.staleExports.Do(func() { _ = root.RemoveAll(".exports") })
 }
 
 // Playback shares fragment indexes between the recorder and its readers.
@@ -232,9 +272,18 @@ func (r *Recorder) StartContinuousRecording(ctx context.Context, stoppedCameras 
 				slog.Error("invalid segment scan directory", "camera", name, "error", err)
 				continue
 			}
-			r.segmentOpMu.Lock()
-			r.segments.ScanExistingSegments(name, segDir)
-			r.segmentOpMu.Unlock()
+			scan := func() error {
+				r.segmentOpMu.Lock()
+				defer r.segmentOpMu.Unlock()
+				return r.segments.ScanExistingSegments(name, segDir)
+			}
+			err = scan()
+			for WaitForDrive(ctx, err) {
+				err = scan()
+			}
+			if err != nil {
+				slog.Warn("skipping segment scan", "camera", name, "error", err)
+			}
 		}
 	})
 
@@ -332,7 +381,9 @@ func (r *Recorder) RefreshStats() {
 	stats := StorageStats{Refreshed: true, Segments: usage}
 	cache := r.storageCache.Load()
 	root, disk, err := r.storageVolume()
-	if err != nil {
+	if isDriveStalled(err) {
+		slog.Debug("storage not measured", "error", err)
+	} else if err != nil {
 		slog.Error("failed to read recording volume", "error", err)
 	} else {
 		stats.DiskMeasured = true
@@ -521,6 +572,7 @@ func (r *Recorder) PrepareExport(ctx context.Context, cameraName string, from, t
 	if err != nil {
 		return nil, err
 	}
+	r.removeStaleExports(root)
 	if err := root.MkdirAll(".exports", 0o755); err != nil {
 		return nil, fmt.Errorf("create export dir: %w", err)
 	}

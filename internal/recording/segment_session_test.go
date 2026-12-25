@@ -1,9 +1,12 @@
 package recording
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -115,7 +118,7 @@ func TestCachedStorageBreakdownReportsCurrentPause(t *testing.T) {
 func TestFirstVolumeOpenThatNeverReturnsIsAPause(t *testing.T) {
 	rig := newSessionTestRig(t, t.Context())
 	sr := rig.sr
-	sr.volumeOpenTimeout = 200 * time.Millisecond
+	sr.drive.timeout = 200 * time.Millisecond
 	release := holdVolume(sr)
 	defer release()
 
@@ -144,7 +147,7 @@ func TestFirstVolumeOpenThatNeverReturnsIsAPause(t *testing.T) {
 func TestStoppedCameraIsNotPausedByBlockedOpen(t *testing.T) {
 	rig := newSessionTestRig(t, t.Context())
 	sr := rig.sr
-	sr.volumeOpenTimeout = 50 * time.Millisecond
+	sr.drive.timeout = 50 * time.Millisecond
 	release := holdVolume(sr)
 	defer func() { release(); sr.Wait() }()
 
@@ -164,13 +167,28 @@ func TestStoppedCameraIsNotPausedByBlockedOpen(t *testing.T) {
 		t.Fatal("a stopped camera is still reported as paused")
 	}
 
-	// Stopped before the timeout: the timer must not report it afterwards.
-	sr.volumeOpenTimeout = 300 * time.Millisecond
-	sr.StartRecording(t.Context(), "back", rig.url)
-	sr.StopRecording("back")
-	time.Sleep(600 * time.Millisecond)
-	if sr.AnyPaused() {
-		t.Fatal("a camera stopped before the timeout is reported as paused")
+}
+
+func TestCameraStoppedBeforeTheTimeoutIsNotPaused(t *testing.T) {
+	var logged bytes.Buffer
+	original := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(original) })
+
+	rig := newSessionTestRig(t, t.Context())
+	sr := rig.sr
+	sr.drive.timeout = 200 * time.Millisecond
+	release := holdVolume(sr)
+	defer release()
+
+	sr.StartRecording(t.Context(), "front", rig.url)
+	sr.StopRecording("front")
+	sr.Wait()
+	if !strings.Contains(logged.String(), "media drive does not answer") {
+		t.Fatalf("the camera stopped without waiting for the drive:\n%s", &logged)
+	}
+	if strings.Contains(logged.String(), "recording paused") || sr.AnyPaused() {
+		t.Errorf("a camera stopped before the timeout is reported as paused:\n%s", &logged)
 	}
 }
 

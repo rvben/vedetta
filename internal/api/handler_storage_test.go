@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/storage"
 )
 
@@ -353,4 +355,43 @@ func TestStorageWeeklyBytesWithRecordingGaps(t *testing.T) {
 			t.Errorf("wrong daily totals: %+v", c.Days)
 		}
 	})
+}
+
+// Files removed before a request fails are gone, so the log of deletions has
+// to name them although the caller gets an error.
+func TestStorageDelete_FailureAfterRemovalIsLogged(t *testing.T) {
+	s, db := newTestServer(t)
+	start := time.Now().UTC().AddDate(0, 0, -20)
+	dir := filepath.Join(s.recorder.Path(), "cam-a", "segments")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	segment := filepath.Join(dir, "old.mp4")
+	if err := os.WriteFile(segment, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedSegment(t, db, "cam-a", segment, start, start.Add(time.Minute), 1024)
+	// A directory in the place of a clip makes the removal after it fail.
+	clip := filepath.Join(s.recorder.Path(), "cam-a", "clips", "clip.mp4")
+	if err := os.MkdirAll(filepath.Join(clip, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveEvent(camera.Event{ID: "e1", CameraName: "cam-a", Timestamp: start, EndTime: start.Add(time.Second), ClipPath: clip, ClipAvailable: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := strings.NewReader(`{"target":"all","camera":"cam-a","older_than_days":7}`)
+	w := httptest.NewRecorder()
+	s.PostStorageDelete(w, httptest.NewRequest(http.MethodPost, "/api/storage/delete", body), PostStorageDeleteParams{})
+
+	if w.Code == http.StatusOK {
+		t.Fatalf("status %d, want an error", w.Code)
+	}
+	if _, err := os.Stat(segment); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("segment still on disk, error %v", err)
+	}
+	log, err := db.StorageAudit(10)
+	if err != nil || len(log) != 1 || log[0].Files != 1 {
+		t.Fatalf("deletion log %+v, want one entry for one file, error %v", log, err)
+	}
 }

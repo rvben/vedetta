@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -20,8 +21,8 @@ func (s *Server) GetStorage(w http.ResponseWriter, r *http.Request) {
 }
 
 // PostStorageDelete validates the request, delegates to recorder.DeleteStorage,
-// maps recording-layer errors to HTTP statuses, and writes an audit row on
-// successful non-dry-run deletions.
+// maps recording-layer errors to HTTP statuses, and writes an audit row for
+// what a non-dry-run request removed.
 func (s *Server) PostStorageDelete(w http.ResponseWriter, r *http.Request, params PostStorageDeleteParams) {
 	var req recording.DeleteRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -33,6 +34,16 @@ func (s *Server) PostStorageDelete(w http.ResponseWriter, r *http.Request, param
 	}
 
 	result, err := s.recorder.DeleteStorage(req)
+	// A request can fail after it removed files. What is gone is logged
+	// either way.
+	if result != nil && !req.DryRun {
+		files := result.Segments + result.Clips + result.Snapshots
+		if err == nil || files > 0 {
+			if auditErr := s.recorder.RecordStorageAudit(storageActor(r), req.MarshalScope(), result.Bytes, files); auditErr != nil {
+				slog.Error("failed to log storage deletion", "error", auditErr)
+			}
+		}
+	}
 	if errors.Is(err, recording.ErrStorageBusy) {
 		w.Header().Set("Retry-After", "5")
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "storage busy"})
@@ -51,15 +62,6 @@ func (s *Server) PostStorageDelete(w http.ResponseWriter, r *http.Request, param
 		return
 	}
 
-	if !req.DryRun {
-		actor := storageActor(r)
-		_ = s.recorder.RecordStorageAudit(
-			actor,
-			req.MarshalScope(),
-			result.Bytes,
-			result.Segments+result.Clips+result.Snapshots,
-		)
-	}
 	writeJSON(w, http.StatusOK, result)
 }
 

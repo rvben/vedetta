@@ -303,3 +303,27 @@ func TestTryRunCleanupAsync_SpawnsGoroutine(t *testing.T) {
 		}
 	}
 }
+
+// A request that also covers the segment being recorded is refused. Nothing
+// may be deleted then: the caller is told the request failed.
+func TestDeleteStorage_RefusalDeletesNothing(t *testing.T) {
+	r, db := newTestRecorder(t)
+	now := time.Now().UTC()
+	day := now.Format("2006-01-02")
+	closed := writeDummySegment(t, r.config.Path, "cam-a", now.Truncate(24*time.Hour), 1024)
+	mustSaveSegmentRecord(t, db, "cam-a", closed, now.Truncate(24*time.Hour), 1024)
+	open := writeDummySegment(t, r.config.Path, "cam-a", now.Truncate(24*time.Hour).Add(time.Minute), 512)
+	mustSaveSegmentRecord(t, db, "cam-a", open, now.Truncate(24*time.Hour).Add(time.Minute), 0)
+	r.RegisterFakeOpenConsumer("cam-a", open)
+
+	for _, target := range []DeleteTarget{DeleteSegments, DeleteAll} {
+		_, err := r.DeleteStorage(DeleteRequest{Target: target, Camera: "cam-a", From: day, To: day})
+		var protected *ErrOpenSegmentProtected
+		if !errors.As(err, &protected) {
+			t.Fatalf("target %s: got %v, want ErrOpenSegmentProtected", target, err)
+		}
+		if _, err := os.Stat(closed); err != nil {
+			t.Fatalf("target %s: refused request deleted a recording: %v", target, err)
+		}
+	}
+}

@@ -435,10 +435,9 @@ func filesystem(root *os.Root) (syscall.Statfs_t, error) {
 
 // DeleteStorage implements POST /api/storage/delete. It validates the
 // request, acquires segmentOpMu via TryLock (returns ErrStorageBusy on
-// failure), excludes any currently-open segment by path equality
-// (returns ErrOpenSegmentProtected if the request explicitly targets
-// one), and removes files + DB rows in the same order as RemoveSegment
-// (FS first, then DB).
+// failure), refuses a camera window that holds a currently-open segment
+// before removing anything (ErrOpenSegmentProtected), and removes files + DB
+// rows in the same order as RemoveSegment (FS first, then DB).
 func (r *Recorder) DeleteStorage(req DeleteRequest) (*DeleteResult, error) {
 	if err := validateDeleteRequest(req); err != nil {
 		return nil, err
@@ -450,20 +449,13 @@ func (r *Recorder) DeleteStorage(req DeleteRequest) (*DeleteResult, error) {
 		defer r.segmentOpMu.Unlock()
 	}
 
-	var openPaths map[string]struct{}
-	if r.segments != nil {
-		openPaths = pathSet(r.segments.CurrentSegmentPaths())
-	} else {
-		openPaths = map[string]struct{}{}
-	}
-
 	switch req.Target {
 	case DeleteSegments:
-		return r.deleteSegmentsScoped(req, openPaths)
+		return r.deleteSegmentsScoped(req)
 	case DeleteClips, DeleteAll:
-		return r.deleteEventMedia(req, openPaths)
+		return r.deleteEventMedia(req)
 	case DeleteFreeBytes:
-		return r.deleteFreeBytes(req, openPaths)
+		return r.deleteFreeBytes(req)
 	}
 	return nil, fmt.Errorf("recording: unreachable target %q", req.Target)
 }
@@ -506,6 +498,15 @@ func hasWindow(req DeleteRequest) bool {
 	return req.OlderThanDays > 0 || (req.From != "" && req.To != "")
 }
 
+// openSegmentPaths returns the files being recorded. Read it after the index
+// query it filters: a recording that starts in between is in neither.
+func (r *Recorder) openSegmentPaths() map[string]struct{} {
+	if r.segments == nil {
+		return nil
+	}
+	return pathSet(r.segments.CurrentSegmentPaths())
+}
+
 func pathSet(segs []CurrentSegment) map[string]struct{} {
 	m := make(map[string]struct{}, len(segs))
 	for _, s := range segs {
@@ -514,7 +515,7 @@ func pathSet(segs []CurrentSegment) map[string]struct{} {
 	return m
 }
 
-func (r *Recorder) deleteSegmentsScoped(req DeleteRequest, openPaths map[string]struct{}) (*DeleteResult, error) {
+func (r *Recorder) deleteSegmentsScoped(req DeleteRequest) (*DeleteResult, error) {
 	from, to, err := resolveWindow(req)
 	if err != nil {
 		return nil, err
@@ -524,10 +525,19 @@ func (r *Recorder) deleteSegmentsScoped(req DeleteRequest, openPaths map[string]
 		return nil, err
 	}
 	res := &DeleteResult{Cameras: []string{req.Camera}}
+	openPaths := r.openSegmentPaths()
 	var protected []string
 	for _, s := range segs {
 		if _, isOpen := openPaths[s.Path]; isOpen {
 			protected = append(protected, s.Path)
+		}
+	}
+	// Refuse before the first removal, so a refused request deletes nothing.
+	if len(protected) > 0 && !req.DryRun {
+		return nil, &ErrOpenSegmentProtected{Paths: protected}
+	}
+	for _, s := range segs {
+		if _, isOpen := openPaths[s.Path]; isOpen {
 			continue
 		}
 		if req.DryRun {
@@ -545,9 +555,6 @@ func (r *Recorder) deleteSegmentsScoped(req DeleteRequest, openPaths map[string]
 			res.Segments++
 			res.Bytes += s.SizeBytes
 		}
-	}
-	if len(protected) > 0 && !req.DryRun {
-		return nil, &ErrOpenSegmentProtected{Paths: protected}
 	}
 	return res, nil
 }
@@ -595,7 +602,7 @@ func clearSnapshotRef(db clipRefClearer, eventID string) error {
 	)
 }
 
-func (r *Recorder) deleteEventMedia(req DeleteRequest, openPaths map[string]struct{}) (*DeleteResult, error) {
+func (r *Recorder) deleteEventMedia(req DeleteRequest) (*DeleteResult, error) {
 	events, err := r.fetchEventsForDelete(req)
 	if err != nil {
 		return nil, err
@@ -624,7 +631,7 @@ func (r *Recorder) deleteEventMedia(req DeleteRequest, openPaths map[string]stru
 		}
 	}
 	if req.Target == DeleteAll {
-		res, err = r.deleteSegmentsScoped(req, openPaths)
+		res, err = r.deleteSegmentsScoped(req)
 		if err != nil {
 			return res, err
 		}
@@ -712,12 +719,13 @@ func deleteEventFile(root *os.Root, path string, dryRun bool) (int64, error) {
 	return info.Size(), nil
 }
 
-func (r *Recorder) deleteFreeBytes(req DeleteRequest, openPaths map[string]struct{}) (*DeleteResult, error) {
+func (r *Recorder) deleteFreeBytes(req DeleteRequest) (*DeleteResult, error) {
 	segs, err := r.db.OldestSegmentsUntilBytes(req.FreeBytesTarget)
 	if err != nil {
 		return nil, err
 	}
 	res := &DeleteResult{}
+	openPaths := r.openSegmentPaths()
 	cameras := make(map[string]struct{})
 	for _, s := range segs {
 		if _, isOpen := openPaths[s.Path]; isOpen {

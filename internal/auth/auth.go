@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -724,25 +725,31 @@ func (c *Checker) ClearSessionCookies(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ClientIP returns the address a request came from. Proxies append to
+// X-Forwarded-For, so the entries at the front are whatever the client sent.
+// The address is the last one that is not a trusted proxy.
 func (c *Checker) ClientIP(r *http.Request) string {
-	direct := remoteAddrIP(r.RemoteAddr)
-	if direct == "" {
-		return ""
+	client := remoteAddrIP(r.RemoteAddr)
+	if !c.isTrustedProxy(client) {
+		return client
 	}
-	if c.isTrustedProxy(direct) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first := strings.TrimSpace(strings.Split(xff, ",")[0])
-			if addr, err := netip.ParseAddr(first); err == nil {
-				return addr.String()
-			}
+	forwarded := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+	if strings.TrimSpace(forwarded) == "" {
+		return cmp.Or(remoteAddrIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))), client)
+	}
+	hops := strings.Split(forwarded, ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		// Some proxies add the port, and write IPv6 addresses in brackets.
+		hop := remoteAddrIP(strings.TrimSpace(hops[i]))
+		if hop == "" {
+			break
 		}
-		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
-			if addr, err := netip.ParseAddr(realIP); err == nil {
-				return addr.String()
-			}
+		client = hop
+		if !c.isTrustedProxy(client) {
+			break
 		}
 	}
-	return direct
+	return client
 }
 
 func (c *Checker) RequestIsSecure(r *http.Request) bool {

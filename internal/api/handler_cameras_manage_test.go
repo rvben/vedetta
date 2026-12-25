@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rvben/vedetta/internal/config"
@@ -145,6 +146,94 @@ func TestUpdateCameraManage_AcceptsNewCredentials(t *testing.T) {
 	}
 	if srv.cameraConfigs[0].URL != "rtsp://newuser:newpass@front.lan/stream1" {
 		t.Fatalf("new credentials not applied: %q", srv.cameraConfigs[0].URL)
+	}
+}
+
+// A stored password belongs to the address it was entered for. An edit that
+// points either stream somewhere else without credentials of its own is refused
+// as a whole: nothing changes in memory or in config.yml, and the answer names
+// the field without repeating the secret.
+func TestUpdateCameraManage_RefusesToSendStoredCredentialsElsewhere(t *testing.T) {
+	const mainURL = "rtsp://admin:s3cret@front.lan/stream1"
+	const recordURL = "rtsp://admin:s3cret@front.lan/stream0"
+	const refused = http.StatusBadRequest
+	tests := []struct {
+		name, url, recordURL string
+		status               int
+		field                string
+		wantURL, wantRecord  string
+	}{
+		{name: "both streams elsewhere", url: "rtsp://192.0.2.66/stream1", recordURL: "rtsp://192.0.2.66/stream0", status: refused, field: "RTSP URL"},
+		{name: "only the record stream elsewhere", url: "rtsp://front.lan/stream1", recordURL: "rtsp://192.0.2.66/stream0", status: refused, field: "Record URL"},
+		{name: "other port on the same host", url: "rtsp://front.lan:8554/stream1", recordURL: "rtsp://front.lan/stream0", status: refused, field: "RTSP URL"},
+		{name: "new credentials for one stream only", url: "rtsp://u:p@192.0.2.66/stream1", recordURL: "rtsp://192.0.2.66/stream0", status: refused, field: "Record URL"},
+		{name: "new credentials for both", url: "rtsp://u:p@192.0.2.66/stream1", recordURL: "rtsp://u:p@192.0.2.66/stream0", status: http.StatusOK,
+			wantURL: "rtsp://u:p@192.0.2.66/stream1", wantRecord: "rtsp://u:p@192.0.2.66/stream0"},
+		{name: "camera without a password", url: "rtsp://@192.0.2.66/stream1", recordURL: "", status: http.StatusOK,
+			wantURL: "rtsp://192.0.2.66/stream1", wantRecord: ""},
+		{name: "same address, other paths", url: "rtsp://front.lan/a", recordURL: "rtsp://front.lan:554/b", status: http.StatusOK,
+			wantURL: "rtsp://admin:s3cret@front.lan/a", wantRecord: "rtsp://admin:s3cret@front.lan:554/b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, cfgPath := newTestServerWithCameras(t)
+			enabled := true
+			stored := config.CameraConfig{Name: "front", URL: mainURL, RecordURL: recordURL, Enabled: &enabled}
+			srv.cameraConfigs[0] = stored
+			if err := config.UpdateCamera(cfgPath, 0, stored); err != nil {
+				t.Fatalf("seeding config: %v", err)
+			}
+			before, err := os.ReadFile(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			payload, err := json.Marshal(map[string]any{"name": "renamed", "url": tt.url, "record_url": tt.recordURL, "enabled": true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/cameras/manage/0", bytes.NewReader(payload)))
+			if w.Code != tt.status {
+				t.Fatalf("status = %d, want %d: %s", w.Code, tt.status, w.Body.String())
+			}
+
+			after, err := os.ReadFile(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.status != http.StatusOK {
+				var body struct {
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				if !strings.Contains(body.Error, tt.field) {
+					t.Errorf("error %q does not name the field %q", body.Error, tt.field)
+				}
+				if strings.Contains(body.Error, "s3cret") {
+					t.Errorf("error repeats the stored password: %q", body.Error)
+				}
+				if !bytes.Equal(before, after) {
+					t.Errorf("a refused edit changed config.yml:\n%s", after)
+				}
+				if got := srv.cameraConfigs[0]; got.Name != "front" || got.URL != mainURL || got.RecordURL != recordURL {
+					t.Errorf("a refused edit changed the loaded camera: %+v", got)
+				}
+				if srv.restartRequired {
+					t.Error("a refused edit asks for a restart")
+				}
+				return
+			}
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				t.Fatalf("reloading written config: %v", err)
+			}
+			if got := cfg.Cameras[0]; got.URL != tt.wantURL || got.RecordURL != tt.wantRecord {
+				t.Errorf("written urls = (%q, %q), want (%q, %q)", got.URL, got.RecordURL, tt.wantURL, tt.wantRecord)
+			}
+		})
 	}
 }
 

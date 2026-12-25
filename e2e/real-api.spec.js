@@ -197,6 +197,31 @@ test('recognition and recording settings persist through the real API', async ({
 });
 
 
+test('a stream moved to another address asks for its password again', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/camera?name=seek');
+  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  const url = page.getByLabel('RTSP URL', { exact: true });
+  await expect(url).toHaveValue('rtsp://192.0.2.10/stream2');
+  await expect(page.locator('#cam-set-creds-hint')).toBeVisible();
+
+  await url.fill('rtsp://198.51.100.7/stream2');
+  const answer = page.waitForResponse(response => response.url().endsWith('/api/cameras/manage/0') && response.request().method() === 'PUT');
+  await page.locator('#camera-panel-settings').getByRole('button', { name: 'Save changes', exact: true }).click();
+  expect((await answer).status()).toBe(400);
+  const status = page.locator('#cam-settings-status');
+  await expect(status).toContainText('The RTSP URL has a new address');
+  await expect(status).toBeInViewport();
+  const room = await status.evaluate(node => node.clientWidth / node.parentElement.clientWidth);
+  expect(room, 'the message has room for whole sentences').toBeGreaterThan(0.6);
+  await expect(page.locator('#cam-settings-restart')).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+  await page.reload();
+  await page.getByRole('tab', { name: 'Settings', exact: true }).click();
+  await expect(url).toHaveValue('rtsp://192.0.2.10/stream2');
+});
+
 test('real setup creates the account and completes with no camera hardware', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium-desktop', 'one disposable first-run installation');
   const fixture = await (await page.request.get('/__browser/setup')).json();

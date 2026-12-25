@@ -148,13 +148,20 @@ func (s *Server) UpdateCameraManage(w http.ResponseWriter, r *http.Request) {
 	// and editing a doorbell would drop its doorbell block.
 	//
 	// The UI edits credential-stripped URLs. Re-attach the stored secret when
-	// the operator left the userinfo blank; a URL with fresh userinfo replaces
-	// the credentials instead.
+	// the operator left the userinfo blank and the address is still the one the
+	// secret was entered for; a URL with fresh userinfo replaces the credentials
+	// instead.
 	existing := s.cameraConfigs[index]
 	cam := existing
 	cam.Name = name
-	cam.URL = config.MergeURLCredentials(req.URL, existing.URL)
-	cam.RecordURL = config.MergeURLCredentials(req.RecordURL, existing.RecordURL)
+	if cam.URL, err = config.MergeURLCredentials(req.URL, existing.URL); err != nil {
+		writeCredentialsRequired(w, "RTSP URL")
+		return
+	}
+	if cam.RecordURL, err = config.MergeURLCredentials(req.RecordURL, existing.RecordURL); err != nil {
+		writeCredentialsRequired(w, "Record URL")
+		return
+	}
 	cam.Enabled = &req.Enabled
 	cam.Detect = req.Detect
 	cam.Record = req.Record
@@ -190,6 +197,14 @@ func (s *Server) UpdateCameraManage(w http.ResponseWriter, r *http.Request) {
 	s.restartRequired = true
 
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "restart_required": true})
+}
+
+// writeCredentialsRequired refuses an edit that moves a stream to another
+// address without credentials. field is the label the settings form shows.
+func writeCredentialsRequired(w http.ResponseWriter, field string) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": "The " + field + " has a new address, so the stored password is not used for it. " +
+		"Type the username and password again, as in rtsp://user:password@host/path. " +
+		"If this camera needs no password, use rtsp://@host/path."})
 }
 
 func (s *Server) RemoveCameraManage(w http.ResponseWriter, r *http.Request) {

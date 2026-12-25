@@ -64,6 +64,12 @@ Use camera-local, least-privilege viewer credentials where the vendor supports
 them. Keep the configuration file out of source control and restrict its file
 permissions because RTSP URLs commonly contain credentials.
 
+The camera settings page never shows a stored password. Vedetta keeps it while
+the scheme, host and port of the URL stay the same. When a camera gets a new
+address, type the credentials again in every URL that changes, as in
+`rtsp://<user>:<pass>@<camera-host>/<path>`. For a camera without a password, use
+`rtsp://@<camera-host>/<path>`.
+
 ## Common RTSP path patterns
 
 Replace placeholders with values from the camera. Firmware and channel numbers

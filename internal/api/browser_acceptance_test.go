@@ -64,6 +64,12 @@ func TestBrowserAcceptanceServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.SetConfigPath(cfgPath)
+	enabled := true
+	seek := config.CameraConfig{Name: "seek", URL: "rtsp://viewer:stored-secret@192.0.2.10/stream2", RecordURL: "rtsp://viewer:stored-secret@192.0.2.10/stream1", Enabled: &enabled}
+	if err := config.AppendCamera(cfgPath, seek, ""); err != nil {
+		t.Fatal(err)
+	}
+	srv.cameraConfigs = []config.CameraConfig{seek}
 	recordingConfig := config.Defaults().Recording
 	recordingConfig.Path = dir
 	srv.SetRecordingConfig(recordingConfig)

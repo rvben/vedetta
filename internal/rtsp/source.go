@@ -600,7 +600,7 @@ func (s *Source) connectOnce(ctx context.Context) error {
 	}
 
 	described := time.Since(started)
-	s.extractTracks(desc, res.Body)
+	audioFormat := s.extractTracks(desc, res.Body)
 
 	if err := client.SetupAll(desc.BaseURL, desc.Medias); err != nil {
 		return err
@@ -614,11 +614,14 @@ func (s *Source) connectOnce(ctx context.Context) error {
 	// Register a single RTP handler that dispatches by media type.
 	// OnPacketRTPAny sets one global handler — calling it in a loop
 	// would replace the previous handler on each iteration.
-	client.OnPacketRTPAny(func(medi *description.Media, _ format.Format, pkt *rtp.Packet) {
-		if medi.Type == description.MediaTypeVideo {
+	client.OnPacketRTPAny(func(medi *description.Media, forma format.Format, pkt *rtp.Packet) {
+		switch {
+		case medi.Type == description.MediaTypeVideo:
 			reportVideo.Do(func() { firstVideo <- time.Since(started) })
 			s.fanOutVideo(pkt)
-		} else {
+		case forma == audioFormat:
+			// Cameras also send ONVIF metadata, which is neither, and can
+			// offer a second sound track, even with the same payload type.
 			s.fanOutAudio(pkt)
 		}
 	})
@@ -695,12 +698,15 @@ func aacRTPRate(body []byte, media int, f *format.MPEG4Audio) int {
 	return fallback
 }
 
-func (s *Source) extractTracks(desc *description.Session, body []byte) {
+// extractTracks sets the tracks that consumers are told about. It returns the
+// format of the audio track, or nil without one.
+func (s *Source) extractTracks(desc *description.Session, body []byte) format.Format {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.tracksStale = false
 	s.videoTrack, s.audioTrack = nil, nil
+	var audioFormat format.Format
 	for i, media := range desc.Medias {
 		for _, forma := range media.Formats {
 			switch f := forma.(type) {
@@ -729,6 +735,7 @@ func (s *Source) extractTracks(desc *description.Session, body []byte) {
 						channels = 8
 					}
 				}
+				audioFormat = f
 				s.audioTrack = &TrackInfo{
 					Codec:        "AAC",
 					ClockRate:    f.ClockRate(),
@@ -743,6 +750,7 @@ func (s *Source) extractTracks(desc *description.Session, body []byte) {
 				if !f.MULaw {
 					codec = "PCMA"
 				}
+				audioFormat = f
 				s.audioTrack = &TrackInfo{
 					Codec:        codec,
 					ClockRate:    f.ClockRate(),
@@ -753,6 +761,7 @@ func (s *Source) extractTracks(desc *description.Session, body []byte) {
 		}
 	}
 	s.signalTrackChangeLocked()
+	return audioFormat
 }
 
 func (s *Source) fanOutVideo(pkt *rtp.Packet) {

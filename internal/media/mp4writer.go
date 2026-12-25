@@ -132,7 +132,7 @@ type SegmentWriter struct {
 	deferredAudio         []*fmp4.PartTrack
 	audioSpill            *os.File
 	spilledBytes          int64
-	spillErr              error // a failed copy can leave a partial fragment in the segment
+	spillErr              error // the segment ends in a partial fragment and takes no more
 
 	initWritten       bool
 	seqNum            uint32
@@ -963,9 +963,31 @@ func writeFragment(w io.Writer, part *fmp4.Part) error {
 	return err
 }
 
+// appendWhole appends what write produces, or leaves the segment as it was.
+// Readers walk the file box by box, so a partial fragment would hide every
+// one written after it. A segment that cannot be restored takes no more media.
+func (sw *SegmentWriter) appendWhole(write func() error) error {
+	end, err := sw.f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return fmt.Errorf("locate segment end: %w", err)
+	}
+	if err = write(); err == nil {
+		return nil
+	}
+	undo := sw.f.Truncate(end)
+	if undo == nil {
+		_, undo = sw.f.Seek(end, io.SeekStart)
+	}
+	if undo != nil {
+		sw.spillErr = errors.Join(err, fmt.Errorf("remove partial write: %w", undo))
+		return sw.spillErr
+	}
+	return err
+}
+
 func (sw *SegmentWriter) writePart(tracks []*fmp4.PartTrack) error {
 	part := fmp4.Part{SequenceNumber: sw.seqNum, Tracks: tracks}
-	if err := writeFragment(sw.f, &part); err != nil {
+	if err := sw.appendWhole(func() error { return writeFragment(sw.f, &part) }); err != nil {
 		sw.index = nil
 		return fmt.Errorf("marshal fmp4 GOP: %w", err)
 	}
@@ -1037,8 +1059,7 @@ func (sw *SegmentWriter) writeInit() error {
 		})
 	}
 
-	if err := init.Marshal(sw.f); err != nil {
-		// A retry can follow a partial header that readers will see first.
+	if err := sw.appendWhole(func() error { return init.Marshal(sw.f) }); err != nil {
 		sw.playback = nil
 		return err
 	}

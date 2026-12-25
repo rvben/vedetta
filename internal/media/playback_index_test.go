@@ -114,8 +114,8 @@ func TestPlaybackIndexAfterFailedInit(t *testing.T) {
 	sw.playback = new(HLSCache)
 	sps := sw.videoSPS
 	sw.videoSPS = []byte{0x67}
-	if err := sw.writeInit(); err == nil || fileSize(t, sw.path) == 0 {
-		t.Fatal("expected a partial init before the invalid SPS")
+	if err := sw.writeInit(); err == nil || fileSize(t, sw.path) != 0 {
+		t.Fatal("a failed init must be reported and leave nothing in the file")
 	}
 	sw.videoSPS = sps
 	if err := sw.writeInit(); err != nil {
@@ -125,7 +125,7 @@ func TestPlaybackIndexAfterFailedInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if sw.index != nil {
-		t.Fatal("writer trusted an init following a partial header")
+		t.Fatal("writer kept its index after a failed init")
 	}
 }
 

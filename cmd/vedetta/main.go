@@ -960,6 +960,12 @@ func startOnvifSubscribers(ctx context.Context, cfg *config.Config, mgr *camera.
 	}()
 }
 
+func markZoneSeeded(db *storage.DB, key string) {
+	if err := db.SetKV(key, "1"); err != nil {
+		slog.Error("failed to record a seeded zone", "key", key, "error", err)
+	}
+}
+
 // syncConfigZones inserts zones from config into the database (if not already present)
 // and loads all zones from DB into the corresponding cameras.
 func syncConfigZones(db *storage.DB, cameras []config.CameraConfig, manager *camera.Manager) {
@@ -975,8 +981,19 @@ func syncConfigZones(db *storage.DB, cameras []config.CameraConfig, manager *cam
 				slog.Error("failed to check zone existence", "camera", camCfg.Name, "zone", cfgZone.Name, "error", err)
 				continue
 			}
-			if existing != nil {
-				continue // Don't overwrite zones created/modified via API
+			// A zone is seeded once. After that it belongs to the web UI and the
+			// API, where it can also have been deleted.
+			seededKey := "zone:" + camCfg.Name + ":" + cfgZone.Name + ":seeded"
+			_, seeded, err := db.GetKV(seededKey)
+			if err != nil {
+				slog.Error("failed to check zone seeding", "camera", camCfg.Name, "zone", cfgZone.Name, "error", err)
+				continue
+			}
+			if existing != nil || seeded {
+				if !seeded {
+					markZoneSeeded(db, seededKey)
+				}
+				continue
 			}
 
 			z := camera.Zone{
@@ -995,6 +1012,7 @@ func syncConfigZones(db *storage.DB, cameras []config.CameraConfig, manager *cam
 			if err := db.SaveZone(z); err != nil {
 				slog.Error("failed to save config zone", "camera", camCfg.Name, "zone", cfgZone.Name, "error", err)
 			} else {
+				markZoneSeeded(db, seededKey)
 				slog.Info("synced zone from config", "camera", camCfg.Name, "zone", cfgZone.Name)
 			}
 		}

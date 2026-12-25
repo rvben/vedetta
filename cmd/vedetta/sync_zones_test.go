@@ -54,3 +54,34 @@ func TestSyncConfigZones_SeedsEnterDelay(t *testing.T) {
 		t.Errorf("running camera has %d zones, want 2", len(cam.Zones()))
 	}
 }
+
+// The example configuration promises that a zone is seeded once. A zone with
+// face recognition that someone deleted must not switch that on again.
+func TestSyncConfigZones_DeletedZoneStaysDeleted(t *testing.T) {
+	db, err := storage.New(filepath.Join(t.TempDir(), "vedetta.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	cams := []config.CameraConfig{{Name: "front_door", URL: "rtsp://192.0.2.10/stream", Zones: []config.Zone{
+		{Name: "path", Points: [][]float64{{0, 0.75}, {0.62, 0.75}, {0.62, 1}, {0, 1}}, FaceRecognition: true},
+	}}}
+	start := func() {
+		manager := &camera.Manager{}
+		manager.RegisterForTest(camera.NewTestCamera("front_door"))
+		syncConfigZones(db, cams, manager)
+	}
+
+	start()
+	zone, err := db.GetZone("front_door", "path")
+	if err != nil || zone == nil {
+		t.Fatalf("zone after the first start: %v, %v", zone, err)
+	}
+	if err := db.DeleteZone("front_door", "path"); err != nil {
+		t.Fatal(err)
+	}
+	start()
+	if zone, err = db.GetZone("front_door", "path"); err != nil || zone != nil {
+		t.Errorf("deleted zone after the next start: %+v, %v", zone, err)
+	}
+}

@@ -3124,7 +3124,7 @@ function scrubTimeline(e, commit) {
 
   var rect = track.getBoundingClientRect();
   var pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-  playhead.style.left = (pct * 100) + '%';
+  playhead.style.setProperty('--at', (pct * 100) + '%');
   playhead.style.display = '';
 
   if (!commit) return; // live drag preview only; commit on pointerup/tap
@@ -3159,7 +3159,7 @@ function commitSeekToSecond(sec) {
   setSeekAria(r.sec);
   var playhead = el('timeline-playhead');
   if (playhead && TLW.isSecInView(timelineWin, r.sec)) {
-    playhead.style.left = (TLW.secToPctRaw(timelineWin, r.sec) * 100) + '%';
+    playhead.style.setProperty('--at', (TLW.secToPctRaw(timelineWin, r.sec) * 100) + '%');
     playhead.style.display = '';
   }
   setMinimapPlayhead(r.sec, true);
@@ -3260,7 +3260,7 @@ function updatePlayheadToNow() {
   }
   var sec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
   if (TLW.isSecInView(timelineWin, sec)) {
-    playhead.style.left = (TLW.secToPctRaw(timelineWin, sec) * 100) + '%';
+    playhead.style.setProperty('--at', (TLW.secToPctRaw(timelineWin, sec) * 100) + '%');
     playhead.style.display = '';
   } else {
     playhead.style.display = 'none';
@@ -3924,7 +3924,7 @@ function updatePlayheadForPlayback(currentTime) {
     new Date(playbackStartTime.getTime() + currentTime * 1000);
   var sec = wallTime.getHours() * 3600 + wallTime.getMinutes() * 60 + wallTime.getSeconds();
   if (TLW.isSecInView(timelineWin, sec)) {
-    playhead.style.left = (TLW.secToPctRaw(timelineWin, sec) * 100) + '%';
+    playhead.style.setProperty('--at', (TLW.secToPctRaw(timelineWin, sec) * 100) + '%');
     playhead.style.display = '';
   } else {
     playhead.style.display = 'none';
@@ -6952,7 +6952,7 @@ function startPlayheadAnimation() {
     var nowMarker = el('timeline-now-marker');
     if (nowMarker) {
       if (playbackMode && isToday && TLW.isSecInView(timelineWin, nowSec)) {
-        nowMarker.style.left = (TLW.secToPctRaw(timelineWin, nowSec) * 100) + '%';
+        nowMarker.style.setProperty('--at', (TLW.secToPctRaw(timelineWin, nowSec) * 100) + '%');
         nowMarker.style.display = '';
       } else {
         nowMarker.style.display = 'none';
@@ -6963,7 +6963,7 @@ function startPlayheadAnimation() {
       var playhead = el('timeline-playhead');
       if (playhead && isToday) {
         if (TLW.isSecInView(timelineWin, nowSec)) {
-          playhead.style.left = (TLW.secToPctRaw(timelineWin, nowSec) * 100) + '%';
+          playhead.style.setProperty('--at', (TLW.secToPctRaw(timelineWin, nowSec) * 100) + '%');
           playhead.style.display = '';
         } else {
           playhead.style.display = 'none';

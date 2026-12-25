@@ -341,3 +341,39 @@ test('timeline prefetches one adjacent preview and consumes it on the next step'
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect(requests).toHaveLength(2);
 });
+
+test('the live playhead stays whole at both ends of the day', async ({ page }) => {
+  const playhead = () => page.evaluate(() => {
+    const track = document.getElementById('timeline-track');
+    const line = document.getElementById('timeline-playhead');
+    const edge = track.getBoundingClientRect();
+    const { left, width, height } = line.getBoundingClientRect();
+    const dot = parseFloat(getComputedStyle(line, '::before').width);
+    const middle = left + width / 2 - edge.left;
+    return {
+      visible: height > 0,
+      before: middle - dot / 2,
+      after: edge.width - middle - dot / 2,
+      share: (left - edge.left) / edge.width,
+      hidden: track.scrollWidth - track.clientWidth,
+    };
+  });
+  for (const time of ['00:00:05', '12:00:00', '23:59:30']) {
+    await page.clock.setFixedTime(new Date(`2026-08-12T${time}`));
+    await page.goto('/camera?name=test');
+    await expect.poll(async () => (await playhead()).visible, { message: time }).toBe(true);
+    // The page draws the live playhead on every frame once the camera is known.
+    await expect(page.locator('#timeline-labels span').first()).toBeVisible();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const at = await playhead();
+    expect(at.before, `${time}: room before the dot`).toBeGreaterThanOrEqual(-0.5);
+    expect(at.after, `${time}: room after the dot`).toBeGreaterThanOrEqual(-0.5);
+    expect(at.hidden, `${time}: content cut off`).toBeLessThanOrEqual(0);
+    // A narrow track follows live with five minutes of three hours ahead.
+    if (time === '12:00:00') {
+      const wide = await page.evaluate(() => TimelineWindow.isWideTimeline(
+        document.getElementById('timeline-track').offsetWidth, matchMedia('(pointer: fine)').matches));
+      expect(at.share).toBeCloseTo(wide ? 0.5 : 1 - 300 / 10800, 2);
+    }
+  }
+});

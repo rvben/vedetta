@@ -2720,10 +2720,12 @@ body.activity-surface input[type="search"] {
 }
 
 
-/* Playhead */
+/* Playhead. Scripts set --at to its place in time; near either end of the track
+   it stops where its 10px dot still fits, like the thumb of a range input. */
 .timeline-playhead {
   position: absolute;
   top: 0;
+  left: clamp(4px, var(--at), calc(100% - 6px));
   width: 2px;
   height: 100%;
   background: var(--cyan);
@@ -2746,6 +2748,7 @@ body.activity-surface input[type="search"] {
 .timeline-now-marker {
   position: absolute;
   top: 0;
+  left: clamp(0px, var(--at), calc(100% - 2px));
   width: 2px;
   height: 100%;
   background: rgba(255, 255, 255, 0.4);

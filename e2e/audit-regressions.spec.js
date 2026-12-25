@@ -142,3 +142,22 @@ test('names announced on the network are shown as text', async ({ page }) => {
   await expect(page.locator('#mqtt-host')).toHaveValue('192.0.2.5');
   await expect(page.locator('#mqtt-port')).toHaveValue('1884');
 });
+
+test('setup records the full stream and watches the small one', async ({ page }) => {
+  const main = 'rtsp://192.0.2.7/main', sub = 'rtsp://192.0.2.7/sub';
+  const replies = {
+    '/api/setup/status': { status: 'setup', admin_configured: true, setup_code_valid: true },
+    '/api/setup/codecs/openh264': { available: true },
+    '/api/discover': { cameras: [{ ip: '192.0.2.7', name: 'Porch' }] },
+    '/api/discover/probe': { results: [{ ip: '192.0.2.7', status: 'ok', streams: [{ url: main, resolution: 'main' }, { url: sub, resolution: 'sub' }] }] },
+  };
+  for (const [path, json] of Object.entries(replies)) await page.route('**' + path, route => route.fulfill({ json }));
+  const added = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/cameras');
+  await page.goto('/setup');
+  await page.locator('#cam-username').fill('viewer');
+  await page.locator('#cam-password').fill('secret');
+  await page.locator('#test-creds').click();
+  await expect(page.locator('.camera-probe-status.ok')).toBeVisible();
+  await page.locator('#add-cameras').click();
+  expect((await added).postDataJSON().cameras).toEqual([{ name: 'Porch', url: sub, record_url: main }]);
+});

@@ -1222,12 +1222,11 @@
           var recordUrl = '';
 
           if (result && result.streams && result.streams.length > 0) {
-            streamUrl = result.streams[0].url || '';
-            if (result.streams.length > 1) {
-              recordUrl = result.streams[result.streams.length - 1].url || '';
-            } else {
-              recordUrl = streamUrl;
-            }
+            // Watching for motion uses the small stream, recording the full one.
+            var mainStream = result.streams.filter(function(s) { return s.resolution === 'main'; })[0] || result.streams[0];
+            var subStream = result.streams.filter(function(s) { return s.resolution === 'sub'; })[0] || mainStream;
+            streamUrl = subStream.url || '';
+            recordUrl = mainStream.url || '';
           }
 
           selected.push({ name: name, url: streamUrl, record_url: recordUrl });

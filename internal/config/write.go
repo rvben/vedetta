@@ -15,6 +15,10 @@ import (
 // the correction is obvious and belongs in the response.
 var ErrDuplicateCameraName = errors.New("camera name already in use")
 
+// ErrCameraChanged reports an edit addressed to a camera that is no longer at
+// its position in the file. Applying it would change a different camera.
+var ErrCameraChanged = errors.New("camera configuration changed, reload before saving")
+
 // yamlConfig mirrors Config but uses string durations for human-readable YAML output.
 // time.Duration fields marshal as nanoseconds by default, so this struct ensures
 // durations like "10m" and "5s" appear in the generated YAML.
@@ -454,9 +458,21 @@ func writeDocToFile(path string, doc *yaml.Node) error {
 	return writeConfigFile(path, buf.Bytes(), mode)
 }
 
-// UpdateCamera replaces the camera entry at the given index in the cameras
-// sequence with the provided CameraConfig.
-func UpdateCamera(path string, index int, cam CameraConfig) error {
+// namedCamera returns the entry at index if it is still the camera called name.
+func namedCamera(cameras *yaml.Node, index int, name string) (*yaml.Node, error) {
+	if index < 0 || index >= len(cameras.Content) {
+		return nil, fmt.Errorf("%w: camera index %d out of range (have %d cameras)", ErrCameraChanged, index, len(cameras.Content))
+	}
+	entry := cameras.Content[index]
+	if current := findMappingValue(entry, "name"); current == nil || !sameCameraName(current.Value, name) {
+		return nil, fmt.Errorf("%w: camera %d is not %q", ErrCameraChanged, index, name)
+	}
+	return entry, nil
+}
+
+// UpdateCamera replaces the camera called name at the given index in the
+// cameras sequence with the provided CameraConfig.
+func UpdateCamera(path string, index int, name string, cam CameraConfig) error {
 	if err := ValidateCameraName(cam.Name); err != nil {
 		return fmt.Errorf("invalid camera name: %w", err)
 	}
@@ -482,8 +498,8 @@ func UpdateCamera(path string, index int, cam CameraConfig) error {
 	if camerasSeq == nil || camerasSeq.Kind != yaml.SequenceNode {
 		return fmt.Errorf("cameras section not found")
 	}
-	if index < 0 || index >= len(camerasSeq.Content) {
-		return fmt.Errorf("camera index %d out of range (have %d cameras)", index, len(camerasSeq.Content))
+	if _, err := namedCamera(camerasSeq, index, name); err != nil {
+		return err
 	}
 
 	// A rename must obey the same uniqueness rule Load enforces, or the write
@@ -511,9 +527,9 @@ func UpdateCamera(path string, index int, cam CameraConfig) error {
 	return writeDocToFile(path, &doc)
 }
 
-// RemoveCamera removes the camera entry at the given index from the cameras
-// sequence, shifting subsequent entries down.
-func RemoveCamera(path string, index int) error {
+// RemoveCamera removes the camera called name at the given index from the
+// cameras sequence, shifting subsequent entries down.
+func RemoveCamera(path string, index int, name string) error {
 	defer lockConfig(path)()
 
 	data, err := os.ReadFile(path)
@@ -532,8 +548,8 @@ func RemoveCamera(path string, index int) error {
 	if camerasSeq == nil || camerasSeq.Kind != yaml.SequenceNode {
 		return fmt.Errorf("cameras section not found")
 	}
-	if index < 0 || index >= len(camerasSeq.Content) {
-		return fmt.Errorf("camera index %d out of range (have %d cameras)", index, len(camerasSeq.Content))
+	if _, err := namedCamera(camerasSeq, index, name); err != nil {
+		return err
 	}
 	camerasSeq.Content = append(camerasSeq.Content[:index], camerasSeq.Content[index+1:]...)
 	return writeDocToFile(path, &doc)

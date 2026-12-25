@@ -180,7 +180,7 @@ func TestUpdateCameraManage_RefusesToSendStoredCredentialsElsewhere(t *testing.T
 			enabled := true
 			stored := config.CameraConfig{Name: "front", URL: mainURL, RecordURL: recordURL, Enabled: &enabled}
 			srv.cameraConfigs[0] = stored
-			if err := config.UpdateCamera(cfgPath, 0, stored); err != nil {
+			if err := config.UpdateCamera(cfgPath, 0, "front", stored); err != nil {
 				t.Fatalf("seeding config: %v", err)
 			}
 			before, err := os.ReadFile(cfgPath)
@@ -257,7 +257,7 @@ func TestUpdateCameraManage_PreservesFieldsTheFormDoesNotEdit(t *testing.T) {
 		Zones:         []config.Zone{{Name: "driveway", Points: [][]float64{{0, 0}, {1, 0}, {1, 1}}}},
 	}
 	srv.cameraConfigs[0] = stored
-	if err := config.UpdateCamera(cfgPath, 0, stored); err != nil {
+	if err := config.UpdateCamera(cfgPath, 0, "front", stored); err != nil {
 		t.Fatalf("seeding config: %v", err)
 	}
 
@@ -458,7 +458,7 @@ func TestCrySettingsPersistValidateAndPreserveUneditedFields(t *testing.T) {
 		t.Fatal("legacy edit dropped crying settings")
 	}
 	// An external edit must not make a stale form overwrite another camera.
-	if err := config.RemoveCamera(path, 0); err != nil {
+	if err := config.RemoveCamera(path, 0, "front"); err != nil {
 		t.Fatal(err)
 	}
 	before, _ = os.ReadFile(path)

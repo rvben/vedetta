@@ -83,11 +83,15 @@ type Server struct {
 	recordingConfig      config.RecordingConfig
 	rtspServerConfig     config.RTSPServerConfig
 	webrtcConfig         config.WebRTCConfig
-	restartRequired      bool
 	hlsCache             *media.HLSCache
 	snapshotPath         string
 	ptzClients           map[string]*camera.PTZClient
-	cameraConfigs        []config.CameraConfig
+	// cameraEditMu serializes edits of config.yml with the list below, which
+	// is replaced as a whole under cameraConfigMu.
+	cameraEditMu    sync.Mutex
+	cameraConfigMu  sync.RWMutex
+	cameraConfigs   []config.CameraConfig
+	restartRequired bool
 
 	// srvMu guards httpSrv and closed. Start writes httpSrv after binding;
 	// Shutdown reads it and sets closed. The flag closes a race where Shutdown
@@ -646,7 +650,9 @@ func (s *Server) SetSubsystems(cameras *camera.Manager, recorder *recording.Reco
 		s.objectEmbedder = nil
 	}
 	s.snapshotPath = snapshotPath
+	s.cameraConfigMu.Lock()
 	s.cameraConfigs = cameraConfigs
+	s.cameraConfigMu.Unlock()
 	s.ptzClients = ptzClients
 	s.ready.Store(true)
 	slog.Info("API server ready (all subsystems initialized)")

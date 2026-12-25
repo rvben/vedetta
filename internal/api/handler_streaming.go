@@ -39,7 +39,8 @@ func (s *Server) GetStreamingCapabilities(w http.ResponseWriter, r *http.Request
 		host = h
 	}
 
-	sets := stream.CameraStreamCapabilities(s.cameraConfigs, s.rtspServerConfig, host)
+	cameras, _ := s.configuredCameras()
+	sets := stream.CameraStreamCapabilities(cameras, s.rtspServerConfig, host)
 
 	resp := StreamingCapabilities{
 		AuthRequired: s.auth.Enabled(),

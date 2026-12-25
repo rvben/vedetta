@@ -14,8 +14,9 @@ import (
 )
 
 func (s *Server) doorbellCameras() map[string]bool {
-	doorbellCameras := make(map[string]bool, len(s.cameraConfigs))
-	for _, cfg := range s.cameraConfigs {
+	configured, _ := s.configuredCameras()
+	doorbellCameras := make(map[string]bool, len(configured))
+	for _, cfg := range configured {
 		if cfg.Doorbell.Enabled {
 			doorbellCameras[cfg.Name] = true
 		}

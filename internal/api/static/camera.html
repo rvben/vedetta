@@ -493,6 +493,7 @@
   <script>
     // ─── Camera Settings (per-camera config form) ───
     var camSettingsIndex = -1;
+    var camSettingsName = '';
     var camSettingsLoaded = false;
 
     document.getElementById('camera-tools-toggle').addEventListener('click', function() {
@@ -539,6 +540,7 @@
           return;
         }
         camSettingsIndex = match.index;
+        camSettingsName = match.name;
         camSettingsLoaded = true;
         status.textContent = '';
         document.getElementById('cam-set-name').value = match.name || '';
@@ -577,6 +579,7 @@
     function camSettingsPayload() {
       var intOr = function(id, def) { var v = parseInt(document.getElementById(id).value); return isNaN(v) ? def : v; };
       return {
+        original_name: camSettingsName,
         name: document.getElementById('cam-set-name').value,
         url: document.getElementById('cam-set-url').value,
         record_url: document.getElementById('cam-set-recurl').value,
@@ -611,6 +614,7 @@
           status.textContent = data.error;
           status.style.color = 'var(--danger)';
         } else {
+          camSettingsName = data.name;
           status.textContent = 'Saved';
           status.style.color = 'var(--success)';
           document.getElementById('cam-settings-restart').hidden = false;
@@ -627,7 +631,7 @@
         'Remove camera',
         'Remove this camera from configuration? This cannot be undone.',
         function() {
-          fetch('/api/cameras/manage/' + camSettingsIndex, { method: 'DELETE' })
+          fetch('/api/cameras/manage/' + camSettingsIndex + '?name=' + encodeURIComponent(camSettingsName), { method: 'DELETE' })
             .then(function(r) { return r.json(); })
             .then(function(data) {
               if (data && data.error) {

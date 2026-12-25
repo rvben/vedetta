@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/rvben/vedetta/internal/config"
@@ -28,8 +29,9 @@ func (s *Server) ListCamerasManage(w http.ResponseWriter, _ *http.Request) {
 	if cfg, err := config.Load(s.configPath); err == nil {
 		globalCry = cfg.Cry
 	}
-	entries := make([]cameraEntry, len(s.cameraConfigs))
-	for i, cam := range s.cameraConfigs {
+	cameras, restartRequired := s.configuredCameras()
+	entries := make([]cameraEntry, len(cameras))
+	for i, cam := range cameras {
 		// Never ship RTSP credentials to the browser. Return the
 		// credential-stripped URLs plus a flag so the UI can show that a
 		// secret exists; the server re-attaches it on save.
@@ -50,8 +52,36 @@ func (s *Server) ListCamerasManage(w http.ResponseWriter, _ *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"cameras":          entries,
-		"restart_required": s.restartRequired,
+		"restart_required": restartRequired,
 	})
+}
+
+// configuredCameras returns the cameras as config.yml holds them and whether a
+// restart is needed to apply them. The slice is replaced on every edit and
+// never written to, so callers can read it without a lock.
+func (s *Server) configuredCameras() ([]config.CameraConfig, bool) {
+	s.cameraConfigMu.RLock()
+	defer s.cameraConfigMu.RUnlock()
+	return s.cameraConfigs, s.restartRequired
+}
+
+// saveConfiguredCameras publishes an edit after it reached config.yml. The
+// caller holds cameraEditMu.
+func (s *Server) saveConfiguredCameras(cameras []config.CameraConfig) {
+	s.cameraConfigMu.Lock()
+	defer s.cameraConfigMu.Unlock()
+	s.cameraConfigs = cameras
+	s.restartRequired = true
+}
+
+// writeCameraEditError answers an edit that config.yml did not take.
+func writeCameraEditError(w http.ResponseWriter, err error, action string) {
+	if errors.Is(err, config.ErrDuplicateCameraName) || errors.Is(err, config.ErrCameraChanged) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	slog.Error("failed to "+action, "error", err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to " + action})
 }
 
 func (s *Server) AddCameraManage(w http.ResponseWriter, r *http.Request) {
@@ -90,18 +120,14 @@ func (s *Server) AddCameraManage(w http.ResponseWriter, r *http.Request) {
 		Record:    req.Record,
 	}
 
+	s.cameraEditMu.Lock()
+	defer s.cameraEditMu.Unlock()
+	cameras, _ := s.configuredCameras()
 	if err := config.AppendCamera(s.configPath, cam, ""); err != nil {
-		if errors.Is(err, config.ErrDuplicateCameraName) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-			return
-		}
-		slog.Error("failed to add camera", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save camera"})
+		writeCameraEditError(w, err, "save camera")
 		return
 	}
-
-	s.cameraConfigs = append(s.cameraConfigs, cam)
-	s.restartRequired = true
+	s.saveConfiguredCameras(append(slices.Clone(cameras), cam))
 
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "restart_required": true})
 }
@@ -110,14 +136,11 @@ func (s *Server) UpdateCameraManage(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	defer r.Body.Close()
 
-	indexStr := r.PathValue("index")
-	index, err := strconv.Atoi(indexStr)
-	if err != nil || index < 0 || index >= len(s.cameraConfigs) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
-		return
-	}
-
 	var req struct {
+		// OriginalName is the camera the form was opened for. The list can
+		// have shifted since, and the index then points at another camera.
+		OriginalName string `json:"original_name"`
+
 		Cry       *config.CryCameraConfig   `json:"cry"`
 		Name      string                    `json:"name"`
 		URL       string                    `json:"url"`
@@ -141,6 +164,13 @@ func (s *Server) UpdateCameraManage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.cameraEditMu.Lock()
+	defer s.cameraEditMu.Unlock()
+	cameras, index, ok := s.cameraToEdit(w, r, req.OriginalName)
+	if !ok {
+		return
+	}
+
 	// Start from the stored config and overwrite only what this form edits.
 	// UpdateCamera replaces the camera's whole YAML entry, so every field left
 	// out here is erased from config.yml: renaming a battery camera would drop
@@ -151,9 +181,10 @@ func (s *Server) UpdateCameraManage(w http.ResponseWriter, r *http.Request) {
 	// the operator left the userinfo blank and the address is still the one the
 	// secret was entered for; a URL with fresh userinfo replaces the credentials
 	// instead.
-	existing := s.cameraConfigs[index]
+	existing := cameras[index]
 	cam := existing
 	cam.Name = name
+	var err error
 	if cam.URL, err = config.MergeURLCredentials(req.URL, existing.URL); err != nil {
 		writeCredentialsRequired(w, "RTSP URL")
 		return
@@ -183,20 +214,15 @@ func (s *Server) UpdateCameraManage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := config.UpdateCamera(s.configPath, index, cam); err != nil {
-		if errors.Is(err, config.ErrDuplicateCameraName) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-			return
-		}
-		slog.Error("failed to update camera", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save camera"})
+	if err := config.UpdateCamera(s.configPath, index, existing.Name, cam); err != nil {
+		writeCameraEditError(w, err, "save camera")
 		return
 	}
+	cameras = slices.Clone(cameras)
+	cameras[index] = cam
+	s.saveConfiguredCameras(cameras)
 
-	s.cameraConfigs[index] = cam
-	s.restartRequired = true
-
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "restart_required": true})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "name": cam.Name, "restart_required": true})
 }
 
 // writeCredentialsRequired refuses an edit that moves a stream to another
@@ -208,21 +234,35 @@ func writeCredentialsRequired(w http.ResponseWriter, field string) {
 }
 
 func (s *Server) RemoveCameraManage(w http.ResponseWriter, r *http.Request) {
-	indexStr := r.PathValue("index")
-	index, err := strconv.Atoi(indexStr)
-	if err != nil || index < 0 || index >= len(s.cameraConfigs) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
+	s.cameraEditMu.Lock()
+	defer s.cameraEditMu.Unlock()
+	cameras, index, ok := s.cameraToEdit(w, r, r.URL.Query().Get("name"))
+	if !ok {
 		return
 	}
 
-	if err := config.RemoveCamera(s.configPath, index); err != nil {
-		slog.Error("failed to remove camera", "error", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to remove camera"})
+	if err := config.RemoveCamera(s.configPath, index, cameras[index].Name); err != nil {
+		writeCameraEditError(w, err, "remove camera")
 		return
 	}
-
-	s.cameraConfigs = append(s.cameraConfigs[:index], s.cameraConfigs[index+1:]...)
-	s.restartRequired = true
+	s.saveConfiguredCameras(slices.Delete(slices.Clone(cameras), index, index+1))
 
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "restart_required": true})
+}
+
+// cameraToEdit resolves the index in the request path and answers the request
+// itself when it names no camera, or a different one than the caller opened.
+// The caller holds cameraEditMu.
+func (s *Server) cameraToEdit(w http.ResponseWriter, r *http.Request, name string) ([]config.CameraConfig, int, bool) {
+	cameras, _ := s.configuredCameras()
+	index, err := strconv.Atoi(r.PathValue("index"))
+	if err != nil || index < 0 || index >= len(cameras) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "camera not found"})
+		return nil, 0, false
+	}
+	if name != "" && name != cameras[index].Name {
+		writeCameraEditError(w, config.ErrCameraChanged, "save camera")
+		return nil, 0, false
+	}
+	return cameras, index, true
 }

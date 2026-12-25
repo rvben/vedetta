@@ -308,7 +308,7 @@ func TestUpdateCamera_RoundTrip(t *testing.T) {
 	}
 	cam.URL = "rtsp://new-url"
 	cam.Name = "front_door_renamed"
-	if err := UpdateCamera(path, 0, cam); err != nil {
+	if err := UpdateCamera(path, 0, "front_door", cam); err != nil {
 		t.Fatalf("UpdateCamera error: %v", err)
 	}
 	cfg, err := Load(path)
@@ -334,7 +334,7 @@ func TestRemoveCamera(t *testing.T) {
 			t.Fatalf("AppendCamera %s error: %v", name, err)
 		}
 	}
-	if err := RemoveCamera(path, 1); err != nil {
+	if err := RemoveCamera(path, 1, "cam2"); err != nil {
 		t.Fatalf("RemoveCamera error: %v", err)
 	}
 	cfg, err := Load(path)
@@ -354,7 +354,7 @@ func TestRemoveCamera(t *testing.T) {
 
 func TestRemoveCamera_InvalidIndex(t *testing.T) {
 	path := writeTempConfig(t, testConfigBase)
-	err := RemoveCamera(path, 0) // no cameras in base config
+	err := RemoveCamera(path, 0, "cam1") // no cameras in base config
 	if err == nil {
 		t.Fatal("expected error for out-of-bounds index")
 	}

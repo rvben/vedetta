@@ -143,7 +143,7 @@ func TestUpdateCameraRejectsDuplicateName(t *testing.T) {
     url: rtsp://192.0.2.11/stream
 `)
 
-	err := UpdateCamera(path, 1, CameraConfig{Name: "front_door", URL: "rtsp://192.0.2.11/stream"})
+	err := UpdateCamera(path, 1, "garage", CameraConfig{Name: "front_door", URL: "rtsp://192.0.2.11/stream"})
 	if err == nil {
 		t.Fatal("UpdateCamera() renamed garage onto front_door")
 	}
@@ -175,7 +175,7 @@ func TestUpdateCameraRejectsCaseInsensitiveDuplicateName(t *testing.T) {
     url: rtsp://192.0.2.11/stream
 `)
 
-	if err := UpdateCamera(path, 1, CameraConfig{Name: "Front_Door", URL: "rtsp://192.0.2.11/stream"}); err == nil {
+	if err := UpdateCamera(path, 1, "garage", CameraConfig{Name: "Front_Door", URL: "rtsp://192.0.2.11/stream"}); err == nil {
 		t.Fatal("UpdateCamera() renamed garage onto Front_Door")
 	}
 }
@@ -191,7 +191,7 @@ func TestUpdateCameraAcceptsItsOwnName(t *testing.T) {
     url: rtsp://192.0.2.11/stream
 `)
 
-	if err := UpdateCamera(path, 0, CameraConfig{Name: "front_door", URL: "rtsp://192.0.2.99/stream"}); err != nil {
+	if err := UpdateCamera(path, 0, "front_door", CameraConfig{Name: "front_door", URL: "rtsp://192.0.2.99/stream"}); err != nil {
 		t.Fatalf("UpdateCamera() rejected a camera keeping its own name: %v", err)
 	}
 	cfg, err := Load(path)
@@ -212,7 +212,7 @@ func TestUpdateCameraAcceptsFreeName(t *testing.T) {
     url: rtsp://192.0.2.11/stream
 `)
 
-	if err := UpdateCamera(path, 1, CameraConfig{Name: "driveway", URL: "rtsp://192.0.2.11/stream"}); err != nil {
+	if err := UpdateCamera(path, 1, "garage", CameraConfig{Name: "driveway", URL: "rtsp://192.0.2.11/stream"}); err != nil {
 		t.Fatalf("UpdateCamera() rejected a free name: %v", err)
 	}
 	cfg, err := Load(path)
@@ -232,7 +232,7 @@ func TestUpdateCameraRejectsInvalidName(t *testing.T) {
     url: rtsp://192.0.2.10/stream
 `)
 
-	if err := UpdateCamera(path, 0, CameraConfig{Name: "../escape", URL: "rtsp://192.0.2.10/stream"}); err == nil {
+	if err := UpdateCamera(path, 0, "front_door", CameraConfig{Name: "../escape", URL: "rtsp://192.0.2.10/stream"}); err == nil {
 		t.Fatal("UpdateCamera() accepted a name with a path traversal in it")
 	}
 	if _, err := Load(path); err != nil {

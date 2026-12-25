@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.1](https://github.com/rvben/vedetta/compare/v0.10.0...v0.10.1) - 2026-12-25
+
+### Fixed
+
+- **cameras**: ask for the password again when a stream gets a new address ([9fd73c2](https://github.com/rvben/vedetta/commit/9fd73c25d8299644e01befd6a4b0f56e8a5ffe16))
+
 ## [0.10.0](https://github.com/rvben/vedetta/compare/v0.9.5...v0.10.0) - 2026-12-25
 
 ### Changed

@@ -270,7 +270,7 @@ func (c *Client) PublishPresence(pe camera.PresenceEvent, objectName string) err
 		return err
 	}
 
-	topic := fmt.Sprintf("%s/presence/%s/%s", c.topic, sanitizeName(pe.ZoneName), pe.Label)
+	topic := fmt.Sprintf("%s/presence/%s/%s", c.topic, sanitizeName(pe.ZoneName), sanitizeName(pe.Label))
 	token := c.client.Publish(topic, 1, true, payload)
 	if err := c.waitPublish(token); err != nil {
 		slog.Error("failed to publish presence", "zone", pe.ZoneName, "error", err)
@@ -649,9 +649,10 @@ func (c *Client) Close() {
 	c.client.Disconnect(1000)
 }
 
-// sanitizeName converts a camera name to a safe identifier for MQTT topics.
+// sanitizeName converts a name to a safe identifier for one level of an MQTT
+// topic. "#" and "+" are not allowed in a topic, and a "/" starts a new level.
 func sanitizeName(name string) string {
-	r := strings.NewReplacer(" ", "_", "-", "_", ".", "_")
+	r := strings.NewReplacer(" ", "_", "-", "_", ".", "_", "#", "_", "+", "_", "/", "_")
 	return strings.ToLower(r.Replace(name))
 }
 

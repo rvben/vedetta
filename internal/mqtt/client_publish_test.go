@@ -428,3 +428,38 @@ func TestClientPresenceDiscovery_UnknownMapsToUnavailable(t *testing.T) {
 		t.Errorf("no availability entry maps the presence state topic to online/offline")
 	}
 }
+
+// Home Assistant listens where discovery tells it to.
+func TestPresenceStateGoesWhereDiscoveryPoints(t *testing.T) {
+	c, f := newTestClient()
+	c.publishPresenceSensorDiscovery(ZoneInfo{ZoneName: "Play room", Label: "cell phone"})
+	var discovery struct {
+		StateTopic string `json:"state_topic"`
+	}
+	if err := json.Unmarshal(requireOnePublish(t, f).payload, &discovery); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PublishPresence(camera.PresenceEvent{Type: camera.EventZoneEnter, ZoneName: "Play room", Label: "cell phone"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.calls()[1].topic; got != discovery.StateTopic {
+		t.Errorf("state goes to %q, Home Assistant listens on %q", got, discovery.StateTopic)
+	}
+}
+
+// A broker may end the connection over a topic with a wildcard in it.
+func TestNamesDoNotPutWildcardsInTopics(t *testing.T) {
+	c, f := newTestClient()
+	const name = "Car #2 / van+trailer"
+	c.publishPresenceSensorDiscovery(ZoneInfo{ZoneName: name, Label: "car"})
+	c.publishObjectTriggerDiscovery(ObjectInfo{Name: name, Label: "car"})
+	c.PublishObjectSighting(name, camera.Event{})
+	if err := c.PublishPresence(camera.PresenceEvent{Type: camera.EventZoneEnter, ZoneName: name, Label: "car"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range f.calls() {
+		if strings.ContainsAny(call.topic, "#+") || strings.Count(call.topic, "/") > 3 {
+			t.Errorf("topic %q", call.topic)
+		}
+	}
+}

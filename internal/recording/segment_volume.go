@@ -20,57 +20,110 @@ var errVolumeUnavailable = errors.New("media volume unavailable")
 const volumeKey = "recording.volume"
 const markerPrefix = ".vedetta-volume-"
 
+// parseVolumeState splits a stored volume state into the marker filename and
+// what still has to happen before the volume is paired. A fresh volume pairs
+// with the first directory that opens. A pending one also has to hold a file
+// the index knows.
+func parseVolumeState(state string) (marker string, fresh, pending bool, err error) {
+	marker, fresh = strings.CutPrefix(state, "fresh:")
+	if !fresh {
+		marker, pending = strings.CutPrefix(state, "pending:")
+	}
+	if !strings.HasPrefix(marker, markerPrefix) || filepath.Base(marker) != marker {
+		return "", false, false, errors.New("invalid volume marker")
+	}
+	return marker, fresh, pending, nil
+}
+
+// newVolumeState names a marker for a volume that has none. known tells
+// whether the index refers to files on that volume.
+func newVolumeState(known bool) string {
+	state := "fresh:"
+	if known {
+		state = "pending:"
+	}
+	return state + markerPrefix + rand.Text()
+}
+
+// recordingVolumeState returns the stored state of the recording volume and
+// creates it on first use. It reads only the index, so the answer does not
+// depend on a disk that fails or blocks, and it has to run before this process
+// adds anything to the index.
+func recordingVolumeState(dir string, db *storage.DB) (string, error) {
+	state, found, err := db.GetKV(volumeKey)
+	if err != nil || found {
+		return state, err
+	}
+	known, err := indexHasMedia(dir, db)
+	if err != nil {
+		return "", err
+	}
+	state = newVolumeState(known)
+	return state, db.SetKV(volumeKey, state)
+}
+
+// indexHasMedia reports whether the index holds a recording, or an event file
+// or crop under dir.
+func indexHasMedia(dir string, db *storage.DB) (bool, error) {
+	samples, err := db.RecordingVolumeSamples(0)
+	if err != nil || len(samples) > 0 {
+		return len(samples) > 0, err
+	}
+	for refs, err := range db.EventMediaBatches() {
+		if err != nil {
+			return false, err
+		}
+		for _, ref := range refs {
+			for _, path := range []string{ref.ClipPath, ref.SnapshotPath} {
+				if _, local := recordingRelative(dir, path); local {
+					return true, nil
+				}
+			}
+		}
+	}
+	// A live track can have a saved crop without ever creating an event.
+	paths, err := db.RecognitionCropPaths()
+	if err != nil {
+		return false, err
+	}
+	for _, path := range paths {
+		if _, local := recordingRelative(dir, path); local {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // A mount point can be an ordinary writable directory during startup.
 // Pair a unique filename on the recording volume with the index. Never
 // recreate a known marker when the disk is unavailable.
 func recordingMarker(dir string, db *storage.DB) (string, error) {
-	marker, found, err := db.GetKV(volumeKey)
+	state, err := recordingVolumeState(dir, db)
 	if err != nil {
 		return "", err
 	}
-	if found {
-		var pending bool
-		marker, pending = strings.CutPrefix(marker, "pending:")
-		if !strings.HasPrefix(marker, markerPrefix) || filepath.Base(marker) != marker {
-			return "", errors.New("invalid recording volume marker")
-		}
-		if !pending {
-			return marker, nil
-		}
-	} else {
-		marker = markerPrefix + rand.Text()
-		if err := db.SetKV(volumeKey, "pending:"+marker); err != nil {
-			return "", err
-		}
-	}
-	samples, err := db.RecordingVolumeSamples(0)
+	marker, fresh, pending, err := parseVolumeState(state)
 	if err != nil {
 		return "", err
+	}
+	if !fresh && !pending {
+		return marker, nil
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("expected marker %q: %w", marker, err)
 	}
 	defer root.Close()
 	// A pending marker can also be restored by an operator who has
 	// verified a replacement disk or after a crash during initial pairing.
 	if info, err := root.Lstat(marker); errors.Is(err, os.ErrNotExist) {
-		if len(samples) == 0 {
-			matched, err := matchesEventMedia(root, db, found)
+		if pending {
+			matched, err := matchesIndex(root, db)
 			if err != nil {
 				return "", err
 			}
 			if !matched {
-				return "", fmt.Errorf("no indexed event media matches this volume, expected marker %q", marker)
-			}
-		}
-		for len(samples) > 0 && !containsRecording(root, samples) {
-			samples, err = db.RecordingVolumeSamples(samples[len(samples)-1].ID)
-			if err != nil {
-				return "", err
-			}
-			if len(samples) == 0 {
-				return "", fmt.Errorf("no indexed recording matches this volume, expected marker %q", marker)
+				return "", fmt.Errorf("no indexed recording or event media matches this volume, expected marker %q", marker)
 			}
 		}
 		if err := createVolumeMarker(root, marker); err != nil {
@@ -87,12 +140,32 @@ func recordingMarker(dir string, db *storage.DB) (string, error) {
 	return marker, nil
 }
 
+// matchesIndex looks for a file the index knows. Event media only counts when
+// no recording is indexed.
+func matchesIndex(root *os.Root, db *storage.DB) (bool, error) {
+	samples, err := db.RecordingVolumeSamples(0)
+	if err != nil {
+		return false, err
+	}
+	if len(samples) == 0 {
+		return matchesEventMedia(root, db)
+	}
+	for len(samples) > 0 {
+		if containsRecording(root, samples) {
+			return true, nil
+		}
+		samples, err = db.RecordingVolumeSamples(samples[len(samples)-1].ID)
+		if err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 // Event clips and snapshots can outlive every continuous recording.
-// An empty index may pair immediately. Otherwise require a readable
-// example of the media indexed on this drive, ignoring local reserves.
-func matchesEventMedia(root *os.Root, db *storage.DB, pending bool) (bool, error) {
-	// A pending upgrade still needs evidence if retention has expired
-	// the last row. Old availability flags can reflect an earlier outage.
+// Require a readable example of the media indexed on this drive, ignoring
+// local reserves and availability flags, which can reflect an earlier outage.
+func matchesEventMedia(root *os.Root, db *storage.DB) (bool, error) {
 	hasEventMedia := false
 	for refs, err := range db.EventMediaBatches() {
 		if err != nil {
@@ -117,20 +190,17 @@ func matchesEventMedia(root *os.Root, db *storage.DB, pending bool) (bool, error
 		return false, nil
 	}
 
-	// A live track can have a saved crop without ever creating an event.
+	// A crop is evidence only if no event media is indexed.
 	paths, err := db.RecognitionCropPaths()
 	if err != nil {
 		return false, err
 	}
 	for _, path := range paths {
-		if rel, local := recordingRelative(root.Name(), path); local {
-			if readableJPEG(root, rel) {
-				return true, nil
-			}
-			pending = true
+		if rel, local := recordingRelative(root.Name(), path); local && readableJPEG(root, rel) {
+			return true, nil
 		}
 	}
-	return !pending, nil
+	return false, nil
 }
 
 func readableJPEG(root *os.Root, path string) bool {

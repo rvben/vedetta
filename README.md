@@ -160,6 +160,10 @@ If the marker is missing, segment recording waits and retries. The health
 check reports a pause and segment cleanup preserves the index. Remount the
 original drive or restore the complete directory, including its marker.
 
+If the first start cannot open the directory, for example because of its
+permissions, Vedetta pairs with it as soon as it can. This holds only for
+an index without media in that directory.
+
 On startup with continuous recording enabled, Vedetta scans the marked
 drive for interrupted recordings. If the recorder registered the file,
 Vedetta keeps its original capture time and counts the entire file toward

@@ -19,7 +19,7 @@ var (
 
 func contentSecurityPolicy() string {
 	cspOnce.Do(func() {
-		sources := []string{"'self'", "https://unpkg.com"}
+		sources := []string{"'self'"}
 		sources = append(sources, inlineScriptHashes()...)
 		cspHeader = strings.Join([]string{
 			"default-src 'self'",

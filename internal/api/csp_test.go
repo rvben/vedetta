@@ -21,8 +21,10 @@ func TestContentSecurityPolicy_DisablesInlineScriptAttributes(t *testing.T) {
 	if !strings.Contains(csp, "script-src-attr 'none'") {
 		t.Fatalf("CSP missing script-src-attr restriction: %s", csp)
 	}
-	if !strings.Contains(csp, "https://unpkg.com") {
-		t.Fatalf("CSP missing allowed external HTMX origin: %s", csp)
+	// Every script the pages load is served by Vedetta itself. A public script
+	// host in the policy would let injected markup load any package from it.
+	if strings.Contains(csp, "http:") || strings.Contains(csp, "https:") {
+		t.Fatalf("CSP allows scripts or content from another host: %s", csp)
 	}
 	if !strings.Contains(csp, "'sha256-") {
 		t.Fatalf("CSP missing inline script hashes: %s", csp)

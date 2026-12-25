@@ -576,17 +576,21 @@
         results.innerHTML = '<span class="empty">No brokers found.</span>';
         return;
       }
-      results.innerHTML = brokers.map(function(b) {
-        return '<button type="button" class="btn btn-secondary btn-small" data-host="'+b.host+'" data-port="'+b.port+'">'+b.name+' ('+b.host+':'+b.port+')</button>';
-      }).join('');
-      results.querySelectorAll('button').forEach(function(btn) {
-        btn.addEventListener('click', function() {
-          $('mqtt-host').value = this.dataset.host;
-          $('mqtt-port').value = this.dataset.port;
+      // Any device on the network chooses the names it announces, so they are
+      // shown as text and never parsed as markup.
+      results.replaceChildren.apply(results, brokers.map(function(b) {
+        var choice = document.createElement('button');
+        choice.type = 'button';
+        choice.className = 'btn btn-secondary btn-small';
+        choice.textContent = b.name + ' (' + b.host + ':' + b.port + ')';
+        choice.addEventListener('click', function() {
+          $('mqtt-host').value = b.host;
+          $('mqtt-port').value = b.port;
           $('mqtt-enabled').checked = true;
           markDirty('mqtt-form');
         });
-      });
+        return choice;
+      }));
     }).catch(function() {
       btn.disabled = false;
       btn.classList.remove('btn-loading');

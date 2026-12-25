@@ -129,3 +129,16 @@ test('a recording pause with free space does not report a full disk', async ({ p
   await expect(local).toContainText('Recording paused');
   await expect(local).not.toContainText(/disk full|critically low/i);
 });
+
+test('names announced on the network are shown as text', async ({ page }) => {
+  const name = '<iframe srcdoc="<b>x</b>"></iframe>';
+  await page.route('**/api/settings/mqtt/discover', route => route.fulfill({ json: { brokers: [{ name, host: '192.0.2.5', port: 1884 }] } }));
+  await page.goto('/settings#connections');
+  await page.locator('#mqtt-discover-btn').click();
+  const results = page.locator('#mqtt-discover-results');
+  await expect(results).toContainText(name);
+  await expect(results.locator('iframe')).toHaveCount(0);
+  await results.getByRole('button').click();
+  await expect(page.locator('#mqtt-host')).toHaveValue('192.0.2.5');
+  await expect(page.locator('#mqtt-port')).toHaveValue('1884');
+});

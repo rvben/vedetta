@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Changed
+
+- **detect**: RTMDet-tiny (Apache-2.0) is the default object detection model instead of YOLOv8n (AGPL-3.0). An installation whose configuration names no model downloads it at the first start. It takes about twice as long per frame with the Go engine and 1.5 times through Core ML. Set `detect.model: yolov8n` to keep YOLOv8n, for instance on a slow computer or without an internet connection ([2d2d057](https://github.com/rvben/vedetta/commit/2d2d057d2236e1dc12a8af4e991e858682049f65), [f78867a](https://github.com/rvben/vedetta/commit/f78867a11985d32bc1592cb5942f16555668c330))
+- **faces**: face recognition uses YuNet (MIT) and Intel's face-reidentification-retail-0095 (Apache-2.0) instead of the InsightFace models, whose weights are for non-commercial research only. Stored faces are converted from their saved pictures when face recognition starts. The log names the people who need a new face because no picture is left. Copy the database before you upgrade if you may want to go back, because earlier versions do not recognize converted faces ([details](https://github.com/rvben/vedetta/blob/main/docs/MODELS.md#changing-over-from-the-insightface-models)) ([e04c0f5](https://github.com/rvben/vedetta/commit/e04c0f5725b14a7408c2d3cae4ba427980c16e11), [9bd95a0](https://github.com/rvben/vedetta/commit/9bd95a0b28de7585230af46ecb3daa5050f0e7ad))
+
 ## [0.9.5](https://github.com/rvben/vedetta/compare/v0.9.4...v0.9.5) - 2026-12-24
 
 ### Added

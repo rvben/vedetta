@@ -148,6 +148,9 @@ func updateConfigSection(path, sectionKey string, value any) error {
 	found := false
 	for i := 0; i < len(root.Content)-1; i += 2 {
 		if root.Content[i].Value == sectionKey {
+			if err := inlineAliases(root, root.Content[i+1]); err != nil {
+				return err
+			}
 			root.Content[i+1] = &valueNode
 			found = true
 			break
@@ -196,12 +199,21 @@ func updateConfigSectionFields(path, sectionKey string, value any) error {
 		if section.Kind != yaml.MappingNode {
 			return fmt.Errorf("unexpected YAML structure: %s must be a mapping", sectionKey)
 		}
+		// Another section can share this one whole. It keeps what it had.
+		if section.Anchor != "" {
+			if err := inlineAnchors(root, section, map[*yaml.Node]bool{section: true}); err != nil {
+				return err
+			}
+		}
 		for i := 0; i < len(fields.Content)-1; i += 2 {
 			fieldKey := fields.Content[i]
 			fieldValue := fields.Content[i+1]
 			updated := false
 			for j := 0; j < len(section.Content)-1; j += 2 {
 				if section.Content[j].Value == fieldKey.Value {
+					if err := inlineAliases(root, section.Content[j+1]); err != nil {
+						return err
+					}
 					section.Content[j+1] = fieldValue
 					updated = true
 					break
@@ -364,12 +376,8 @@ func AppendCamera(path string, cam CameraConfig, comment string) error {
 	// enforces so an accepted append cannot produce a file the next start
 	// refuses to read.
 	for _, existing := range camerasSeq.Content {
-		nameNode := findMappingValue(existing, "name")
-		if nameNode == nil {
-			continue
-		}
-		if sameCameraName(nameNode.Value, cam.Name) {
-			return fmt.Errorf("%w: %q is already configured as %q", ErrDuplicateCameraName, cam.Name, nameNode.Value)
+		if current := cameraEntryName(existing); sameCameraName(current, cam.Name) {
+			return fmt.Errorf("%w: %q is already configured as %q", ErrDuplicateCameraName, cam.Name, current)
 		}
 	}
 
@@ -482,13 +490,26 @@ func writeDocToFile(path string, doc *yaml.Node) error {
 	return writeConfigFile(path, buf.Bytes(), mode)
 }
 
+// cameraEntryName returns the name Load gives an entry of the cameras list, also
+// when the name comes from a shared YAML setting. Without a readable name it
+// returns "".
+func cameraEntryName(entry *yaml.Node) string {
+	var camera struct {
+		Name string `yaml:"name"`
+	}
+	if err := entry.Decode(&camera); err != nil {
+		return ""
+	}
+	return camera.Name
+}
+
 // namedCamera returns the entry at index if it is still the camera called name.
 func namedCamera(cameras *yaml.Node, index int, name string) (*yaml.Node, error) {
 	if index < 0 || index >= len(cameras.Content) {
 		return nil, fmt.Errorf("%w: camera index %d out of range (have %d cameras)", ErrCameraChanged, index, len(cameras.Content))
 	}
 	entry := cameras.Content[index]
-	if current := findMappingValue(entry, "name"); current == nil || !sameCameraName(current.Value, name) {
+	if !sameCameraName(cameraEntryName(entry), name) {
 		return nil, fmt.Errorf("%w: camera %d is not %q", ErrCameraChanged, index, name)
 	}
 	return entry, nil
@@ -522,7 +543,8 @@ func UpdateCamera(path string, index int, name string, cam CameraConfig) error {
 	if camerasSeq == nil || camerasSeq.Kind != yaml.SequenceNode {
 		return fmt.Errorf("cameras section not found")
 	}
-	if _, err := namedCamera(camerasSeq, index, name); err != nil {
+	entry, err := namedCamera(camerasSeq, index, name)
+	if err != nil {
 		return err
 	}
 
@@ -534,18 +556,17 @@ func UpdateCamera(path string, index int, name string, cam CameraConfig) error {
 		if i == index {
 			continue
 		}
-		nameNode := findMappingValue(existing, "name")
-		if nameNode == nil {
-			continue
-		}
-		if sameCameraName(nameNode.Value, cam.Name) {
-			return fmt.Errorf("%w: %q is already configured as %q", ErrDuplicateCameraName, cam.Name, nameNode.Value)
+		if current := cameraEntryName(existing); sameCameraName(current, cam.Name) {
+			return fmt.Errorf("%w: %q is already configured as %q", ErrDuplicateCameraName, cam.Name, current)
 		}
 	}
 
 	var camNode yaml.Node
 	if err := camNode.Encode(cam); err != nil {
 		return fmt.Errorf("marshaling camera: %w", err)
+	}
+	if err := inlineAliases(root, entry); err != nil {
+		return err
 	}
 	camerasSeq.Content[index] = &camNode
 	return writeDocToFile(path, &doc)
@@ -572,7 +593,11 @@ func RemoveCamera(path string, index int, name string) error {
 	if camerasSeq == nil || camerasSeq.Kind != yaml.SequenceNode {
 		return fmt.Errorf("cameras section not found")
 	}
-	if _, err := namedCamera(camerasSeq, index, name); err != nil {
+	entry, err := namedCamera(camerasSeq, index, name)
+	if err != nil {
+		return err
+	}
+	if err := inlineAliases(root, entry); err != nil {
 		return err
 	}
 	camerasSeq.Content = append(camerasSeq.Content[:index], camerasSeq.Content[index+1:]...)

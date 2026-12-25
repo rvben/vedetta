@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"math"
 	"os"
 	"sort"
@@ -41,6 +42,9 @@ type DB struct {
 }
 
 func New(path string) (*DB, error) {
+	if err := restrictDatabase(path); err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
 	// PRAGMAs in the DSN are applied to every new connection in the pool.
 	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 	db, err := sql.Open("sqlite", dsn)
@@ -59,6 +63,32 @@ func New(path string) (*DB, error) {
 	}
 
 	return &DB{db: db}, nil
+}
+
+// restrictDatabase keeps other accounts on this machine out of the database,
+// which holds session IDs, password hashes and push addresses. SQLite gives its
+// write-ahead log the mode of the database file.
+func restrictDatabase(path string) error {
+	if path == "" || strings.HasPrefix(path, ":") || strings.HasPrefix(path, "file:") {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		return f.Close()
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Stat(name)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o007 == 0 {
+			continue
+		}
+		if err := os.Chmod(name, info.Mode().Perm()&^0o007); err != nil {
+			slog.Warn("other accounts on this machine can read the database", "path", name, "error", err)
+		}
+	}
+	return nil
 }
 
 func (d *DB) Close() error {

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -218,6 +219,51 @@ func TestHealthDegradedWhileWaitingForRecordingVolume(t *testing.T) {
 	srv.GetMetrics(metrics, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if !strings.Contains(metrics.Body.String(), "\nvedetta_recording_paused 1\n") {
 		t.Error("metrics do not report the paused recording")
+	}
+}
+
+func TestHealthDegradedWhileNextFileIsBlocked(t *testing.T) {
+	withOpenH264APITestHooks(t, func() media.OpenH264Status {
+		return media.OpenH264Status{Available: true, Supported: true}
+	}, nil)
+	srv, _ := newTestServer(t)
+	srv.recorder.RegisterFakeOpenConsumer("garage", "")
+	front := srv.recorder.RegisterFakeOpenConsumer("front", "")
+	for _, tc := range []struct {
+		since   time.Time
+		blocked bool
+		status  string
+	}{
+		{time.Now().Add(-time.Second), false, "ok"}, // a slow disk
+		{time.Now().Add(-time.Minute), true, "degraded"},
+	} {
+		front.SetTestNextFileBlocked(tc.since)
+		w := httptest.NewRecorder()
+		srv.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+		var body struct {
+			Status string
+			Checks struct {
+				Storage struct {
+					NextFileBlocked *bool `json:"next_file_blocked"`
+					RecordingPaused *bool `json:"recording_paused"`
+				}
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		st := body.Checks.Storage
+		if st.NextFileBlocked == nil || st.RecordingPaused == nil {
+			t.Fatalf("health lacks the recording state: %s", w.Body)
+		}
+		if body.Status != tc.status || *st.NextFileBlocked != tc.blocked || *st.RecordingPaused {
+			t.Errorf("blocked since %v: status %s, blocked %v, paused %v", time.Since(tc.since), body.Status, *st.NextFileBlocked, *st.RecordingPaused)
+		}
+		metrics := httptest.NewRecorder()
+		srv.GetMetrics(metrics, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if want := fmt.Sprintf("\nvedetta_recording_next_file_blocked %d\n", boolMetric(tc.blocked)); !strings.Contains(metrics.Body.String(), want) {
+			t.Errorf("metrics lack %q", want)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -236,6 +237,15 @@ func (sr *SegmentRecorder) AnyPaused() bool {
 		}
 	}
 	return false
+}
+
+// AnyNextFileBlocked reports whether a camera records past the end of its
+// segment because the volume does not open the next file. That recording is not
+// paused, but it ends with the open file.
+func (sr *SegmentRecorder) AnyNextFileBlocked() bool {
+	sr.mu.Lock()
+	defer sr.mu.Unlock()
+	return slices.ContainsFunc(sr.consumers, (*media.RecordingConsumer).NextFileBlocked)
 }
 
 // CurrentSegment names an actively-recording segment file.

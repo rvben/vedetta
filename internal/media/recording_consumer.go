@@ -49,6 +49,16 @@ const dropRotateInterval = 5 * time.Second
 // takes over and recording self-heals once I/O succeeds again.
 const segmentWriterCreateTimeout = 5 * time.Second
 
+// segmentSwitchTimeout bounds the creation of the file that replaces an open
+// segment. The queue holds about a second of a main stream, and the open
+// segment can take the footage meanwhile, so the wait has to end before
+// packets are dropped.
+const segmentSwitchTimeout = 500 * time.Millisecond
+
+// errOpenOutstanding is why nothing is opened while an earlier open has not
+// returned.
+var errOpenOutstanding = errors.New("an earlier open on the volume is still outstanding after its timeout (stalled volume)")
+
 // SegmentInfo is passed to the OnSegmentDone callback when a segment is completed.
 type SegmentInfo struct {
 	Camera    string
@@ -137,6 +147,9 @@ type RecordingConsumer struct {
 	// its timeout. Only one may be in flight per consumer.
 	createPending  atomic.Bool
 	createTimedOut bool
+	// blockedSince is when the open segment first could not be replaced, in
+	// unix nanoseconds, or zero. A lock-free copy of overrun.since.
+	blockedSince atomic.Int64
 
 	// droppedPackets counts packets the nonblocking queue could not accept.
 	droppedPackets atomic.Int64
@@ -153,6 +166,14 @@ type RecordingConsumer struct {
 	segPath     string
 	currentPath string // path of the segment currently being written; "" when closed
 	segStart    time.Time
+	// rotateDue is when the open segment has run its length, and rowEnd the
+	// projected end it is registered with.
+	rotateDue time.Time
+	rowEnd    time.Time
+	overrun   segmentOverrun
+	// held is set while nothing is written to the open segment and it stays
+	// open only because no other can be opened. See hold.
+	held bool
 	// videoTS is the RTP timestamp of the last video packet processed, and
 	// haveVideoTS whether there is one.
 	videoTS         uint32
@@ -212,6 +233,14 @@ func NewRecordingConsumer(segDir, camera string, segLen time.Duration, source *r
 // Uses an atomic load to avoid blocking on the processing mutex.
 func (rc *RecordingConsumer) Paused() bool {
 	return rc.pausedAtomic.Load()
+}
+
+// NextFileBlocked reports whether recording goes on in a segment past its end
+// because the volume does not open the next file. A volume that is merely slow
+// is not reported. Safe while the volume is stalled.
+func (rc *RecordingConsumer) NextFileBlocked() bool {
+	since := rc.blockedSince.Load()
+	return since != 0 && time.Since(time.Unix(0, since)) >= overrunReportDelay
 }
 
 // SetSegmentDirectory supplies the verified directory for each new file.
@@ -328,6 +357,9 @@ func (rc *RecordingConsumer) noteDrop() {
 // queued belong to the segment being closed (the rest of its last frame and
 // the audio beside it), so they are written first; left for processLoop they
 // would open a new segment that starts in the middle of a frame.
+//
+// While the volume does not open files the segment stays open, because the
+// camera could not record into another one when it returns.
 func (rc *RecordingConsumer) OnDisconnect() {
 	rc.drainMu.Lock()
 	defer rc.drainMu.Unlock()
@@ -335,7 +367,9 @@ func (rc *RecordingConsumer) OnDisconnect() {
 
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	rc.closeCurrentSegment()
+	if !rc.hold() {
+		rc.closeCurrentSegment()
+	}
 }
 
 // Close finalizes the current segment and stops the processing goroutine.
@@ -440,8 +474,12 @@ func (rc *RecordingConsumer) dispatch(msg rtpMsg) {
 			return
 		}
 	}
+	rc.held = false
 	if rc.discontinuous.Swap(false) {
 		rc.rotateAtDiscontinuity()
+		if rc.paused {
+			return
+		}
 	}
 	if msg.video {
 		if msg.received.IsZero() {
@@ -453,14 +491,16 @@ func (rc *RecordingConsumer) dispatch(msg rtpMsg) {
 	}
 }
 
-// rotateAtDiscontinuity closes the open segment at a packet-drop gap so the
+// rotateAtDiscontinuity replaces the open segment at a packet-drop gap so the
 // file ends at the last frame actually written and the next one starts from a
 // keyframe, rather than splicing post-gap frames onto a reference frame they
 // were not coded against. Two conditions bound it, because the marker is
 // raised once per dropped packet and cleared once per processed packet: a
 // segment holding no media yet has nothing to splice onto and is already where
 // the next one would start, and beyond dropRotateInterval the rotation buys
-// less than the churn it costs. Called with rc.mu held.
+// less than the churn it costs. A segment that cannot be replaced is spliced,
+// since the frames after the gap have nowhere else to go. Called with rc.mu
+// held.
 func (rc *RecordingConsumer) rotateAtDiscontinuity() {
 	if rc.writer == nil || !rc.writer.HasMedia() {
 		return
@@ -469,10 +509,16 @@ func (rc *RecordingConsumer) rotateAtDiscontinuity() {
 		return
 	}
 	rc.lastDropRotate = time.Now()
-	slog.Warn("closing segment at a packet-drop discontinuity",
-		"camera", rc.camera, "path", rc.segPath,
+	path := rc.segPath
+	// An error means that the segment was closed without a successor. The next
+	// video packet tries to open one and handles what it runs into.
+	switched, err := rc.switchSegment(time.Now())
+	msg := "closing segment at a packet-drop discontinuity"
+	if !switched && err == nil {
+		msg = "packet-drop discontinuity, continuing in the open segment"
+	}
+	slog.Warn(msg, "camera", rc.camera, "path", path,
 		"dropped_total", rc.droppedPackets.Load())
-	rc.closeCurrentSegment()
 }
 
 // discardWriterAfterPanic drops the current segment writer after a panic so a
@@ -485,6 +531,7 @@ func (rc *RecordingConsumer) discardWriterAfterPanic() {
 	defer rc.writerDir.Close()
 	_, _ = rc.writer.Close()
 	rc.removeSegment()
+	rc.endOverrun()
 	rc.writer = nil
 	rc.currentPath = ""
 }
@@ -512,8 +559,9 @@ func (rc *RecordingConsumer) removeSegment() {
 // handlePaused checks if disk space has recovered. Called with mu held.
 func (rc *RecordingConsumer) handlePaused() {
 	// A completed late open is an immediate reason to recheck the drive.
-	// While the syscall is blocked, leave the recorder visibly paused.
-	if rc.createTimedOut {
+	// While the syscall is blocked, leave the recorder visibly paused, unless
+	// it held on to a segment that recording can go on in.
+	if rc.createTimedOut && rc.writer == nil {
 		if rc.createPending.Load() {
 			return
 		}
@@ -561,6 +609,9 @@ func (rc *RecordingConsumer) processVideo(pkt *rtp.Packet, received time.Time) {
 			rc.maybeRotate()
 		}
 		rc.videoTS, rc.haveVideoTS = pkt.Timestamp, true
+		if rc.paused {
+			return
+		}
 	}
 	if err := rc.ensureSegment(); err != nil {
 		rc.handleWriteError(err)
@@ -568,44 +619,40 @@ func (rc *RecordingConsumer) processVideo(pkt *rtp.Packet, received time.Time) {
 	}
 
 	err := rc.writer.writeVideoAt(pkt, received)
-	if errors.Is(err, ErrSegmentSplit) {
-		// The writer ended the segment because it has run its length, and
-		// withheld the keyframe it ended on. That keyframe opens the next
-		// file, so the two segments are contiguous and each starts decodable.
-		// The new segment starts when that keyframe arrived, and the carry
-		// brings pkt along.
-		carry := rc.writer.TakeCarry()
-		if rc.closeCurrentSegment() {
-			rc.mediaWritten()
-		}
-		if err := rc.openSegment(carry.Received()); err != nil {
-			rc.handleWriteError(err)
-			return
-		}
-		err = rc.writer.WriteCarry(carry)
-	}
-	if errors.Is(err, ErrTimestampGap) {
-		// The stream stalled (or its clock jumped) mid-segment without an
-		// RTSP disconnect. Close the segment at its honest end and start a
-		// fresh file so wall time and media time stay 1:1 within every
-		// segment; the DB then records the coverage gap instead of papering
-		// over it. The fresh writer takes over the depacketizer, which holds
-		// every packet so far of the first frame after the gap, and waits
-		// for a keyframe as usual. The last frame before the gap may have
-		// failed to reach the old file; that failure is a write error like any
-		// other and is handled once the new segment is open.
-		slog.Warn("video timestamp gap, rotating segment",
-			"camera", rc.camera, "path", rc.segPath)
+	gap := errors.Is(err, ErrTimestampGap)
+	if gap || errors.Is(err, ErrSegmentSplit) {
+		// The writer ended the segment, for one of two reasons. It has run its
+		// length, and the writer withheld the keyframe that opens the next
+		// file, so that the two are contiguous and each starts decodable. Or
+		// the stream stalled (or its clock jumped) without an RTSP disconnect,
+		// and a file that ends there keeps wall time and media time 1:1, so
+		// that the DB records the coverage gap instead of papering over it.
+		// The new segment starts at the frame that follows; the carry brings
+		// the packets of it that were received so far, pkt among them. The last
+		// frame before a gap may have failed to reach the old file. That
+		// failure is a write error like any other and is handled last.
 		writeErr := errorsOtherThan(err, ErrTimestampGap)
-		carry := rc.writer.TakeCarry()
-		if rc.closeCurrentSegment() {
-			rc.mediaWritten()
+		path := rc.segPath
+		old := rc.writer
+		carry := old.TakeCarry()
+		switched, openErr := rc.switchSegment(carry.Received())
+		if gap {
+			msg := "video timestamp gap, rotating segment"
+			if !switched && openErr == nil {
+				msg = "video timestamp gap, continuing in the open segment"
+			}
+			slog.Warn(msg, "camera", rc.camera, "path", path)
 		}
-		if err := rc.openSegment(carry.Received()); err != nil {
-			rc.handleWriteError(err)
+		switch {
+		case openErr != nil:
+			rc.handleWriteError(openErr)
 			return
+		case switched:
+			err = rc.writer.WriteCarry(carry)
+		default:
+			err = old.Resume(carry)
 		}
-		err = errors.Join(writeErr, rc.writer.WriteCarry(carry))
+		err = errors.Join(writeErr, err)
 	}
 	if err != nil {
 		rc.handleWriteError(err)
@@ -655,10 +702,16 @@ func (rc *RecordingConsumer) processAudio(pkt *rtp.Packet) {
 	// A segment is ended where a video frame starts. One that is still open
 	// two grace periods past its length has had no such frame, so the video
 	// has stopped, and audio alone must not keep the file growing. The next
-	// video packet opens a new segment.
-	if time.Since(rc.segStart) >= rc.segLen+2*rc.keyframeGrace {
-		rc.closeCurrentSegment()
-		return
+	// video packet opens a new segment, if the volume opens files.
+	if now := time.Now(); !now.Before(rc.rotateDue) {
+		if rc.nextFileBlocked(now) {
+			rc.runOn(now)
+		} else if now.Sub(rc.rotateDue) >= 2*rc.keyframeGrace && !rc.hold() {
+			rc.closeCurrentSegment()
+		}
+		if rc.writer == nil || rc.paused {
+			return
+		}
 	}
 
 	if err := rc.writer.WriteAudio(pkt); err != nil {
@@ -712,31 +765,186 @@ func (rc *RecordingConsumer) ensureSegment() error {
 // openSegment starts a segment whose first frame arrived at start. Called
 // with mu held and no segment open.
 func (rc *RecordingConsumer) openSegment(start time.Time) error {
+	file, err := rc.createSegmentFile(start, rc.createTimeout)
+	if err != nil {
+		return err
+	}
+	rc.startSegment(file)
+	return nil
+}
+
+// switchSegment replaces the open segment with one whose first frame arrived
+// at start. It opens the new file before it closes the old one: a volume can
+// stop opening files while it still takes writes to those already open, as
+// macOS does to every program while a permission prompt for the volume goes
+// unanswered. The open segment then runs on, or waits for free space with
+// recording paused, and switched is false with a nil error. An error means that
+// recording has stopped: the disk is full, or the directory is gone and the
+// open file with it. Called with mu held and a segment open.
+func (rc *RecordingConsumer) switchSegment(start time.Time) (switched bool, err error) {
+	timeout := min(rc.createTimeout, segmentSwitchTimeout)
+	if rc.createTimedOut {
+		// The previous open did finish, too late. A volume that needs longer
+		// gets it now, at the cost of the packets the queue cannot hold.
+		timeout = rc.createTimeout
+	}
+	file, err := rc.createSegmentFile(start, timeout)
+	if err != nil && !rc.paused && !errors.Is(err, os.ErrNotExist) {
+		rc.openFailed(err)
+		return false, nil
+	}
+	if err == nil {
+		// A panic while the old segment closes would leave the new file on disk
+		// without a row.
+		defer func() {
+			if switched {
+				return
+			}
+			if err := file.discard(); err != nil {
+				slog.Warn("failed to remove unused segment file",
+					"camera", rc.camera, "path", file.path, "error", err)
+			}
+		}()
+	}
+	if rc.paused && rc.hold() {
+		return false, nil
+	}
+	if rc.closeCurrentSegment() {
+		rc.mediaWritten()
+	}
+	if err != nil {
+		return false, err
+	}
+	switched = true
+	rc.startSegment(file)
+	return switched, nil
+}
+
+// openFailed records that the open segment cannot be replaced. A new file is
+// due from here on, also for a segment that was ended before it had run its
+// length. Called with mu held and a segment open.
+func (rc *RecordingConsumer) openFailed(err error) {
+	rc.rotateDue = time.Now()
+	rc.overrun.failed(rc.rotateDue, err)
+	rc.blockedSince.Store(rc.overrun.since.UnixNano())
+}
+
+// hold keeps the open segment open although nothing is written to it for now,
+// and reports true, if the volume does not open files: recording could not go
+// on in another one. The segment is closed when the outstanding open finishes,
+// if nothing was written until then. A volume that refuses to open files at
+// once is no reason to hold, since nothing tells when it stops doing so.
+// Called with mu held.
+func (rc *RecordingConsumer) hold() bool {
+	if rc.writer == nil {
+		return false
+	}
+	err := rc.probeVolume()
+	if err == nil {
+		return false
+	}
+	rc.openFailed(err)
+	rc.held = true
+	return true
+}
+
+// probeVolume returns an error if the volume does not answer in time when the
+// segment directory is opened. Called with mu held.
+func (rc *RecordingConsumer) probeVolume() error {
+	if rc.createPending.Load() {
+		return errOpenOutstanding
+	}
+	rc.createPending.Store(true)
+	const stage = "opening segment directory"
+	timeout := min(rc.createTimeout, segmentSwitchTimeout)
+	openDir := rc.openDir
+	started := time.Now()
+	resultCh := make(chan error, 1)
+	go func() {
+		dir, err := openDir()
+		if err == nil {
+			err = dir.Close()
+		}
+		resultCh <- err
+	}()
+	select {
+	case <-resultCh:
+		rc.createPending.Store(false)
+		return nil
+	case <-time.After(timeout):
+		rc.createTimedOut = true
+		go func() {
+			err := <-resultCh
+			rc.lateOpenFinished(stage, started, time.Since(started), err)
+		}()
+		return fmt.Errorf("volume did not answer within %s while %s", timeout, stage)
+	}
+}
+
+// lateOpenFinished allows the next open after one that outlived its deadline,
+// and closes the segment that was held for want of another.
+func (rc *RecordingConsumer) lateOpenFinished(stage string, started time.Time, elapsed time.Duration, err error) {
+	slog.Info("timed-out recording open finished", "camera", rc.camera,
+		"stage_at_timeout", stage, "open_elapsed", elapsed, "total_elapsed", time.Since(started), "error", err)
+	rc.createPending.Store(false)
+
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if rc.held {
+		rc.closeCurrentSegment()
+	}
+}
+
+// pauseOnLowDisk pauses recording and returns an error if the volume has less
+// free space than the recorder leaves. Called with mu held.
+func (rc *RecordingConsumer) pauseOnLowDisk() error {
+	avail := rc.disk.Available()
+	threshold := rc.disk.MinRequired()
+	if avail >= threshold {
+		return nil
+	}
+	if time.Since(rc.lastDiskWarning) > time.Minute {
+		slog.Warn("recording paused, insufficient disk space",
+			"camera", rc.camera,
+			"available_mb", avail/(1024*1024),
+			"required_mb", threshold/(1024*1024),
+		)
+		rc.lastDiskWarning = time.Now()
+	}
+	rc.paused = true
+	rc.pausedAtomic.Store(true)
+	rc.pausedSince = time.Now()
+	return fmt.Errorf("insufficient disk space: %d MB available", avail/(1024*1024))
+}
+
+// segmentFile is a new file that nothing has been recorded to.
+type segmentFile struct {
+	path   string
+	start  time.Time
+	dir    *os.Root
+	writer *SegmentWriter
+}
+
+// discard closes and removes the file.
+func (f segmentFile) discard() error {
+	_, err := f.writer.Close()
+	return errors.Join(err, f.dir.Remove(filepath.Base(f.path)), f.dir.Close())
+}
+
+// createSegmentFile creates the file of a segment whose first frame arrived at
+// start, and gives up after timeout. Called with mu held.
+func (rc *RecordingConsumer) createSegmentFile(start time.Time, timeout time.Duration) (segmentFile, error) {
 	// Bound outstanding work even when a filesystem call never returns.
 	if rc.createPending.Load() {
-		return fmt.Errorf("segment writer creation still outstanding after %s (stalled volume)", rc.createTimeout)
+		return segmentFile{}, errOpenOutstanding
 	}
 	rc.createTimedOut = false
 
 	// Check disk space before creating a new segment
-	avail := rc.disk.Available()
-	threshold := rc.disk.MinRequired()
-	if avail < threshold {
-		if time.Since(rc.lastDiskWarning) > time.Minute {
-			slog.Warn("recording paused, insufficient disk space",
-				"camera", rc.camera,
-				"available_mb", avail/(1024*1024),
-				"required_mb", threshold/(1024*1024),
-			)
-			rc.lastDiskWarning = time.Now()
-		}
-		rc.paused = true
-		rc.pausedAtomic.Store(true)
-		rc.pausedSince = time.Now()
-		return fmt.Errorf("insufficient disk space: %d MB available", avail/(1024*1024))
+	if err := rc.pauseOnLowDisk(); err != nil {
+		return segmentFile{}, err
 	}
 
-	rc.segStart = start
 	// Filenames have second resolution; a gap rotation can open the next
 	// segment within the same second, which would silently truncate the file
 	// just closed. Suffix same-second names with a counter (no Stat: a probe
@@ -750,14 +958,13 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 		rc.lastSegBase = base
 		rc.segDupCount = 0
 	}
-	rc.segPath = filepath.Join(rc.segDir, base+".mp4")
+	path := filepath.Join(rc.segDir, base+".mp4")
 
 	type writerResult struct {
 		dir *os.Root
 		w   *SegmentWriter
 		err error
 	}
-	path := rc.segPath
 	resultCh := make(chan writerResult, 1)
 	rc.createPending.Store(true)
 	// A writer can open long after attachment, across a reconnect or a
@@ -789,16 +996,10 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 	case res := <-resultCh:
 		rc.createPending.Store(false)
 		if res.err != nil {
-			return fmt.Errorf("create segment writer: %w", res.err)
+			return segmentFile{}, fmt.Errorf("create segment writer: %w", res.err)
 		}
-		rc.writerDir = res.dir
-		rc.writer = res.w
-		rc.writer.playback = rc.playback
-		rc.writer.onVideoFlush = func(start, end time.Time) {
-			rc.written.Store(&SegmentInfo{Camera: rc.camera, Path: path, StartTime: start, EndTime: end})
-		}
-		rc.updateAudioError()
-	case <-time.After(rc.createTimeout):
+		return segmentFile{path: path, start: start, dir: res.dir, writer: res.w}, nil
+	case <-time.After(timeout):
 		rc.createTimedOut = true
 		stage := "opening segment directory"
 		if directoryOpened.Load() {
@@ -807,36 +1008,93 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 		// The deadline does not cancel filesystem calls. Keep the pending
 		// flag set until a late writer has closed and released its path.
 		go func() {
-			defer rc.createPending.Store(false)
 			res := <-resultCh
 			elapsed := time.Since(started)
-			if res.err == nil && res.w != nil {
-				_, closeErr := res.w.Close()
-				res.err = errors.Join(closeErr, res.dir.Remove(filepath.Base(path)), res.dir.Close())
+			if res.err == nil {
+				res.err = segmentFile{path: path, dir: res.dir, writer: res.w}.discard()
 			}
-			slog.Info("timed-out recording open finished", "camera", rc.camera,
-				"stage_at_timeout", stage, "open_elapsed", elapsed, "total_elapsed", time.Since(started), "error", res.err)
+			rc.lateOpenFinished(stage, started, elapsed, res.err)
 		}()
-		return fmt.Errorf("segment writer creation timed out after %s while %s", rc.createTimeout, stage)
+		return segmentFile{}, fmt.Errorf("segment writer creation timed out after %s while %s", timeout, stage)
 	}
-	rc.currentPath = rc.segPath
+}
+
+// startSegment makes file the open segment. Called with mu held and no segment
+// open.
+func (rc *RecordingConsumer) startSegment(file segmentFile) {
+	rc.writerDir = file.dir
+	rc.writer = file.writer
+	rc.writer.playback = rc.playback
+	rc.writer.onVideoFlush = func(start, end time.Time) {
+		rc.written.Store(&SegmentInfo{Camera: rc.camera, Path: file.path, StartTime: start, EndTime: end})
+	}
+	rc.updateAudioError()
+	rc.segPath, rc.currentPath = file.path, file.path
+	rc.segStart = file.start
+	rc.rotateDue = file.start.Add(rc.segLen)
 
 	slog.Debug("started new segment", "camera", rc.camera, "path", rc.segPath)
 
 	// Register segment in DB immediately so it's queryable before rotation.
 	// The projected end is the latest the segment can run: its length plus the
 	// wait for a keyframe. closeCurrentSegment replaces it with actual values.
+	rc.registerOpenSegment(rc.rotateDue.Add(rc.keyframeGrace))
+}
+
+// registerOpenSegment registers the open segment with a projected end. Called
+// with mu held.
+func (rc *RecordingConsumer) registerOpenSegment(end time.Time) {
+	rc.rowEnd = end
 	if rc.onSegment != nil {
 		rc.onSegment(SegmentInfo{
 			Camera:    rc.camera,
 			Path:      rc.segPath,
 			StartTime: rc.segStart,
-			EndTime:   rc.segStart.Add(rc.segLen + rc.keyframeGrace),
+			EndTime:   end,
 			SizeBytes: 0,
 		})
 	}
+}
 
-	return nil
+// nextFileBlocked reports whether the open segment has to run on: the last
+// attempt to replace it failed, and it is too early for another. Called with
+// mu held.
+func (rc *RecordingConsumer) nextFileBlocked(now time.Time) bool {
+	return rc.overrun.ongoing() && (rc.createPending.Load() || now.Before(rc.overrun.retryAt))
+}
+
+// runOn postpones the end of the open segment while the next file cannot be
+// opened. The segment stays registered beyond the present, so footage of the
+// last minutes can be found, and it leaves the free space that every segment
+// leaves: recording pauses when that is reached, and goes on in the same file
+// if the space returns before the volume does. Called with mu held.
+func (rc *RecordingConsumer) runOn(now time.Time) {
+	rc.rotateDue = now
+	if rc.pauseOnLowDisk() != nil {
+		if !rc.hold() && rc.closeCurrentSegment() {
+			rc.mediaWritten()
+		}
+		return
+	}
+	if now.Add(rc.keyframeGrace).After(rc.rowEnd) {
+		rc.registerOpenSegment(now.Add(rc.segLen + rc.keyframeGrace))
+	}
+	if rc.overrun.report(now) {
+		slog.Warn("cannot open the next segment file, recording continues in the current one",
+			"camera", rc.camera, "path", rc.segPath, "error", rc.overrun.err,
+			"blocked_for", now.Sub(rc.overrun.since).Round(time.Second))
+	}
+}
+
+// endOverrun records that the segment that ran on is no longer open. Called
+// with mu held.
+func (rc *RecordingConsumer) endOverrun() {
+	rc.held = false
+	rc.blockedSince.Store(0)
+	if lasted, reported := rc.overrun.end(time.Now()); reported {
+		slog.Info("closed the segment that ran on",
+			"camera", rc.camera, "path", rc.segPath, "blocked_for", lasted.Round(time.Second))
+	}
 }
 
 // maybeRotate ends a segment that has run its length. A new file can only
@@ -846,13 +1104,19 @@ func (rc *RecordingConsumer) openSegment(start time.Time) error {
 // rotationKeyframeGrace is split at its next frame instead. A writer that
 // cannot split is closed here, and so is one that was asked to and has not
 // completed a frame in a second grace period: its video no longer decodes,
-// and audio alone would keep the file growing.
+// and audio alone would keep the file growing. While the volume does not open
+// files the segment runs on instead, and is not split for nothing.
 func (rc *RecordingConsumer) maybeRotate() {
 	if rc.writer == nil {
 		return
 	}
-	over := time.Since(rc.segStart) - rc.segLen
+	now := time.Now()
+	over := now.Sub(rc.rotateDue)
 	if over < 0 {
+		return
+	}
+	if rc.nextFileBlocked(now) {
+		rc.runOn(now)
 		return
 	}
 	switch {
@@ -865,7 +1129,9 @@ func (rc *RecordingConsumer) maybeRotate() {
 			return
 		}
 	}
-	rc.closeCurrentSegment()
+	if !rc.hold() {
+		rc.closeCurrentSegment()
+	}
 }
 
 // closeCurrentSegment ends the open segment and registers what it holds. It
@@ -878,11 +1144,12 @@ func (rc *RecordingConsumer) closeCurrentSegment() (wroteMedia bool) {
 	}
 
 	defer rc.writerDir.Close()
+	rc.endOverrun()
 	duration, closeErr := rc.writer.Close()
 	rc.updateAudioError()
 	// Honest times: the writer's first sample (the keyframe that opened the
 	// file, media tick 0) plus the media duration actually written. The
-	// projected record from ensureSegment used file-creation time and the
+	// projected record from startSegment used file-creation time and the
 	// nominal segment length; this upsert corrects both.
 	start := rc.writer.StartTime()
 	if closeErr != nil {
@@ -958,6 +1225,12 @@ func (rc *RecordingConsumer) SetTestState(camera, path string) {
 	defer rc.mu.Unlock()
 	rc.camera = camera
 	rc.currentPath = path
+}
+
+// SetTestNextFileBlocked makes the consumer look as if the volume has refused
+// to open its next file since the given time. Do not call from production code.
+func (rc *RecordingConsumer) SetTestNextFileBlocked(since time.Time) {
+	rc.blockedSince.Store(since.UnixNano())
 }
 
 // AudioError is a lock-free snapshot, safe even when the recording volume stalls.

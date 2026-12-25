@@ -14,11 +14,12 @@ func (r *Recorder) Path() string { return r.config.Path }
 
 // RegisterFakeOpenConsumer wires a synthetic consumer whose
 // CurrentSegmentPath() returns path. Used by tests for the open-segment
-// protection path.
-func (r *Recorder) RegisterFakeOpenConsumer(camera, path string) {
+// protection path. The consumer is returned so a test can change its state.
+func (r *Recorder) RegisterFakeOpenConsumer(camera, path string) *media.RecordingConsumer {
 	rc := &media.RecordingConsumer{}
 	rc.SetTestState(camera, path)
 	r.segments.mu.Lock()
 	r.segments.consumers = append(r.segments.consumers, rc)
 	r.segments.mu.Unlock()
+	return rc
 }

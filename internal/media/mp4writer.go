@@ -56,6 +56,12 @@ type pictureArrival struct {
 type VideoCarry struct {
 	au       [][]byte
 	duration uint32
+	// ptsOffset and gap serve a writer that takes its own carry back: the
+	// presentation offset of the picture being assembled, and the media time
+	// between the end of the last sample and that picture.
+	ptsOffset int32
+	gap       uint64
+
 	received pictureArrival
 	sps, pps []byte
 	audio    []timedAudio
@@ -120,6 +126,7 @@ type SegmentWriter struct {
 	aacFragment    *aacFragment
 	audioErr       error
 	queuedAudio    []timedAudio
+	audioAfterGap  bool // the next audio is the first with a picture after a gap
 
 	audioCommittedThrough uint64 // last picture whose audio overflowed into this file
 	deferredAudio         []*fmp4.PartTrack
@@ -348,7 +355,7 @@ func (sw *SegmentWriter) writeVideoAt(pkt *rtp.Packet, received time.Time) error
 		// arrives. Consecutive losses can add up to a discontinuity.
 		if (sampleDuration == 0 && nextOffset == 0) ||
 			(sampleDuration > 0 && sw.lastVideoDuration+sampleDuration >= sw.videoTimeScale*2) {
-			return sw.timestampGap()
+			return sw.timestampGap(rtpTimestamp, 0)
 		}
 		sw.videoPTSOffset = int32(sampleDuration) + nextOffset
 		return sw.flushAudioBefore(sw.pendingPicture.order)
@@ -361,7 +368,7 @@ func (sw *SegmentWriter) writeVideoAt(pkt *rtp.Packet, received time.Time) error
 		// decoder holds every packet received so far of the first frame after
 		// the discontinuity, so it moves to the next segment and Close must
 		// not flush it into this file.
-		gap := sw.timestampGap()
+		gap := sw.timestampGap(rtpTimestamp, sw.lastVideoDuration)
 		if err := sw.writeVideoAccessUnit(au, sw.lastVideoDuration, sw.prevPicture); err != nil {
 			return errors.Join(gap, err)
 		}
@@ -377,6 +384,7 @@ func (sw *SegmentWriter) writeVideoAt(pkt *rtp.Packet, received time.Time) error
 		carry := &VideoCarry{
 			received: sw.pendingPicture,
 			decoder:  sw.h264Decoder, pendingTimestamp: sw.pendingVideoTimestamp, pendingPicture: sw.pendingPicture,
+			ptsOffset: nextOffset,
 		}
 		if keyframe {
 			carry.au, carry.duration, carry.received = au, sampleDuration, sw.prevPicture
@@ -405,12 +413,31 @@ func (sw *SegmentWriter) setCarry(c *VideoCarry) {
 	sw.skipDecoderFlush = true
 }
 
-func (sw *SegmentWriter) timestampGap() error {
+// timestampGap ends the segment before the incoming picture. The picture ahead
+// of it has rtpTimestamp and is shown for duration ticks, which is zero when
+// that picture was lost. Called with sw.mu held.
+func (sw *SegmentWriter) timestampGap(rtpTimestamp, duration uint32) error {
 	sw.setCarry(&VideoCarry{
 		received: sw.pendingPicture,
 		decoder:  sw.h264Decoder, pendingTimestamp: sw.pendingVideoTimestamp, pendingPicture: sw.pendingPicture,
+		gap: uint64(max(sw.timeSince(rtpTimestamp)+int64(max(sw.videoPTSOffset, 0))-int64(duration), 0)),
 	})
 	return ErrTimestampGap
+}
+
+// timeSince returns the media time between the picture with rtpTimestamp and
+// the incoming one. The RTP clock measures it exactly, and audio keeps to the
+// same clock, but a camera that restarts or sets its clock makes it jump. The
+// arrival times show that, and replace a step they disagree with by more than
+// the network can delay a packet.
+func (sw *SegmentWriter) timeSince(rtpTimestamp uint32) int64 {
+	scale := int64(sw.videoTimeScale)
+	arrival := int64(sw.pendingPicture.at.Sub(sw.prevPicture.at).Seconds() * float64(scale))
+	step := int64(sw.pendingVideoTimestamp - rtpTimestamp)
+	if step < arrival-scale || step > arrival+scale {
+		return arrival
+	}
+	return step
 }
 
 // SplitAtNextKeyframe asks WriteVideo to withhold the next keyframe whose
@@ -472,6 +499,35 @@ func (sw *SegmentWriter) WriteCarry(c *VideoCarry) error {
 		return nil
 	}
 	return sw.writeVideoAccessUnit(c.au, c.duration, c.received)
+}
+
+// Resume takes back the carry this writer left with ErrSegmentSplit or
+// ErrTimestampGap when there is no next segment to give it to, and goes on in
+// the same file. After a split the file is the one it would have been without.
+// Across a timestamp gap the last picture stays on screen until the next one,
+// so the file keeps media time and wall time equal; frames after the gap that
+// refer to a lost picture show errors until the next keyframe.
+func (sw *SegmentWriter) Resume(c *VideoCarry) error {
+	if c == nil {
+		return nil
+	}
+	sw.mu.Lock()
+	defer sw.mu.Unlock()
+	sw.skipDecoderFlush = false
+	sw.splitRequested, sw.splitAnyFrame = false, false
+	sw.queuedAudio = append(sw.queuedAudio, c.audio...)
+	var err error
+	if len(c.au) != 0 {
+		err = sw.writeVideoAccessUnit(c.au, c.duration, c.received)
+	}
+	if c.gap != 0 {
+		// The audio ahead of the gap keeps its place there.
+		err = sw.flushAudioBefore(c.received.order)
+		sw.skipVideoTime(c.gap)
+		sw.audioAfterGap = true
+	}
+	sw.videoPTSOffset = c.ptsOffset
+	return err
 }
 
 // writeVideoAccessUnit writes one timestamp-coalesced H.264 frame. sw.mu must
@@ -733,7 +789,15 @@ func (sw *SegmentWriter) flushedDuration() time.Duration {
 	if sw.videoTimeScale == 0 || sw.flushedVideoDTS == 0 {
 		return 0
 	}
-	return time.Duration(sw.flushedVideoDTS * uint64(time.Second) / uint64(sw.videoTimeScale))
+	return ticksDuration(sw.flushedVideoDTS, sw.videoTimeScale)
+}
+
+// ticksDuration converts ticks of a clock that runs at scale per second. Whole
+// seconds go first: the ticks times a billion pass 64 bits after 57 hours at
+// 90 kHz.
+func ticksDuration(ticks uint64, scale uint32) time.Duration {
+	seconds, rest := ticks/uint64(scale), ticks%uint64(scale)
+	return time.Duration(seconds)*time.Second + time.Duration(rest)*time.Second/time.Duration(scale)
 }
 
 // Close finalizes the segment and returns its duration: the media time written
@@ -783,7 +847,7 @@ func (sw *SegmentWriter) Close() (time.Duration, error) {
 
 	duration := time.Since(sw.startTime)
 	if sw.videoDTS > 0 && sw.videoTimeScale > 0 {
-		duration = time.Duration(sw.videoDTS * uint64(time.Second) / uint64(sw.videoTimeScale))
+		duration = ticksDuration(sw.videoDTS, sw.videoTimeScale)
 	}
 
 	var errs []error

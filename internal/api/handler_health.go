@@ -147,7 +147,7 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 	if storageStats.DiskMeasured {
 		diskAvailable = formatBytes(int64(storageStats.DiskAvailable))
 	}
-	if storageStats.DiskLow || storageStats.RecordingPaused || (storageStats.Refreshed && (storageStats.Projection == nil || clipBytes == nil)) {
+	if storageStats.DiskLow || storageStats.RecordingPaused || storageStats.NextFileBlocked || (storageStats.Refreshed && (storageStats.Projection == nil || clipBytes == nil)) {
 		status = "degraded"
 	}
 	// Storage projection can also trip degraded state before disk_low fires —
@@ -214,12 +214,13 @@ func (s *Server) GetHealth(w http.ResponseWriter, _ *http.Request) {
 			"cameras":                cameraCounts(statuses),
 			"recording_video":        video,
 			"storage": map[string]any{
-				"used_bytes":       usedBytes,
-				"clip_bytes":       clipBytes,
-				"used":             used,
-				"disk_available":   diskAvailable,
-				"disk_low":         diskLow(storageStats),
-				"recording_paused": storageStats.RecordingPaused,
+				"used_bytes":        usedBytes,
+				"clip_bytes":        clipBytes,
+				"used":              used,
+				"disk_available":    diskAvailable,
+				"disk_low":          diskLow(storageStats),
+				"recording_paused":  storageStats.RecordingPaused,
+				"next_file_blocked": storageStats.NextFileBlocked,
 				"recompression": map[string]any{
 					"enabled":               storageStats.Recompression.Enabled,
 					"is_running":            storageStats.Recompression.IsRunning,
@@ -361,6 +362,7 @@ func (s *Server) GetMetrics(w http.ResponseWriter, r *http.Request) {
 		writePromScalar(&b, "gauge", "vedetta_disk_available_bytes", "Bytes available on the recording disk.", int64(storageStats.DiskAvailable))
 	}
 	writePromScalar(&b, "gauge", "vedetta_recording_paused", "Whether any recording is paused (1) or not (0).", int64(boolMetric(storageStats.RecordingPaused)))
+	writePromScalar(&b, "gauge", "vedetta_recording_next_file_blocked", "Whether a camera records on in its current file because the disk does not open the next one (1) or not (0).", int64(boolMetric(storageStats.NextFileBlocked)))
 
 	recordings := s.cameraRecordings(cameraStatuses)
 	b.WriteString("# HELP vedetta_recording_video_state Current continuous recording state (starting, recording, missing, stale or clock_error).\n# TYPE vedetta_recording_video_state gauge\n")

@@ -3625,7 +3625,7 @@ components:
 
     StorageHealthCheck:
       type: object
-      required: [used_bytes, clip_bytes, used, disk_available, disk_low, recording_paused, recompression]
+      required: [used_bytes, clip_bytes, used, disk_available, disk_low, recording_paused, next_file_blocked, recompression]
       properties:
         used_bytes:
           type: [integer, "null"]
@@ -3644,6 +3644,11 @@ components:
           description: Null until free space on the recording volume can be measured.
         recording_paused:
           type: boolean
+        next_file_blocked:
+          type: boolean
+          description: >-
+            True while a camera records on in its current file because the
+            recording volume does not open the next one.
         projection:
           type: [object, "null"]
           description: Retention forecast, or null when usage or history is unavailable.

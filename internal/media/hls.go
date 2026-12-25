@@ -321,8 +321,7 @@ func buildHLSPlaylist(segments []hlsPlaylistSegment, baseURIs []string, fileStar
 			if fileStarts != nil {
 				// Anchor this discontinuity sequence to wall-clock time:
 				// file start (media tick 0) plus the first fragment's offset.
-				pdt := fileStarts[seg.fileIdx].Add(
-					time.Duration(seg.startTick * uint64(time.Second) / uint64(seg.videoTS)))
+				pdt := fileStarts[seg.fileIdx].Add(ticksDuration(seg.startTick, seg.videoTS))
 				fmt.Fprintf(&b, "#EXT-X-PROGRAM-DATE-TIME:%s\n",
 					pdt.UTC().Format("2006-01-02T15:04:05.000Z"))
 			}

@@ -2,6 +2,7 @@ package media
 
 import (
 	"encoding/binary"
+	"math"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
@@ -38,17 +39,26 @@ func (sw *SegmentWriter) videoTiming(au [][]byte, rtpTimestamp, nextTimestamp ui
 }
 
 // A positive offset before timing an intact picture is time skipped over
-// lost pictures. Extend the preceding sample if it is still buffered, or
-// advance the next part's base time if it was flushed at the buffer limit.
+// lost pictures.
 func (sw *SegmentWriter) bridgeVideoLoss() {
 	if sw.videoPTSOffset <= 0 {
 		return
 	}
-	if n := len(sw.pendingVideoSamples); n > 0 {
-		sw.pendingVideoSamples[n-1].Duration += uint32(sw.videoPTSOffset)
-	}
-	sw.videoDTS += uint64(sw.videoPTSOffset)
+	sw.skipVideoTime(uint64(sw.videoPTSOffset))
 	sw.videoPTSOffset = 0
+}
+
+// skipVideoTime moves the next picture ticks later. It extends the preceding
+// sample if that is still buffered, or advances the next part's base time if
+// it was flushed at the buffer limit. A sample's duration has 32 bits, 13 hours
+// at 90 kHz.
+func (sw *SegmentWriter) skipVideoTime(ticks uint64) {
+	if n := len(sw.pendingVideoSamples); n > 0 {
+		last := sw.pendingVideoSamples[n-1]
+		ticks = min(ticks, uint64(math.MaxUint32-last.Duration))
+		last.Duration += uint32(ticks)
+	}
+	sw.videoDTS += ticks
 }
 
 // A timestamp with no slice leaves the preceding picture at the same

@@ -249,7 +249,24 @@ func (sw *SegmentWriter) videoInAudioTicks() uint64 {
 
 // positionAudio returns the new run's start in output ticks and whether an
 // existing run must end. Only complete, successfully decoded packets count.
+//
+// Sound that arrives between a gap and the first picture after it continues at
+// the last picture before the gap, the only position known by then. If that
+// leaves the sound behind the new picture, it catches up there.
 func (sw *SegmentWriter) positionAudio(pkt *rtp.Packet, firstSeq uint16, samples int, video uint64) (uint64, bool) {
+	next, restart := sw.continueAudio(pkt, firstSeq, samples, video)
+	if sw.audioAfterGap {
+		sw.audioAfterGap = false
+		picture := sw.videoInAudioTicks()
+		if next+uint64(sw.audioTimeScale)*recordingAudioMaxLeadMs/1000 < picture {
+			return picture, true
+		}
+	}
+	return next, restart
+}
+
+// continueAudio measures the packet against the audio before it.
+func (sw *SegmentWriter) continueAudio(pkt *rtp.Packet, firstSeq uint16, samples int, video uint64) (uint64, bool) {
 	c := &sw.audioClock
 	end := sw.audioDTS
 	rate := sw.audioRTPRate

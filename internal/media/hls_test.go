@@ -188,6 +188,17 @@ func TestGenerateHLSPlaylist_NoPDTWithoutFileStarts(t *testing.T) {
 	}
 }
 
+// The wall clock anchor stays right in a file that runs for days.
+func TestBuildHLSPlaylist_AnchorPast57Hours(t *testing.T) {
+	start := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	playlist := buildHLSPlaylist(
+		[]hlsPlaylistSegment{{duration: 2, startTick: 60 * 3600 * 90000, videoTS: 90000}},
+		[]string{"/api/recordings/7"}, []time.Time{start}, 0)
+	if want := "#EXT-X-PROGRAM-DATE-TIME:2026-06-13T00:00:00.000Z"; !strings.Contains(playlist, want) {
+		t.Errorf("want %s in:\n%s", want, playlist)
+	}
+}
+
 func TestGenerateHLSPlaylistReal(t *testing.T) {
 	const realPath = "/tmp/test_fmp4.mp4"
 	if _, err := os.Stat(realPath); os.IsNotExist(err) {

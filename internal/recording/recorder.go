@@ -34,6 +34,7 @@ type StorageStats struct {
 	DiskAvailable   uint64             `json:"disk_available_bytes"`
 	DiskLow         bool               `json:"disk_low"`
 	RecordingPaused bool               `json:"recording_paused"`
+	NextFileBlocked bool               `json:"next_file_blocked"`
 	Recompression   RecompressionStats `json:"recompression"`
 	Projection      *StorageProjection `json:"projection"`
 }
@@ -430,14 +431,16 @@ func (r *Recorder) computeProjection(stats *StorageStats) *StorageProjection {
 }
 
 // StorageStats returns cached aggregate storage information, updated in the
-// background every 10s by StartStatsRefresh. RecordingPaused is read live: the
-// refresh opens the recording volume, so a disk that stops answering blocks it
-// and would keep the last value from before the outage in the cache.
+// background every 10s by StartStatsRefresh. RecordingPaused and
+// NextFileBlocked are read live: the refresh opens the recording volume, so a
+// disk that stops answering blocks it and would keep the last value from before
+// the outage in the cache.
 func (r *Recorder) StorageStats() StorageStats {
 	r.statsMu.RLock()
 	stats := r.cachedStats
 	r.statsMu.RUnlock()
 	stats.RecordingPaused = r.recordingPaused()
+	stats.NextFileBlocked = r.segments != nil && r.segments.AnyNextFileBlocked()
 	return stats
 }
 

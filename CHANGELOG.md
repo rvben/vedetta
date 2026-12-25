@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.2](https://github.com/rvben/vedetta/compare/v0.10.1...v0.10.2) - 2026-12-25
+
+### Fixed
+
+- **recording**: keep a segment readable after a write that fails part of the way ([b85b9fe](https://github.com/rvben/vedetta/commit/b85b9fe71079b1e4c2e51d9985c8c6977f3f11b0))
+- **recording**: keep the written part of a segment when a packet crashes the recorder ([f8b8ecb](https://github.com/rvben/vedetta/commit/f8b8ecb0805e13950f299f6652a7fb8a72f97db0))
+- **recording**: keep recording while the disk opens no new files ([993c47a](https://github.com/rvben/vedetta/commit/993c47af290219d7c2ecabe01202cb1cf28cc4ea))
+
 ## [0.10.1](https://github.com/rvben/vedetta/compare/v0.10.0...v0.10.1) - 2026-12-25
 
 ### Fixed

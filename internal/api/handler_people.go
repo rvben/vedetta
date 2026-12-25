@@ -369,7 +369,7 @@ func (s *Server) GetFaceCrop(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	s.serveEventMedia(w, r, cropPath)
 }
 

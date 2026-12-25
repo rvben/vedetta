@@ -159,6 +159,9 @@ func (s *Server) tryServeEventMedia(w http.ResponseWriter, r *http.Request, path
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "private")
+	}
 	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
 	return true
 }
@@ -207,7 +210,7 @@ func (s *Server) GetEventSnapshot(w http.ResponseWriter, r *http.Request, id str
 	snapshot.DrawDetectionsInPlace(img, []detect.Detection{det})
 
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	jpeg.Encode(w, img, &jpeg.Options{Quality: 85})
 }
 
@@ -277,7 +280,7 @@ func (s *Server) GetEventDetectionCrop(w http.ResponseWriter, r *http.Request, i
 
 	crop := img.SubImage(image.Rect(x1, y1, x2, y2))
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	jpeg.Encode(w, crop, &jpeg.Options{Quality: 90})
 }
 

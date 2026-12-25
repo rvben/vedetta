@@ -282,6 +282,7 @@ func (s *Server) GetSegment(w http.ResponseWriter, r *http.Request, name string,
 		recordingUnavailable(w)
 		return
 	}
+	w.Header().Set("Cache-Control", "private")
 	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
 }
 
@@ -476,6 +477,7 @@ func (s *Server) ExportRecording(w http.ResponseWriter, r *http.Request, camera 
 	)
 
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+	w.Header().Set("Cache-Control", "private")
 
 	// ServeContent handles Content-Type, Content-Length, Range requests,
 	// and uses sendfile(2) for zero-copy streaming when possible.

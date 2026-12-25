@@ -178,8 +178,6 @@ type RecordingConsumer struct {
 	// haveVideoTS whether there is one.
 	videoTS         uint32
 	haveVideoTS     bool
-	lastSegBase     string // timestamp base of the last segment filename
-	segDupCount     int    // disambiguates same-second rotations (gap rotation is instant)
 	paused          bool
 	audioError      atomic.Pointer[string]
 	pausedAtomic    atomic.Bool // lock-free read for external status checks
@@ -213,7 +211,7 @@ func NewRecordingConsumer(segDir, camera string, segLen time.Duration, source *r
 		done:      make(chan struct{}),
 		openDir:   func() (*os.Root, error) { return os.OpenRoot(segDir) },
 		newWriter: func(dir *os.Root, path string, video, audio *rtsp.TrackInfo) (*SegmentWriter, error) {
-			f, err := dir.Create(filepath.Base(path))
+			f, err := dir.OpenFile(filepath.Base(path), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
 			if err != nil {
 				return nil, err
 			}
@@ -957,25 +955,13 @@ func (rc *RecordingConsumer) createSegmentFile(start time.Time, timeout time.Dur
 		return segmentFile{}, err
 	}
 
-	// Filenames have second resolution; a gap rotation can open the next
-	// segment within the same second, which would silently truncate the file
-	// just closed. Suffix same-second names with a counter (no Stat: a probe
-	// on a stalled volume would hang the processLoop, see
-	// segmentWriterCreateTimeout).
-	base := start.Format("2006-01-02_15-04-05")
-	if base == rc.lastSegBase {
-		rc.segDupCount++
-		base = fmt.Sprintf("%s_%d", base, rc.segDupCount)
-	} else {
-		rc.lastSegBase = base
-		rc.segDupCount = 0
-	}
-	path := filepath.Join(rc.segDir, base+".mp4")
+	name := start.Format("2006-01-02_15-04-05")
 
 	type writerResult struct {
-		dir *os.Root
-		w   *SegmentWriter
-		err error
+		dir  *os.Root
+		w    *SegmentWriter
+		path string
+		err  error
 	}
 	resultCh := make(chan writerResult, 1)
 	rc.createPending.Store(true)
@@ -992,7 +978,15 @@ func (rc *RecordingConsumer) createSegmentFile(start time.Time, timeout time.Dur
 			return
 		}
 		directoryOpened.Store(true)
+		// Names have second resolution in local time, so one can be taken: by a
+		// rotation in the same second, or by the same hour before clocks went
+		// back. The next free name keeps that recording.
+		path := filepath.Join(rc.segDir, name+".mp4")
 		w, err := rc.newWriter(dir, path, video, audio)
+		for i := 1; errors.Is(err, os.ErrExist); i++ {
+			path = filepath.Join(rc.segDir, fmt.Sprintf("%s_%d.mp4", name, i))
+			w, err = rc.newWriter(dir, path, video, audio)
+		}
 		if err != nil || w == nil {
 			dir.Close()
 			if err == nil {
@@ -1001,7 +995,7 @@ func (rc *RecordingConsumer) createSegmentFile(start time.Time, timeout time.Dur
 			resultCh <- writerResult{err: err}
 			return
 		}
-		resultCh <- writerResult{dir: dir, w: w}
+		resultCh <- writerResult{dir: dir, w: w, path: path}
 	}()
 
 	select {
@@ -1010,7 +1004,7 @@ func (rc *RecordingConsumer) createSegmentFile(start time.Time, timeout time.Dur
 		if res.err != nil {
 			return segmentFile{}, fmt.Errorf("create segment writer: %w", res.err)
 		}
-		return segmentFile{path: path, start: start, dir: res.dir, writer: res.w}, nil
+		return segmentFile{path: res.path, start: start, dir: res.dir, writer: res.w}, nil
 	case <-time.After(timeout):
 		rc.createTimedOut = true
 		stage := "opening segment directory"
@@ -1023,7 +1017,7 @@ func (rc *RecordingConsumer) createSegmentFile(start time.Time, timeout time.Dur
 			res := <-resultCh
 			elapsed := time.Since(started)
 			if res.err == nil {
-				res.err = segmentFile{path: path, dir: res.dir, writer: res.w}.discard()
+				res.err = segmentFile{path: res.path, dir: res.dir, writer: res.w}.discard()
 			}
 			rc.lateOpenFinished(stage, started, elapsed, res.err)
 		}()

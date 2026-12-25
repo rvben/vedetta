@@ -155,9 +155,26 @@ func Assign(store storage.FaceStore, faceID, personID int64) error {
 	return store.UpdatePersonCentroid(personID, detect.Float32ToBytes(centroid))
 }
 
+// Rename gives a person another name, and takes the events that are named after
+// them along.
+func Rename(store storage.FaceStore, personID int64, name string) error {
+	person, err := store.GetPerson(personID)
+	if err != nil {
+		return err
+	}
+	if person == nil {
+		return ErrNotFound
+	}
+	if err := store.UpdatePersonName(personID, name); err != nil {
+		return err
+	}
+	return store.RenamePersonEvents(personID, person.Name, name)
+}
+
 // Merge gives the faces of one person to another, deletes the first person and
-// computes the centroid of the other from all faces. Without a face that fits
-// the model, the target keeps a centroid that does, or takes that of the source.
+// computes the centroid of the other from all faces. A target without a name
+// takes that of the source. Without a face that fits the model, the target keeps
+// a centroid that does, or takes that of the source.
 func Merge(store storage.FaceStore, targetID, sourceID int64) error {
 	target, err := store.GetPerson(targetID)
 	if err != nil {
@@ -169,6 +186,20 @@ func Merge(store storage.FaceStore, targetID, sourceID int64) error {
 	}
 	if target == nil || source == nil {
 		return ErrNotFound
+	}
+	name := target.Name
+	if name == "" && source.Name != "" {
+		name = source.Name
+		if err := Rename(store, targetID, name); err != nil {
+			return err
+		}
+	}
+	// Events are found by name. Those of the source must be found under the
+	// target, and must not turn up for someone who gets the freed name later.
+	if source.Name != name {
+		if err := store.RenamePersonEvents(sourceID, source.Name, name); err != nil {
+			return err
+		}
 	}
 	if err := store.MergePeople(targetID, sourceID); err != nil {
 		return err

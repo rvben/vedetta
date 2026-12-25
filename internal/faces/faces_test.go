@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/detect"
 	"github.com/rvben/vedetta/internal/snapshot"
 	"github.com/rvben/vedetta/internal/storage"
@@ -410,5 +411,97 @@ func TestMerge(t *testing.T) {
 	}
 	if kept, err := db.GetPerson(person); kept == nil || err != nil {
 		t.Errorf("a merge with nobody removed the person: %v", err)
+	}
+}
+
+// Events are listed by name. After a merge the events of both people carry the
+// name that is left. Events can show more than one person, so those that are
+// named after someone else keep that name.
+func TestMergeMovesTheEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, source   string
+		wantName               string
+		targetEvent, wantEvent string
+		sourceEvent, wantMoved string
+	}{
+		{"both have a name", "Anna", "Ana", "Anna", "Anna", "Anna", "Ana", "Anna"},
+		{"the source has no name", "Anna", "", "Anna", "Anna", "Anna", "", "Anna"},
+		{"the target has no name", "", "Ana", "Ana", "", "Ana", "Ana", "Ana"},
+		{"nobody has a name", "", "", "", "", "", "", ""},
+		{"named after someone else", "Anna", "Ana", "Anna", "Bob", "Bob", "Bob", "Bob"},
+		{"no name, named after someone else", "Anna", "", "Anna", "Bob", "Bob", "Bob", "Bob"},
+		{"ignored", "", "Ana", "Ana", "_ignored", "_ignored", "_ignored", "_ignored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newDB(t)
+			target, source := addPerson(t, db, tc.target, nil), addPerson(t, db, tc.source, nil)
+			for id, label := range map[string]string{"target": tc.targetEvent, "source": tc.sourceEvent, "elsewhere": "Ana"} {
+				if err := db.SaveEvent(camera.Event{ID: id, CameraName: "porch", Label: "person", SubLabel: label, Timestamp: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			namesake := addPerson(t, db, "Ana", nil)
+			for event, person := range map[string]*int64{"target": &target, "source": &source, "elsewhere": &namesake} {
+				if _, err := db.SaveFace(storage.Face{EventID: event, Camera: "porch", PersonID: person, Embedding: detect.Float32ToBytes(axis(detect.FaceEmbeddingDim, 1)), Timestamp: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := inTransaction(t, db, func(s storage.FaceStore) error { return Merge(s, target, source) }); err != nil {
+				t.Fatal(err)
+			}
+
+			if left, err := db.GetPerson(target); err != nil || left == nil {
+				t.Errorf("person after the merge: %v, %v", left, err)
+			} else if left.Name != tc.wantName {
+				t.Errorf("the person is called %q after the merge, want %q", left.Name, tc.wantName)
+			}
+			for id, want := range map[string]string{"target": tc.wantEvent, "source": tc.wantMoved, "elsewhere": "Ana"} {
+				if ev, err := db.GetEventByID(id); err != nil || ev == nil {
+					t.Errorf("event %s after the merge: %v, %v", id, ev, err)
+				} else if ev.SubLabel != want {
+					t.Errorf("event %s is named %q after the merge, want %q", id, ev.SubLabel, want)
+				}
+			}
+		})
+	}
+}
+
+// A person can be added from an event without a face in it. That event is
+// theirs too: it goes along when they get another name or are merged.
+func TestTheEventAPersonWasAddedFromGoesAlong(t *testing.T) {
+	for _, tc := range []struct {
+		name, label, want string
+		change            func(s storage.FaceStore, person, other int64) error
+	}{
+		{"renamed", "Ana", "Anna", func(s storage.FaceStore, person, _ int64) error { return Rename(s, person, "Anna") }},
+		{"merged", "Ana", "Bob", func(s storage.FaceStore, person, other int64) error { return Merge(s, other, person) }},
+		{"named after someone else since", "Carl", "Carl", func(s storage.FaceStore, person, _ int64) error { return Rename(s, person, "Anna") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newDB(t)
+			for id, label := range map[string]string{"source": tc.label, "elsewhere": "Ana"} {
+				if err := db.SaveEvent(camera.Event{ID: id, CameraName: "porch", Label: "person", SubLabel: label, Timestamp: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			person, err := db.SavePersonWithEvent("Ana", false, nil, "source")
+			if err != nil {
+				t.Fatal(err)
+			}
+			other := addPerson(t, db, "Bob", nil)
+
+			if err := inTransaction(t, db, func(s storage.FaceStore) error { return tc.change(s, person, other) }); err != nil {
+				t.Fatal(err)
+			}
+
+			for id, want := range map[string]string{"source": tc.want, "elsewhere": "Ana"} {
+				if ev, err := db.GetEventByID(id); err != nil || ev == nil {
+					t.Errorf("event %s: %v, %v", id, ev, err)
+				} else if ev.SubLabel != want {
+					t.Errorf("event %s is named %q, want %q", id, ev.SubLabel, want)
+				}
+			}
+		})
 	}
 }

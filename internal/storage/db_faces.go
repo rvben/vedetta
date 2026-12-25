@@ -158,7 +158,26 @@ func (d FaceStore) UpdatePersonCentroid(id int64, centroid []byte) error {
 
 // UpdatePersonName updates the name for a person.
 func (d *DB) UpdatePersonName(id int64, name string) error {
+	return FaceStore{d.db}.UpdatePersonName(id, name)
+}
+
+func (d FaceStore) UpdatePersonName(id int64, name string) error {
 	_, err := d.db.Exec("UPDATE people SET name = ? WHERE id = ?", name, id)
+	return err
+}
+
+// RenamePersonEvents gives the events of the person that carry the name from,
+// which is empty for someone without a name, the name to. Those are the events
+// that show a face of them, and the one they were added from: that can lack a
+// face. An event can show several people: one that is named after someone else,
+// or is marked as ignored, keeps its label.
+func (d FaceStore) RenamePersonEvents(personID int64, from, to string) error {
+	_, err := d.db.Exec(`
+		UPDATE events SET sub_label = ?
+		WHERE COALESCE(sub_label, '') = ?
+			AND (id IN (SELECT event_id FROM faces WHERE person_id = ? AND event_id IS NOT NULL)
+				OR id = (SELECT source_event_id FROM people WHERE id = ?))`,
+		to, from, personID, personID)
 	return err
 }
 

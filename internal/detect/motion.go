@@ -56,7 +56,7 @@ type MotionDetector struct {
 	blurred      []uint8
 	binary       []uint8
 	labels       []int
-	parent       []int
+	components   []motionComponent
 	lastCoverage float64
 }
 
@@ -307,127 +307,141 @@ func blurBorderPixel(src []uint8, w, h, x, y int) uint8 {
 	return uint8(sum / count)
 }
 
-// connectedComponents performs two-pass connected component labeling on
-// m.binary and returns bounding boxes of components with area >= m.minArea.
-// It reuses m.labels and m.parent to avoid allocations.
+// A component's parent is its own label until it joins an earlier component.
+type motionComponent struct {
+	parent               int
+	x1, y1, x2, y2, area int
+}
+
+// A new label needs a foreground pixel with neither a left nor an upper
+// neighbour. Count these only on unusually fragmented masks to avoid a
+// succession of large allocations. Filtered runs make this an upper bound.
+func growMotionComponents(components []motionComponent, mask []byte, w int) []motionComponent {
+	n := 1 // background
+	for i, pixel := range mask {
+		if pixel != 0 && (i < w || mask[i-w] == 0) && (i%w == 0 || mask[i-1] == 0) {
+			n++
+		}
+	}
+	grown := make([]motionComponent, len(components), n)
+	copy(grown, components)
+	return grown
+}
+
+// A horizontal run below the area cutoff can be skipped entirely if it
+// touches neither adjacent row. Otherwise the caller must label it from x.
+func isolatedRunEnd(row, above, below []byte, x, minArea int) int {
+	stop := x
+	for stop < len(row) && row[stop] != 0 {
+		if stop-x+1 >= minArea || (above != nil && above[stop] != 0) || (below != nil && below[stop] != 0) {
+			return x
+		}
+		stop++
+	}
+	return stop
+}
+
+// connectedComponents labels four-connected foreground pixels in scan order.
+// Only the left and upper neighbours can connect a new pixel to earlier ones,
+// so one row of labels suffices. Accumulate bounds and area as we go.
 func (m *MotionDetector) connectedComponents(w, first, end int) []MotionRegion {
-	h := end - first
-	n := w * h
-	if cap(m.labels) < n {
-		m.labels = make([]int, n)
+	if cap(m.labels) < w {
+		m.labels = make([]int, w)
 	} else {
-		m.labels = m.labels[:n]
-		clear(m.labels)
+		m.labels = m.labels[:w]
 	}
 	labels := m.labels
-
-	// Reuse parent slice: reset length to 1 (index 0 is unused, labels start at 1).
-	const initialParentCap = 64
-	if cap(m.parent) < initialParentCap {
-		m.parent = make([]int, 1, initialParentCap)
-	} else {
-		m.parent = m.parent[:1]
-	}
-	m.parent[0] = 0
-	parent := m.parent
-	nextLabel := 1
-
+	components := append(m.components[:0], motionComponent{}) // zero is background
 	find := func(x int) int {
-		for parent[x] != x {
-			parent[x] = parent[parent[x]]
-			x = parent[x]
+		for components[x].parent != x {
+			components[x].parent = components[components[x].parent].parent
+			x = components[x].parent
 		}
 		return x
 	}
 
-	binaryRows := m.binary[first*w : end*w]
-
-	// First pass: assign provisional labels
-	for y := 0; y < h; y++ {
-		binRow := binaryRows[y*w : (y+1)*w]
-		labRow := labels[y*w : (y+1)*w]
-		var aboveRow []int
+	h := end - first
+	for y := range h {
+		offset := (first + y) * w
+		row := m.binary[offset : offset+w]
+		var prev, next []byte
 		if y > 0 {
-			aboveRow = labels[(y-1)*w : y*w]
+			prev = m.binary[offset-w : offset]
 		}
-		for x, pixel := range binRow {
-			if pixel == 0 {
-				continue
+		if y+1 < h {
+			next = m.binary[offset+w : offset+2*w]
+		}
+		left := 0 // Always the root of the current run, or zero after a gap.
+		for x := 0; x < w; x++ {
+			if row[x] == 0 {
+				skip := bytes.IndexByte(row[x:], 1)
+				if skip < 0 {
+					break
+				}
+				x += skip
+				left = 0
 			}
 
-			left := 0
-			if x > 0 {
-				left = labRow[x-1]
-			}
+			// Skipped columns keep stale labels. Read one only when the
+			// previous row actually wrote a foreground pixel there.
 			above := 0
-			if aboveRow != nil {
-				above = aboveRow[x]
+			if prev != nil && prev[x] != 0 {
+				above = find(labels[x])
 			}
-
 			switch {
 			case left == 0 && above == 0:
-				labRow[x] = nextLabel
-				parent = append(parent, nextLabel)
-				nextLabel++
-			case left > 0 && above == 0:
-				labRow[x] = find(left)
-			case left == 0 && above > 0:
-				labRow[x] = find(above)
-			default:
-				fl, fa := find(left), find(above)
-				if fl <= fa {
-					labRow[x] = fl
-					if fa != fl {
-						parent[fa] = fl
-					}
-				} else {
-					labRow[x] = fa
-					parent[fl] = fa
+				if stop := isolatedRunEnd(row, prev, next, x, m.minArea); stop > x {
+					x = stop
+					continue
 				}
+				left = len(components)
+				if left == cap(components) && left >= w {
+					components = growMotionComponents(components, m.binary[first*w:end*w], w)
+				}
+				components = append(components, motionComponent{parent: left, x1: x, y1: y})
+			case left == 0:
+				left = above
+			case above != 0 && above != left:
+				// The earlier label sets output order and the top edge.
+				// Both components reach the current row on joining.
+				root, child := min(left, above), max(left, above)
+				a, b := &components[root], &components[child]
+				a.x1 = min(a.x1, b.x1)
+				a.x2 = max(a.x2, b.x2)
+				a.area += b.area
+				*b = motionComponent{parent: root}
+				left = root
 			}
+			labels[x] = left
+			c := &components[left]
+			c.x1 = min(c.x1, x)
+			c.x2 = max(c.x2, x+1)
+			c.y2 = y + 1
+			c.area++
 		}
 	}
-
-	// Save parent back in case append relocated it
-	m.parent = parent
-	// Labels greater than any root are never looked up; parent is now final
-	// enough that find over the second pass returns the same roots.
-
-	// Second pass: resolve labels and collect bounding boxes
-	type bbox struct {
-		x1, y1, x2, y2, area int
+	// Keep the row and its reusable components within one int per active
+	// pixel. Each component holds six ints. Allow a few even on tiny masks.
+	if cap(components) <= max(8, (h-1)*w/6) {
+		m.components = components
 	}
-	boxes := make([]bbox, nextLabel)
-	for y := 0; y < h; y++ {
-		labRow := labels[y*w : (y+1)*w]
-		for x, label := range labRow {
-			if label == 0 {
-				continue
-			}
-			root := find(label)
-			labRow[x] = root
 
-			b := &boxes[root]
-			if b.area == 0 {
-				*b = bbox{x1: x, y1: y, x2: x + 1, y2: y + 1, area: 1}
-				continue
-			}
-			b.x1 = min(b.x1, x)
-			b.y1 = min(b.y1, y)
-			b.x2 = max(b.x2, x+1)
-			b.y2 = max(b.y2, y+1)
-			b.area++
+	// Size the caller-owned result once, including empty slots at minArea 0.
+	count := 0
+	for i := 1; i < len(components); i++ {
+		if components[i].area >= m.minArea {
+			count++
 		}
 	}
-
-	// Filter by minimum area
-	var regions []MotionRegion
-	for label := 1; label < nextLabel; label++ {
-		b := boxes[label]
-		if b.area >= m.minArea {
+	if count == 0 {
+		return nil
+	}
+	regions := make([]MotionRegion, 0, count)
+	for _, c := range components[1:] {
+		if c.area >= m.minArea {
 			regions = append(regions, MotionRegion{
-				Box:  [4]int{b.x1, b.y1 + first, b.x2, b.y2 + first},
-				Area: b.area,
+				Box:  [4]int{c.x1, c.y1 + first, c.x2, c.y2 + first},
+				Area: c.area,
 			})
 		}
 	}

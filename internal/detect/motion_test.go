@@ -3,6 +3,7 @@ package detect
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -453,7 +454,7 @@ func TestMotionDetectorGeometryChange(t *testing.T) {
 	}
 }
 
-func TestMotionLabelsBoundedToActiveRows(t *testing.T) {
+func TestMotionLabelsBoundedToOneRow(t *testing.T) {
 	const w, h = 100, 100
 	md := NewMotionDetector(25, 2, 0)
 	md.Detect(makeGray(w, h, 0), w, h)
@@ -465,8 +466,148 @@ func TestMotionLabelsBoundedToActiveRows(t *testing.T) {
 		if len(got) != 1 || got[0].Box != want || got[0].Area != 12*(want[3]-want[1]) {
 			t.Fatalf("want %v, got %+v", want, got)
 		}
-		if len(md.labels) > 11*w {
-			t.Fatalf("labelled %d pixels for at most 11 active rows", len(md.labels))
+		if cap(md.labels) > w {
+			t.Fatalf("retained %d pixel labels for a row of width %d", cap(md.labels), w)
 		}
 	}
+}
+
+func TestMotionDetectorJoinedRegions(t *testing.T) {
+	// The right two arms join before meeting the left arm. The small
+	// diagonal neighbour of the square must stay separate and be filtered.
+	// The last row reuses columns after a gap, exactly at the area cutoff.
+	rows := []string{
+		".............",
+		"#...#...#..##",
+		"#...#####..##",
+		"#####.....#..",
+		"..........#..",
+		".............",
+		"..###........",
+	}
+	w, h := len(rows[0]), len(rows)
+	bg := makeGray(w, h, 0)
+	for y, row := range rows {
+		for x, pixel := range row {
+			if pixel == '#' {
+				bg[y*w+x] = 255
+			}
+		}
+	}
+	// A uniform second frame keeps the blur from changing the mask.
+	md := NewMotionDetector(25, 3, 0.05)
+	md.Detect(bg, w, h)
+	got := md.Detect(makeGray(w, h, 0), w, h)
+	want := []MotionRegion{
+		{Box: [4]int{0, 1, 9, 4}, Area: 14, Score: 14.0 / 27},
+		{Box: [4]int{11, 1, 13, 3}, Area: 4, Score: 1},
+		{Box: [4]int{2, 6, 5, 7}, Area: 3, Score: 1},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestMotionDetectorFragmentedScratch(t *testing.T) {
+	const w, h = 128, 72
+	for _, tc := range []struct {
+		name       string
+		runW, runH int
+		minArea    int
+		want       int
+	}{
+		{"horizontal pairs", 2, 1, 200, 0},
+		{"vertical pairs", 1, 2, 200, 0},
+		{"checkerboard", 1, 1, 1, w * h / 2},
+		{"filtered checkerboard", 1, 1, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bg := makeGray(w, h, 0)
+			for y := range h {
+				for x := range w {
+					if (x/tc.runW+y/tc.runH)%2 == 0 {
+						bg[y*w+x] = 255
+					}
+				}
+			}
+			md := NewMotionDetector(25, tc.minArea, 0)
+			md.Detect(bg, w, h)
+			frame := makeGray(w, h, 0)
+			for range 2 {
+				got := md.Detect(frame, w, h)
+				if md.FrameCoverage() != 0.5 {
+					t.Fatalf("area filtering changed coverage to %v", md.FrameCoverage())
+				}
+				if len(got) != tc.want {
+					t.Fatalf("got %d regions, want %d", len(got), tc.want)
+				}
+				for i, region := range got {
+					y := 2 * i / w
+					x := 2*i%w + y%2
+					want := MotionRegion{Box: [4]int{x, y, x + 1, y + 1}, Area: 1, Score: 1}
+					if region != want {
+						t.Fatalf("checkerboard region %d is %+v, want %+v", i, region, want)
+					}
+				}
+				if words := cap(md.labels) + 6*cap(md.components); words > w*h {
+					t.Fatalf("retained %d ints for a %d-pixel mask", words, w*h)
+				}
+			}
+			if tc.runH == 1 && tc.want == 0 {
+				allocs := testing.AllocsPerRun(3, func() { md.Detect(frame, w, h) })
+				if allocs != 0 {
+					t.Fatalf("isolated horizontal runs took %v allocations per frame", allocs)
+				}
+			}
+		})
+	}
+}
+
+func TestMotionDetectorZeroMinArea(t *testing.T) {
+	// With a zero cutoff even a merged label keeps its empty output slot.
+	md := NewMotionDetector(25, 0, 0)
+	md.Detect([]byte{
+		0, 0, 0, 0, 0,
+		255, 0, 255, 0, 255,
+		255, 255, 255, 0, 0,
+	}, 5, 3)
+	want := []MotionRegion{
+		{Box: [4]int{0, 1, 3, 3}, Area: 5, Score: 5.0 / 6},
+		{Box: [4]int{0, 1, 0, 1}},
+		{Box: [4]int{4, 1, 5, 2}, Area: 1, Score: 1},
+	}
+	if got := md.Detect(make([]byte, 15), 5, 3); !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func BenchmarkMotionDetector_SeparatedMotion(b *testing.B) {
+	const w, h = 1280, 720
+	md := NewMotionDetector(25, 200, 0.05)
+	md.Detect(makeGray(w, h, 128), w, h)
+	// Alternate contrast so the adaptive background never absorbs the objects.
+	frames := [2][]byte{makeGray(w, h, 128), makeGray(w, h, 128)}
+	for i, frame := range frames {
+		drawRect(frame, w, 80, 0, 140, 80, byte(i*255))
+		drawRect(frame, w, 970, h-90, 1040, h, byte(i*255))
+	}
+	md.Detect(frames[1], w, h) // Warm the reusable buffers before measuring.
+	b.Run("Detect", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; b.Loop(); i++ {
+			if len(md.Detect(frames[i%2], w, h)) != 2 {
+				b.Fatal("expected two motion regions")
+			}
+		}
+		b.ReportMetric(float64(cap(md.labels)), "pixel-labels")
+	})
+	b.Run("Components", func(b *testing.B) {
+		// The two objects touch the first and last rows of the mask.
+		b.ReportAllocs()
+		for b.Loop() {
+			if len(md.connectedComponents(w, 0, h)) != 2 {
+				b.Fatal("expected two motion regions")
+			}
+		}
+	})
 }

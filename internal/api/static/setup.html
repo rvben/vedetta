@@ -490,6 +490,8 @@
     .camera-thumbnail { width: 100%; height: 100%; object-fit: cover; border-radius: 6px; display: block; }
     .camera-streams { font-size: 0.78rem; color: var(--muted); word-break: break-all; flex: 1; font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
     .camera-streams div { margin-bottom: 0.2rem; }
+    .camera-probe-note { margin: 0.6rem 0 0; font-size: 0.84rem; }
+    .camera-override .camera-probe-note { margin: 0 0 0.5rem; }
     .camera-override { margin-top: 0.6rem; padding-top: 0.6rem; border-top: 1px solid var(--border-subtle); }
     .camera-override summary { font-size: 0.82rem; color: var(--muted); cursor: pointer; margin-bottom: 0.4rem; }
     .override-fields { display: flex; gap: 0.5rem; flex-wrap: wrap; }
@@ -1033,7 +1035,7 @@
           var meta = [cam.manufacturer, cam.model, cam.ip].filter(Boolean).join(' \u00B7 ');
 
           var html = '<div class="camera-header">';
-          var isChecked = !result || result.status !== 'fail';
+          var isChecked = !result || result.status === 'ok';
           html += '<input type="checkbox" id="cam-check-' + i + '" data-index="' + i + '"' + (isChecked ? ' checked' : '') + '>';
           if (!result && cam.ip) {
             html += '<img class="discovery-still" alt="" src="/api/discover/thumbnail/' + encodeURIComponent(cam.ip) + '">';
@@ -1070,9 +1072,16 @@
             html += '</div>';
           }
 
+          if (result && result.warning) {
+            html += '<p class="camera-probe-note">' + escapeHtml(result.warning) + '</p>';
+          }
+
           // Show override fields for failed probes
           if (result && result.status !== 'ok') {
             html += '<div class="camera-override">';
+            if (result.error) {
+              html += '<p class="camera-probe-note">' + escapeHtml(sentence(result.error)) + '</p>';
+            }
             html += '<details><summary>Use different credentials</summary>';
             html += '<div class="override-fields">';
             html += '<input type="text" placeholder="Username" id="override-user-' + i + '">';
@@ -1271,6 +1280,10 @@
             setStatus($('finish-status'), err.message, 'error');
             $('skip-setup').disabled = $('finish-manual').disabled = false;
           });
+      }
+
+      function sentence(text) {
+        return text.charAt(0).toUpperCase() + text.slice(1).replace(/\.?$/, '.');
       }
 
       function escapeHtml(str) {

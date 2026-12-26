@@ -22,7 +22,8 @@ type ProbeResult struct {
 	AudioCodec string
 }
 
-// Probe connects to the RTSP URL and issues DESCRIBE only (no PLAY).
+// Probe connects to the RTSP URL and issues DESCRIBE only (no PLAY). A stream
+// without H.264 video is an error: Vedetta can neither show nor record it.
 // It honors the ctx deadline for connect and describe phases.
 func Probe(ctx context.Context, rawURL string) (ProbeResult, error) {
 	var result ProbeResult
@@ -112,8 +113,12 @@ func Probe(ctx context.Context, rawURL string) (ProbeResult, error) {
 		}
 	}
 
-	if result.VideoCodec == "" {
+	switch result.VideoCodec {
+	case "H264":
+		return result, nil
+	case "H265":
+		return result, errors.New("this stream is H.265, and Vedetta needs H.264. Choose H.264 in the camera's own settings and try again")
+	default:
 		return result, errors.New("no supported video track found")
 	}
-	return result, nil
 }

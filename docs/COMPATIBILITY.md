@@ -18,7 +18,7 @@ updates.
 | Capability | Level | Notes |
 | --- | --- | --- |
 | RTSP H.264 video ingest | Supported | Detection, recording, and live paths use H.264. |
-| RTSP H.265/HEVC video ingest | Not supported | Discovery can report H.265, but the media pipeline cannot consume it. |
+| RTSP H.265/HEVC video ingest | Not supported | Adding or testing a camera reports streams without H.264 and does not offer them. |
 | AAC audio | Supported | Recording, MSE/HLS playback, and RTSP republishing are supported. WebRTC cannot carry AAC, so it is converted to Opus when `libfdk-aac` and `libopus` are available; otherwise WebRTC stays silent. |
 | G.711 PCMA/PCMU audio | Supported | WebRTC and RTSP republishing can pass it through. HLS converts it to AAC when `libfdk-aac` is available; otherwise HLS remains video-only. |
 | Opus camera audio | Not supported | A probe can identify it, but production live/record paths do not consume it. |

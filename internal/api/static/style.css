@@ -7040,6 +7040,7 @@ kbd {
 .addcam-error {
   color: var(--danger); font-size: var(--text-xs); margin-top: 0.4rem;
 }
+.addcam-warning { font-size: var(--text-xs); margin-top: 0.4rem; }
 .addcam-done { text-align: center; padding: 1.5rem 1rem; }
 .addcam-done-check {
   width: 40px; height: 40px; margin: 0 auto 0.7rem;

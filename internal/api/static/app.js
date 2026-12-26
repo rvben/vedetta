@@ -9045,7 +9045,19 @@ function acVerify() {
   if (_ac.manual) {
     var url = el('addcam-url').value.trim();
     if (!url) { verify.innerHTML = '<div class="addcam-error">RTSP URL is required</div>'; return; }
-    _acTestRtsp(url).then(function(res) { if (generation === verifyGeneration) _acHandleVerify(res, url); })
+    var recordUrl = el('addcam-recurl').value.trim() || url;
+    var checks = [_acTestRtsp(url)];
+    if (recordUrl !== url) checks.push(_acTestRtsp(recordUrl));
+    Promise.all(checks).then(function(results) {
+      if (generation !== verifyGeneration) return;
+      var failed = results.findIndex(function(res) { return !res || !res.ok; });
+      if (checks.length > 1 && failed >= 0) {
+        verify.innerHTML = '<div class="addcam-error">' + (failed ? 'Record URL: ' : 'RTSP URL: ') +
+          _acEsc((results[failed] && results[failed].error) || 'Stream did not respond') + '</div>';
+        return;
+      }
+      _acHandleVerify(results[results.length - 1], recordUrl);
+    })
       .catch(function() { if (generation === verifyGeneration) verify.innerHTML = '<div class="addcam-error">Verification failed</div>'; });
     return;
   }
@@ -9071,6 +9083,7 @@ function acVerify() {
     _ac._mainUrl = main.url;
     _ac._subUrl = sub ? sub.url : '';
     _ac._thumb = result.thumbnail || ''; // probe generates this; reliable here
+    _ac._warning = result.warning || '';
     _acTestRtsp(main.url).then(function(res) { if (generation === verifyGeneration) _acHandleVerify(res, main.url); })
       .catch(function() { if (generation === verifyGeneration) verify.innerHTML = '<div class="addcam-error">Stream verification failed</div>'; });
   }).catch(function() { if (generation === verifyGeneration) verify.innerHTML = '<div class="addcam-error">Probe failed</div>'; });
@@ -9092,7 +9105,8 @@ function _acHandleVerify(res, recordUrl) {
     ? '<img class="addcam-verify-thumb" alt="" src="' + _acEsc(_ac._thumb) + '">'
     : '';
   verify.innerHTML = thumbHtml + '<div class="addcam-verify-ok">✓ Stream verified - ' +
-    (res.width ? res.width + '\xd7' + res.height + ' ' : '') + _acEsc(res.codec || '') + '</div>';
+    (res.width ? res.width + '\xd7' + res.height + ' ' : '') + _acEsc(res.codec || '') + '</div>' +
+    (!_ac.manual && _ac._warning ? '<div class="addcam-warning">' + _acEsc(_ac._warning) + '</div>' : '');
   el('addcam-save').disabled = false;
 }
 

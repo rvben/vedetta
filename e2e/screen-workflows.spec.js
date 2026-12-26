@@ -32,6 +32,34 @@ test('changing an address invalidates the camera check, including an outstanding
   await expect(page.locator('#addcam-save')).toBeDisabled();
 });
 
+test('a camera added by hand is saved only when both of its addresses work', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => showAddManual());
+  await page.fill('#addcam-name', 'entrance');
+  await page.fill('#addcam-url', 'rtsp://camera.local/sub');
+  await page.fill('#addcam-recurl', 'rtsp://camera.local/main');
+  let refused = 'rtsp://camera.local/main';
+  await page.route('**/api/cameras/test-rtsp', async route => {
+    const { url } = route.request().postDataJSON();
+    if (url === refused) return route.fulfill({ json: { ok: false, error: 'this stream is H.265' } });
+    const size = url.endsWith('/main') ? { width: 2560, height: 1440 } : { width: 640, height: 360 };
+    return route.fulfill({ json: { ok: true, codec: 'H264', ...size } });
+  });
+  const verify = page.getByRole('button', { name: 'Verify', exact: true });
+  await verify.click();
+  await expect(page.locator('#addcam-verify')).toHaveText('Record URL: this stream is H.265');
+  await expect(page.locator('#addcam-save')).toBeDisabled();
+  refused = 'rtsp://camera.local/sub';
+  await verify.click();
+  await expect(page.locator('#addcam-verify')).toHaveText('RTSP URL: this stream is H.265');
+  await expect(page.locator('#addcam-save')).toBeDisabled();
+  refused = '';
+  await verify.click();
+  await expect(page.locator('#addcam-verify')).toContainText('2560\xd71440');
+  await expect(page.locator('#addcam-save')).toBeEnabled();
+  await expect(page.locator('#addcam-rw')).toHaveValue('2560');
+});
+
 test('filtering shortcuts preserves navigation and Escape restores focus', async ({ page }) => {
   await page.goto('/');
   await page.locator('#shortcut-trigger').click();

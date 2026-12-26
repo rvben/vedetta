@@ -162,6 +162,29 @@ test('setup records the full stream and watches the small one', async ({ page })
   expect((await added).postDataJSON().cameras).toEqual([{ name: 'Porch', url: sub, record_url: main }]);
 });
 
+test('setup says which cameras Vedetta cannot record', async ({ page }) => {
+  const sub = 'rtsp://192.0.2.7/sub';
+  const replies = {
+    '/api/setup/status': { status: 'setup', admin_configured: true, setup_code_valid: true },
+    '/api/setup/codecs/openh264': { available: true },
+    '/api/discover': { cameras: [{ ip: '192.0.2.7', name: 'Porch' }, { ip: '192.0.2.8', name: 'Drive' }] },
+    '/api/discover/probe': { results: [
+      { ip: '192.0.2.7', status: 'ok', warning: 'The main stream is not H.264.', streams: [{ url: sub, resolution: 'sub' }] },
+      { ip: '192.0.2.8', status: 'error', error: 'this camera sends no H.264 video' },
+    ] },
+  };
+  for (const [path, json] of Object.entries(replies)) await page.route('**' + path, route => route.fulfill({ json }));
+  const added = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/cameras');
+  await page.goto('/setup');
+  await page.locator('#cam-username').fill('viewer');
+  await page.locator('#cam-password').fill('secret');
+  await page.locator('#test-creds').click();
+  await expect(page.locator('#cam-card-0')).toContainText('The main stream is not H.264.');
+  await expect(page.locator('#cam-card-1')).toContainText('This camera sends no H.264 video.');
+  await page.locator('#add-cameras').click();
+  expect((await added).postDataJSON().cameras).toEqual([{ name: 'Porch', url: sub, record_url: sub }]);
+});
+
 test('identifying someone offers the people already known', async ({ page }) => {
   await page.goto('/people');
   await expect(page.locator('#people-grid')).toContainText('8 faces');

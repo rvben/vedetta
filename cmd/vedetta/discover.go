@@ -72,7 +72,7 @@ func runDiscover() {
 				continue
 			}
 			if len(profiles) == 0 {
-				fmt.Printf("  %s: no RTSP streams found (credentials may be required)\n", cam.IP)
+				fmt.Printf("  %s: no H.264 streams found (credentials may be required, or the camera sends H.265)\n", cam.IP)
 				continue
 			}
 			fmt.Printf("  %s:\n", cam.IP)

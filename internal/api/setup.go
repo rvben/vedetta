@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -205,6 +206,7 @@ func (h *SetupHandler) HandleProbe(w http.ResponseWriter, r *http.Request) {
 		Streams   []camera.StreamProfile `json:"streams,omitempty"`
 		Thumbnail string                 `json:"thumbnail,omitempty"`
 		Error     string                 `json:"error,omitempty"`
+		Warning   string                 `json:"warning,omitempty"`
 	}
 
 	var results []probeResult
@@ -225,7 +227,7 @@ func (h *SetupHandler) HandleProbe(w http.ResponseWriter, r *http.Request) {
 		if brand == "" {
 			brand = cam.Name
 		}
-		streams, err := camera.ProbeRTSPWithCredentials(cam.IP, port, brand, req.Username, req.Password)
+		streams, unusable, err := camera.ProbeRTSPWithCredentials(cam.IP, port, brand, req.Username, req.Password)
 		if err != nil {
 			status := "error"
 			if err.Error() == "authentication failed" {
@@ -266,15 +268,25 @@ func (h *SetupHandler) HandleProbe(w http.ResponseWriter, r *http.Request) {
 			}(cam.IP, streamURL)
 		}
 
+		warning := ""
+		if !hasMainStream(streams) && hasMainStream(unusable) {
+			warning = "The main stream of this camera is not H.264, so Vedetta records the smaller stream. Choose H.264 for the main stream in the camera's own settings to record that one."
+		}
+
 		results = append(results, probeResult{
 			IP:        cam.IP,
 			Status:    "ok",
 			Streams:   streams,
 			Thumbnail: thumbnailURL,
+			Warning:   warning,
 		})
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func hasMainStream(streams []camera.StreamProfile) bool {
+	return slices.ContainsFunc(streams, func(s camera.StreamProfile) bool { return s.Resolution == "main" })
 }
 
 // HandleThumbnail serves a cached camera thumbnail JPEG.

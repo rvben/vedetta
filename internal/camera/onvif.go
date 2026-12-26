@@ -3,6 +3,7 @@ package camera
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"image/jpeg"
 	"io"
@@ -241,108 +242,94 @@ var rtspPatterns = map[string][]struct {
 	},
 }
 
-// ProbeRTSP tests common RTSP URL patterns for a camera and returns valid streams.
-func ProbeRTSP(ip string, port int) ([]StreamProfile, error) {
-	var profiles []StreamProfile
+// ErrNoH264 says that a camera has streams, but none that Vedetta can use.
+var ErrNoH264 = errors.New("this camera sends no H.264 video, and Vedetta needs that. Choose H.264 in the camera's own settings and try again")
 
-	// Try all generic patterns
-	patterns := rtspPatterns["generic"]
-
-	for _, p := range patterns {
-		url := fmt.Sprintf("rtsp://%s:%d%s", ip, port, p.Path)
-		if testRTSPURL(url) {
-			profiles = append(profiles, StreamProfile{
-				URL:        url,
-				Resolution: p.Resolution,
-			})
-		}
-	}
-
-	return profiles, nil
+// ProbeRTSPForBrand tests the RTSP URL patterns of a camera brand, and the
+// common ones for a brand it does not know or finds nothing for. It returns the
+// streams that Vedetta can use.
+func ProbeRTSPForBrand(ip string, port int, manufacturer string) ([]StreamProfile, error) {
+	usable, _ := probeWithoutCredentials(ip, port, strings.ToLower(manufacturer))
+	return usable, nil
 }
 
-// ProbeRTSPForBrand tests RTSP URL patterns specific to a camera brand.
-func ProbeRTSPForBrand(ip string, port int, manufacturer string) ([]StreamProfile, error) {
-	brand := strings.ToLower(manufacturer)
+func probeWithoutCredentials(ip string, port int, brand string) (usable, other []StreamProfile) {
+	if _, ok := rtspPatterns[brand]; ok {
+		usable, other = probeStreams(streamCandidates(ip, port, brand))
+	}
+	if len(usable)+len(other) == 0 {
+		return probeStreams(streamCandidates(ip, port, "generic"))
+	}
+	return usable, other
+}
 
+// streamCandidates returns the URLs at which a camera of the brand can have a
+// stream. The host can carry credentials.
+func streamCandidates(host string, port int, brand string) []StreamProfile {
 	patterns, ok := rtspPatterns[brand]
 	if !ok {
-		return ProbeRTSP(ip, port)
+		patterns = rtspPatterns["generic"]
 	}
-
-	var profiles []StreamProfile
+	candidates := make([]StreamProfile, 0, len(patterns))
 	for _, p := range patterns {
-		url := fmt.Sprintf("rtsp://%s:%d%s", ip, port, p.Path)
-		if testRTSPURL(url) {
-			profiles = append(profiles, StreamProfile{
-				URL:        url,
-				Resolution: p.Resolution,
-			})
-		}
+		candidates = append(candidates, StreamProfile{
+			URL:        fmt.Sprintf("rtsp://%s:%d%s", host, port, p.Path),
+			Resolution: p.Resolution,
+		})
 	}
-
-	// Fall back to generic if brand-specific didn't find anything
-	if len(profiles) == 0 {
-		return ProbeRTSP(ip, port)
-	}
-
-	return profiles, nil
+	return candidates
 }
 
-// ProbeRTSPWithCredentials discovers RTSP streams using credentials.
+// probeStreams asks the camera for each candidate. It returns the streams with
+// H.264 video, and apart from those the ones without, which Vedetta can neither
+// show nor record.
+func probeStreams(candidates []StreamProfile) (usable, other []StreamProfile) {
+	for _, candidate := range candidates {
+		found, hasH264 := describeRTSPURL(candidate.URL)
+		switch {
+		case hasH264:
+			usable = append(usable, candidate)
+		case found:
+			other = append(other, candidate)
+		}
+	}
+	return usable, other
+}
+
+// ProbeRTSPWithCredentials discovers RTSP streams using credentials. It returns
+// the streams that Vedetta can use, and apart from those the ones without H.264
+// video. With only the latter the error is ErrNoH264.
+//
 // It first tries unauthenticated discovery, then injects credentials.
 // If the camera requires auth even for RTSP Describe (common for Tapo,
 // Reolink, etc.), it probes known URL patterns with credentials directly.
-func ProbeRTSPWithCredentials(ip string, port int, manufacturer, username, password string) ([]StreamProfile, error) {
+func ProbeRTSPWithCredentials(ip string, port int, manufacturer, username, password string) (usable, other []StreamProfile, err error) {
 	brand := inferBrand(manufacturer)
 
-	// Try unauthenticated first
-	profiles, _ := ProbeRTSPForBrand(ip, port, brand)
-
-	if len(profiles) > 0 {
-		// Found streams without auth — inject credentials and verify
-		var authed []StreamProfile
-		for _, p := range profiles {
-			u, err := url.Parse(p.URL)
-			if err != nil {
-				continue
-			}
-			u.User = url.UserPassword(username, password)
-			if testRTSPURL(u.String()) {
-				authed = append(authed, StreamProfile{URL: u.String(), Resolution: p.Resolution})
-			}
+	var candidates []StreamProfile
+	openUsable, openOther := probeWithoutCredentials(ip, port, brand)
+	for _, p := range append(openUsable, openOther...) {
+		u, err := url.Parse(p.URL)
+		if err != nil {
+			continue
 		}
-		if len(authed) == 0 {
-			return nil, fmt.Errorf("authentication failed")
-		}
-		return authed, nil
+		u.User = url.UserPassword(username, password)
+		candidates = append(candidates, StreamProfile{URL: u.String(), Resolution: p.Resolution})
+	}
+	if len(candidates) == 0 {
+		host := fmt.Sprintf("%s:%s@%s", url.PathEscape(username), url.PathEscape(password), ip)
+		candidates = streamCandidates(host, port, brand)
 	}
 
-	// No streams found without auth — try patterns with credentials directly.
-	// Many cameras require auth even for RTSP Describe.
-	var patterns []struct {
-		Path       string
-		Resolution string
+	usable, other = probeStreams(candidates)
+	switch {
+	case len(usable) > 0:
+		return usable, other, nil
+	case len(other) > 0:
+		return nil, other, ErrNoH264
+	default:
+		return nil, nil, fmt.Errorf("authentication failed")
 	}
-	if p, ok := rtspPatterns[brand]; ok {
-		patterns = p
-	} else {
-		patterns = rtspPatterns["generic"]
-	}
-
-	var authed []StreamProfile
-	for _, p := range patterns {
-		rtspURL := fmt.Sprintf("rtsp://%s:%s@%s:%d%s",
-			url.PathEscape(username), url.PathEscape(password), ip, port, p.Path)
-		if testRTSPURL(rtspURL) {
-			authed = append(authed, StreamProfile{URL: rtspURL, Resolution: p.Resolution})
-		}
-	}
-
-	if len(authed) == 0 {
-		return nil, fmt.Errorf("authentication failed")
-	}
-	return authed, nil
 }
 
 // inferBrand guesses the camera brand from the manufacturer string or model name.
@@ -356,11 +343,12 @@ func inferBrand(manufacturer string) string {
 	return s
 }
 
-// testRTSPURL uses gortsplib Describe to check if an RTSP URL is reachable.
-func testRTSPURL(rtspURL string) bool {
+// describeRTSPURL uses gortsplib Describe to check whether the camera has a
+// stream at the URL, and whether that stream has H.264 video.
+func describeRTSPURL(rtspURL string) (found, hasH264 bool) {
 	u, err := url.Parse(rtspURL)
 	if err != nil {
-		return false
+		return false, false
 	}
 
 	proto := gortsplib.ProtocolTCP
@@ -374,18 +362,22 @@ func testRTSPURL(rtspURL string) bool {
 
 	err = c.Start()
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer c.Close()
 
-	_, _, err = c.Describe(&base.URL{
+	desc, _, err := c.Describe(&base.URL{
 		Scheme:   u.Scheme,
 		Host:     u.Host,
 		Path:     u.Path,
 		RawQuery: u.RawQuery,
 		User:     u.User,
 	})
-	return err == nil
+	if err != nil {
+		return false, false
+	}
+	var h264Format *format.H264
+	return true, desc.FindFormat(&h264Format) != nil
 }
 
 // GenerateConfig produces a YAML config snippet for discovered cameras.

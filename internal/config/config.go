@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -815,16 +816,12 @@ func validateCameras(cfg *Config) error {
 		default:
 			return fmt.Errorf("camera %q: rtsp_transport must be tcp, udp, or auto (got %q)", cam.Name, cam.RTSPTransport)
 		}
-		if cam.Detect.Width == 0 {
-			cam.Detect.Width = 640
-			cam.Detect.Height = 480
-			cam.Detect.FPS = 5
-		}
-		if cam.Record.Width == 0 {
-			cam.Record.Width = 1920
-			cam.Record.Height = 1080
-			cam.Record.FPS = 15
-		}
+		cam.Detect.Width = cmp.Or(max(cam.Detect.Width, 0), 640)
+		cam.Detect.Height = cmp.Or(max(cam.Detect.Height, 0), 480)
+		cam.Detect.FPS = cmp.Or(max(cam.Detect.FPS, 0), 5)
+		cam.Record.Width = cmp.Or(max(cam.Record.Width, 0), 1920)
+		cam.Record.Height = cmp.Or(max(cam.Record.Height, 0), 1080)
+		cam.Record.FPS = cmp.Or(max(cam.Record.FPS, 0), 15)
 		for j, z := range cam.Zones {
 			if z.Name == "" {
 				return fmt.Errorf("camera %q: zone %d: name is required", cam.Name, j)

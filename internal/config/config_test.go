@@ -683,6 +683,37 @@ func TestSetupWithoutAWritableConfigFolder(t *testing.T) {
 	}
 }
 
+// Each setting left out of a stream gets its own default, and the ones that
+// are there stay. A size or rate below zero counts as left out.
+func TestStreamDefaultsKeepWhatIsSet(t *testing.T) {
+	cfg, err := Load(writeConfig(t, `
+auth: {users: [{username: admin, password_hash: hash}]}
+cameras:
+  - {name: rate, url: rtsp://192.0.2.10/s, detect: {fps: 2}, record: {fps: 25}}
+  - {name: width, url: rtsp://192.0.2.11/s, detect: {width: 1280}, record: {width: 3840}}
+  - {name: none, url: rtsp://192.0.2.12/s}
+  - {name: negative, url: rtsp://192.0.2.13/s, detect: {width: -1, height: -1, fps: -1}, record: {width: -1, height: -1, fps: -1}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type size struct{ width, height, fps int }
+	for i, want := range []struct{ detect, record size }{
+		{size{640, 480, 2}, size{1920, 1080, 25}},
+		{size{1280, 480, 5}, size{3840, 1080, 15}},
+		{size{640, 480, 5}, size{1920, 1080, 15}},
+		{size{640, 480, 5}, size{1920, 1080, 15}},
+	} {
+		cam := cfg.Cameras[i]
+		if got := (size{cam.Detect.Width, cam.Detect.Height, cam.Detect.FPS}); got != want.detect {
+			t.Errorf("%s: detect %+v, want %+v", cam.Name, got, want.detect)
+		}
+		if got := (size{cam.Record.Width, cam.Record.Height, cam.Record.FPS}); got != want.record {
+			t.Errorf("%s: record %+v, want %+v", cam.Name, got, want.record)
+		}
+	}
+}
+
 func TestLoadOrDefaultValidFile(t *testing.T) {
 	path := writeConfig(t, `
 cameras:

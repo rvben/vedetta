@@ -390,9 +390,10 @@ func TestVideoProgressRestartsGraceOnResume(t *testing.T) {
 }
 
 func TestContinuousRecordingStartsActiveSessionsTogether(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	rig := newSessionTestRig(t, ctx)
+	rig := newSessionTestRig(t, t.Context())
 	defer rig.sr.Wait()
+	// Runs from here, so that a slow test disk does not use up the time.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	r := &Recorder{config: config.RecordingConfig{Continuous: true, Path: rig.sr.baseDir}, segments: rig.sr, cameraURLs: map[string]string{"porch": rig.url, "drive": rig.url, "stopped": rig.url}}
 	r.StartContinuousRecording(ctx, map[string]bool{"stopped": true})

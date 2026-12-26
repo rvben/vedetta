@@ -683,6 +683,28 @@ func TestSetupWithoutAWritableConfigFolder(t *testing.T) {
 	}
 }
 
+// Browsers send an origin in lower case, without a slash at the end and
+// without the default port.
+func TestAllowedOriginsMatchWhatBrowsersSend(t *testing.T) {
+	for written, want := range map[string]string{
+		"https://home.example.com":       "https://home.example.com",
+		"https://Home.Example.com/":      "https://home.example.com",
+		"HTTPS://home.example.com:443":   "https://home.example.com",
+		"http://home.example.com:80/":    "http://home.example.com",
+		"https://home.example.com:8443/": "https://home.example.com:8443",
+		"https://home.example.com:80":    "https://home.example.com:80",
+		"http://[2001:db8::80]:80":       "http://[2001:db8::80]",
+	} {
+		cfg, err := Load(writeConfig(t, "auth: {users: [{username: admin, password_hash: hash}]}\napi: {allowed_origins: ['"+written+"']}\n"))
+		if err != nil {
+			t.Fatalf("%s: %v", written, err)
+		}
+		if got := cfg.API.AllowedOrigins[0]; got != want {
+			t.Errorf("%s is compared as %s, want %s", written, got, want)
+		}
+	}
+}
+
 // Each setting left out of a stream gets its own default, and the ones that
 // are there stay. A size or rate below zero counts as left out.
 func TestStreamDefaultsKeepWhatIsSet(t *testing.T) {

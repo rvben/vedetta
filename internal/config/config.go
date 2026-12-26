@@ -749,12 +749,23 @@ func validateAPI(cfg *Config) error {
 		if u.RawQuery != "" || u.Fragment != "" {
 			return fmt.Errorf("api.allowed_origins[%d]: origin must not include query or fragment", i)
 		}
+		cfg.API.AllowedOrigins[i] = browserOrigin(u)
 	}
 
 	if cfg.Auth.Proxy.Header != "" && len(cfg.API.TrustedProxies) == 0 {
 		return fmt.Errorf("auth.proxy.header requires at least one api.trusted_proxies entry")
 	}
 	return nil
+}
+
+// browserOrigin returns the origin the way browsers send it: in lower case,
+// without a slash at the end and without the default port.
+func browserOrigin(u *url.URL) string {
+	defaultPort := ":80"
+	if u.Scheme == "https" {
+		defaultPort = ":443"
+	}
+	return u.Scheme + "://" + strings.TrimSuffix(strings.ToLower(u.Host), defaultPort)
 }
 
 // validateAuthUsers rejects a configuration nobody could log in to, and users

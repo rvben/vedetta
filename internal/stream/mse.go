@@ -164,6 +164,7 @@ func (c *mseClient) close() {
 type mseConsumer struct {
 	mu      sync.Mutex
 	clients []*mseClient
+	retired bool // sends no more video: a client that joins has to reconnect
 	sourceAttachment
 
 	// cameraName labels diagnostic/timer logs so a jittery stream can be
@@ -181,6 +182,10 @@ type mseConsumer struct {
 
 	aacConfig      *mpeg4audio.AudioSpecificConfig
 	audioTimeScale uint32
+
+	// withoutH264 marks a consumer made before the source knew its H.264 track,
+	// or of a source without one. It never sends a picture.
+	withoutH264 bool
 
 	startupSource *rtsp.Source // owned by the serial video callback
 	h264Decoder   *rtsp.H264AccessUnitDecoder
@@ -222,9 +227,10 @@ func newMSEConsumer(cameraName string, video, audio *rtsp.TrackInfo) *mseConsume
 	mc := &mseConsumer{
 		cameraName:     cameraName,
 		audioTimeScale: 90000,
+		withoutH264:    !isH264(video),
 	}
 
-	if video != nil && video.Codec == "H264" {
+	if !mc.withoutH264 {
 		mc.videoSPS = video.SPS
 		mc.videoPPS = video.PPS
 
@@ -248,6 +254,17 @@ func newMSEConsumer(cameraName string, video, audio *rtsp.TrackInfo) *mseConsume
 	return mc
 }
 
+func isH264(video *rtsp.TrackInfo) bool {
+	return video != nil && video.Codec == "H264"
+}
+
+// outdated reports whether the source has an H.264 track that the consumer was
+// made without. A source learns its tracks when it connects, which can be after
+// the first viewer joined.
+func (mc *mseConsumer) outdated(source *rtsp.Source) bool {
+	return mc.withoutH264 && isH264(source.VideoTrack())
+}
+
 func (mc *mseConsumer) codecString() string {
 	if mc.hasAudio {
 		return fmp4CodecString(mc.videoSPS, mc.aacConfig)
@@ -264,6 +281,11 @@ func (mc *mseConsumer) buildInitSegment() ([]byte, error) {
 
 func (mc *mseConsumer) OnVideoRTP(pkt *rtp.Packet) {
 	if mc.h264Decoder == nil {
+		if mc.startupSource != nil && mc.outdated(mc.startupSource) {
+			// The viewers were told a codec without the parameters of the
+			// camera. They reconnect, and get a consumer that has them.
+			mc.disconnectAll()
+		}
 		return
 	}
 
@@ -606,6 +628,10 @@ func (mc *mseConsumer) addClient(c *mseClient) string {
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
 
+	if mc.retired {
+		c.close()
+		return mc.codecString()
+	}
 	if mc.initSegment != nil {
 		c.send(mc.initSegment)
 	}
@@ -644,13 +670,14 @@ type MSEManager struct {
 // client buffers across all cameras.
 func (m *MSEManager) DroppedFrames() int64 { return m.dropped.Load() }
 
-// disconnectAll closes every viewer on this consumer and forgets them. The
-// close surfaces to the browser as a WebSocket onclose, which it already
+// disconnectAll retires this consumer: it closes and forgets every viewer, and
+// closes one that still joins. The close surfaces to the browser as a WebSocket onclose, which it already
 // handles by reconnecting, so a viewer stranded on a replaced consumer lands
 // on the live one instead of watching a frozen picture.
 func (mc *mseConsumer) disconnectAll() {
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
+	mc.retired = true
 	for _, c := range mc.clients {
 		c.close()
 	}
@@ -754,12 +781,12 @@ func (m *MSEManager) getOrCreateConsumer(cameraName, rtspURL string) *mseConsume
 
 	source := m.hub.GetOrCreate(rtspURL)
 	if c, ok := m.consumers[rtspURL]; ok {
-		if c.isAttachedTo(source, c) {
+		if c.isAttachedTo(source, c) && !c.outdated(source) {
 			return c
 		}
 		c.detachFromSource(c)
-		// The viewers on it are watching a consumer that will never receive
-		// another packet, and writePump's pings keep their sockets alive, so
+		// The viewers on it are watching a consumer that will never send
+		// another picture, and writePump's pings keep their sockets alive, so
 		// nothing would ever tell them.
 		c.disconnectAll()
 		delete(m.consumers, rtspURL)

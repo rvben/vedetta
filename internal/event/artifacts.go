@@ -14,6 +14,7 @@ import (
 	"golang.org/x/image/draw"
 
 	"github.com/rvben/vedetta/internal/camera"
+	"github.com/rvben/vedetta/internal/recording"
 )
 
 // mqttSnapshotMaxWidth bounds the width of snapshots published over MQTT.
@@ -27,9 +28,16 @@ import (
 // available over the HTTP snapshot API.
 const mqttSnapshotMaxWidth = 640
 
+// snapshotWait is how long an event waits for its picture to be saved before it
+// is announced without one. It is shorter than emitWaitTimeout, so the begin of
+// an event still goes out before its end.
+const snapshotWait = 3 * time.Second
+
 // EmitEventArtifacts persists an event snapshot, publishes the event and image
 // to MQTT, and enqueues alert notifications. Callers run it asynchronously
-// after the event itself has been stored successfully.
+// after the event itself has been stored successfully. It returns after the
+// snapshot is saved, which can be long after the announcements when the disk is
+// slow or busy.
 func EmitEventArtifacts(ctx context.Context, tracer trace.Tracer,
 	saver SnapshotSaver, publisher ArtifactPublisher, notifier Enqueuer,
 	snapshotQuality int, submitted camera.Event) {
@@ -54,17 +62,26 @@ func EmitEventArtifacts(ctx context.Context, tracer trace.Tracer,
 	}
 
 	if saver != nil && submitted.SnapshotImage != nil && submitted.SnapshotPath != "" {
-		_, snapshotSpan := tracer.Start(ctx, "snapshot.save")
-		resolved, err := saver.SaveEventSnapshot(submitted, submitted.SnapshotImage, submitted.SnapshotPath)
-		if err != nil {
-			snapshotSpan.RecordError(err)
-			snapshotSpan.SetStatus(codes.Error, "save snapshot")
-			slog.Error("failed to save event snapshot", "event", submitted.ID, "error", err)
-		} else {
-			submitted.SnapshotPath = resolved
-			submitted.SnapshotAvailable = true
+		saved := make(chan string, 1) // closed without a path after a failure
+		go func(ev camera.Event) {
+			defer close(saved)
+			if path, err := saveEventSnapshot(ctx, tracer, saver, ev); err == nil {
+				saved <- path
+			}
+		}(submitted)
+		timer := time.NewTimer(snapshotWait)
+		defer timer.Stop()
+		select {
+		case path, ok := <-saved:
+			if ok {
+				submitted.SnapshotPath = path
+				submitted.SnapshotAvailable = true
+			}
+		case <-timer.C:
+			slog.Warn("saving the event picture takes long, announcing the event without it",
+				"event", submitted.ID, "camera", submitted.CameraName)
+			defer func() { <-saved }()
 		}
-		snapshotSpan.End()
 	}
 
 	// Notify before preparing MQTT images. Web push still gets a persisted
@@ -148,6 +165,22 @@ func EmitEventArtifacts(ctx context.Context, tracer trace.Tracer,
 
 		mqttSpan.End()
 	}
+}
+
+// saveEventSnapshot tries again for as long as the drive does not answer.
+func saveEventSnapshot(ctx context.Context, tracer trace.Tracer, saver SnapshotSaver, submitted camera.Event) (string, error) {
+	_, span := tracer.Start(ctx, "snapshot.save")
+	defer span.End()
+	path, err := saver.SaveEventSnapshot(submitted, submitted.SnapshotImage, submitted.SnapshotPath)
+	for recording.WaitForDrive(ctx, err) {
+		path, err = saver.SaveEventSnapshot(submitted, submitted.SnapshotImage, submitted.SnapshotPath)
+	}
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "save snapshot")
+		slog.Error("failed to save event snapshot", "event", submitted.ID, "error", err)
+	}
+	return path, err
 }
 
 func enqueueArtifactNotification(notifier Enqueuer, submitted camera.Event) {

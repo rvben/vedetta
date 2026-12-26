@@ -15,6 +15,7 @@ import (
 	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/config"
 	"github.com/rvben/vedetta/internal/detect"
+	"github.com/rvben/vedetta/internal/recording"
 	"github.com/rvben/vedetta/internal/storage"
 )
 
@@ -699,8 +700,13 @@ func (p *Processor) extractClip(ctx context.Context, submitted camera.Event) {
 	case <-ctx.Done():
 		return
 	}
-	for attempt := range 5 {
+	for attempt := 0; ; attempt++ {
 		err := ExtractClipSpan(ctx, p.options.Tracer, p.options.Recorder, submitted, attempt+1)
+		// A drive that does not answer says nothing about the clip, so it does
+		// not use up an attempt.
+		for recording.WaitForDrive(ctx, err) {
+			err = ExtractClipSpan(ctx, p.options.Tracer, p.options.Recorder, submitted, attempt+1)
+		}
 		if err == nil {
 			return
 		}

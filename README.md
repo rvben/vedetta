@@ -164,7 +164,8 @@ A drive that neither answers nor fails does not hold up Vedetta, not even
 at startup. After five seconds it logs `media drive does not answer, going on
 without it`. Live view, detection, notifications and the API keep working,
 and media on that drive cannot be opened. Event pictures go to the local
-reserve. Cameras that were not recording begin once the drive answers.
+reserve. Clips are saved, and cameras that were not recording begin, once the
+drive answers.
 
 If the first start cannot open the directory, for example because of its
 permissions, Vedetta pairs with it as soon as it can. This holds only for

@@ -6,6 +6,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.3](https://github.com/rvben/vedetta/compare/v0.10.2...v0.10.3) - 2026-12-26
+
+### Fixed
+
+- **stream**: keep running when a viewer leaves while live view restarts ([14a22a2](https://github.com/rvben/vedetta/commit/14a22a2edb27d5e96fae5b26964d33b452a7b1be))
+- **setup**: offer only camera streams with H.264 video ([647e9b5](https://github.com/rvben/vedetta/commit/647e9b539674dd50605d03960c6b834a3205de71))
+- **stream**: start live view for a viewer who came before the camera ([83745fe](https://github.com/rvben/vedetta/commit/83745fe71848f4b5f611d96d1333aa80c3a84ebb))
+- **config**: accept allowed origins the way people write them ([de84208](https://github.com/rvben/vedetta/commit/de84208d55cffaa34618bf0958509db294ebf5c0))
+- **config**: give each omitted stream setting its own default ([204554c](https://github.com/rvben/vedetta/commit/204554cb79a5d5b13ad2f66b14d1d571301be1c0))
+- **faces**: keep the names of other people on events ([a7a956f](https://github.com/rvben/vedetta/commit/a7a956f643aa114ca87e834f9b4bbd36464b9073))
+- **events**: announce an event while its picture cannot be saved ([f36bf1d](https://github.com/rvben/vedetta/commit/f36bf1dfc0ef0a3c5f2cc0a8fe44e6734119f112))
+- **recording**: keep working while a drive does not answer ([cf8b2e9](https://github.com/rvben/vedetta/commit/cf8b2e94fe00eed9e63436a618369c5a8898c0ba))
+- **recording**: pair a new recording drive after a failed first start ([11958c7](https://github.com/rvben/vedetta/commit/11958c705d58bfa12490af8c8b12f0ebfc472cbd))
+- **mqtt**: publish presence where Home Assistant listens ([6018f44](https://github.com/rvben/vedetta/commit/6018f4426d0e7dc9a1e916620f62c3cb2b3b6ac3))
+- **zones**: seed a zone from the configuration once ([12fb0cf](https://github.com/rvben/vedetta/commit/12fb0cf465553df93cd1eb0f4c901ff9e150e3b0))
+- **ui**: offer known people when identifying someone ([a8cfb71](https://github.com/rvben/vedetta/commit/a8cfb712311776295ca80a17ed0a81895f9775da))
+- **faces**: move events along when people are merged ([65e64bb](https://github.com/rvben/vedetta/commit/65e64bb05bd902c27a50897e5e100aebd6202000))
+- **api**: keep recordings and pictures out of shared caches ([5910ce2](https://github.com/rvben/vedetta/commit/5910ce22544cc8fce909340b85269da4d7f31e06))
+- **onvif**: limit answers and pace polls ([dccfa0f](https://github.com/rvben/vedetta/commit/dccfa0f0247749628eb80ebb16a12e6685c79131))
+- **storage**: keep other accounts out of the database ([cffbf13](https://github.com/rvben/vedetta/commit/cffbf13f6b5180267e75fd0511637d8446dddf70))
+- **notify**: alert when any label of an incident is switched on ([6e42efe](https://github.com/rvben/vedetta/commit/6e42efe2754c5664db317dd439b0fdc0ce68533c))
+- **rtsp**: deliver only the audio track as audio ([5d400f7](https://github.com/rvben/vedetta/commit/5d400f72eb8b7912fb53f1d777d5e89396b80243))
+- keep secret addresses out of the log ([9b166d6](https://github.com/rvben/vedetta/commit/9b166d63bf26c4845c9e3ef13ccbd6201eb7e8db))
+- **setup**: make live detections and MJPEG work before the first restart ([84450b1](https://github.com/rvben/vedetta/commit/84450b19df7b1e2e4976eb58508720dcc4c911e8))
+- **config**: keep shared YAML settings when their camera changes ([71fa6f8](https://github.com/rvben/vedetta/commit/71fa6f876fe0f8e018c249e022a45b889f614402))
+- **settings**: keep every setting of an added camera ([6936d23](https://github.com/rvben/vedetta/commit/6936d2306025ca6397e13e552e8e7c88e296a99b))
+- **setup**: record the main stream and detect on the sub stream ([ea43995](https://github.com/rvben/vedetta/commit/ea43995d59eafabe33175691c1a937faef8c9494))
+- **setup**: store data in the same folder before and after the first restart ([bc94677](https://github.com/rvben/vedetta/commit/bc9467777a103f216065b6663fa7c1d0279ed45d))
+- **storage**: let cleanup pass entries from a former recording path ([3ef3f6e](https://github.com/rvben/vedetta/commit/3ef3f6e62dcb15c7c37e4c886812500dce771153))
+- **storage**: refuse a deletion before removing anything ([3c990e9](https://github.com/rvben/vedetta/commit/3c990e9f4cb25a3816beb800b3c5f470321e33d9))
+- **recording**: never overwrite an existing segment ([6f1a7ef](https://github.com/rvben/vedetta/commit/6f1a7ef795d913cc0ffb8a73abe28d480cce9b12))
+- **ui**: show names of discovered MQTT brokers as text ([45a878a](https://github.com/rvben/vedetta/commit/45a878a691046beecb921e66bc46907de36bce9f))
+- **mqtt**: close the scan results once ([d04611b](https://github.com/rvben/vedetta/commit/d04611b85f98368cd863667073cb40ddc9c29dfe))
+- **auth**: check the origin of changes behind a sign-in proxy ([bb0a685](https://github.com/rvben/vedetta/commit/bb0a68560f4cb84bb0399d0c23915a6e72f127c4))
+- **auth**: take the client address from the trusted end of X-Forwarded-For ([bf9a7fa](https://github.com/rvben/vedetta/commit/bf9a7fa89c4bac499fad998e0f7c8a765d585f3b))
+- **camera**: keep a stopped camera disconnected ([ea7e1f8](https://github.com/rvben/vedetta/commit/ea7e1f8df756fa87bf5c8ba6fc8ecb12a678d0ef))
+- **settings**: check which camera an edit is meant for ([dad5fb9](https://github.com/rvben/vedetta/commit/dad5fb97d6cb79f29ad749c2d61ee4a06b0ffeeb))
+
+### Performance
+
+- **detect**: label motion regions with one row of pixel storage ([77e3beb](https://github.com/rvben/vedetta/commit/77e3beb4c918e33b123933baa3bddceaaa01856e))
+
 ## [0.10.2](https://github.com/rvben/vedetta/compare/v0.10.1...v0.10.2) - 2026-12-25
 
 ### Fixed

@@ -153,17 +153,27 @@ func (s *Server) UpdatePerson(w http.ResponseWriter, r *http.Request, id int64) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
+	person, err := s.db.GetPerson(id)
+	if err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	if person == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "person not found"})
+		return
+	}
 	if req.Name != nil {
 		name, err := normalizeOptionalDisplayName(*req.Name)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := s.db.UpdatePersonName(id, name); err != nil {
+		if err := s.db.FaceTransaction(r.Context(), func(store storage.FaceStore) error {
+			return faces.Rename(store, id, name)
+		}); err != nil {
 			s.serverError(w, r, err)
 			return
 		}
-		_ = s.db.UpdateSubLabelsForPerson(id, name)
 	}
 	if req.Ignore != nil {
 		if err := s.db.SetPersonIgnore(id, *req.Ignore); err != nil {
@@ -324,6 +334,7 @@ func (s *Server) AssignFace(w http.ResponseWriter, r *http.Request, id int64) {
 	}
 
 	personID := req.PersonID
+	var face *storage.Face
 	err = s.db.FaceTransaction(r.Context(), func(store storage.FaceStore) error {
 		if personID == 0 {
 			var err error
@@ -331,7 +342,12 @@ func (s *Server) AssignFace(w http.ResponseWriter, r *http.Request, id int64) {
 				return err
 			}
 		}
-		return faces.Assign(store, faceID, personID)
+		if err := faces.Assign(store, faceID, personID); err != nil {
+			return err
+		}
+		var err error
+		face, err = store.GetFace(faceID)
+		return err
 	})
 	if errors.Is(err, faces.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "face or person not found"})
@@ -342,9 +358,9 @@ func (s *Server) AssignFace(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 
-	// Set sub_label on the face's event
-	if p, _ := s.db.GetPerson(personID); p != nil && p.Name != "" {
-		_ = s.db.UpdateSubLabelsForPerson(personID, p.Name)
+	// Name the event of the face after the person.
+	if person, _ := s.db.GetPerson(personID); person != nil && person.Name != "" && face.EventID != "" {
+		_ = s.db.UpdateEventSubLabel(face.EventID, person.Name)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"status": "assigned", "person_id": personID})

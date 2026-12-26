@@ -3,12 +3,14 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/rvben/vedetta/internal/camera"
 	"github.com/rvben/vedetta/internal/detect"
 	"github.com/rvben/vedetta/internal/storage"
 )
@@ -114,5 +116,67 @@ func TestAssignAndMergeWithSomeoneWhoDoesNotExist(t *testing.T) {
 	people, err := db.ListPeople()
 	if err != nil || len(people) != 1 || people[0].ID != person {
 		t.Fatalf("people afterwards: %+v, %v", people, err)
+	}
+}
+
+// An event can show several people, and carries the name of one of them.
+func TestRenamingAndAssigningKeepTheNamesOfOthers(t *testing.T) {
+	s, db := newTestServer(t)
+	person, err := db.SavePerson("Ana", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := func() map[string]string {
+		t.Helper()
+		got := make(map[string]string)
+		for _, id := range []string{"hers", "with-bob", "ignored", "new"} {
+			ev, err := db.GetEventByID(id)
+			if err != nil || ev == nil {
+				t.Fatalf("event %s: %v, %v", id, ev, err)
+			}
+			got[id] = ev.SubLabel
+		}
+		return got
+	}
+	addFace := func(event string, person *int64) int64 {
+		t.Helper()
+		id, err := db.SaveFace(storage.Face{EventID: event, Camera: "porch", PersonID: person,
+			Embedding: unitVector(detect.FaceEmbeddingDim, 3), Timestamp: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	for id, label := range map[string]string{"hers": "Ana", "with-bob": "Bob", "ignored": "_ignored", "new": ""} {
+		if err := db.SaveEvent(camera.Event{ID: id, CameraName: "porch", Label: "person", SubLabel: label, Timestamp: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if id != "new" {
+			addFace(id, &person)
+		}
+	}
+	unmatched := addFace("new", nil)
+
+	if w := requestJSON(s, http.MethodPut, fmt.Sprintf("/api/people/%d", person), `{"name":"Anna"}`); w.Code != http.StatusOK {
+		t.Fatalf("rename returned %d: %s", w.Code, w.Body)
+	}
+	if got, want := labels(), (map[string]string{"hers": "Anna", "with-bob": "Bob", "ignored": "_ignored", "new": ""}); !maps.Equal(got, want) {
+		t.Errorf("events after the rename: %v, want %v", got, want)
+	}
+
+	if w := requestJSON(s, http.MethodPut, fmt.Sprintf("/api/faces/%d/assign", unmatched), fmt.Sprintf(`{"person_id":%d}`, person)); w.Code != http.StatusOK {
+		t.Fatalf("assign returned %d: %s", w.Code, w.Body)
+	}
+	if got, want := labels(), (map[string]string{"hers": "Anna", "with-bob": "Bob", "ignored": "_ignored", "new": "Anna"}); !maps.Equal(got, want) {
+		t.Errorf("events after the assignment: %v, want %v", got, want)
+	}
+}
+
+func TestUpdatingSomeoneWhoDoesNotExist(t *testing.T) {
+	s, _ := newTestServer(t)
+	for _, body := range []string{`{"name":"Nobody"}`, `{"ignore":true}`} {
+		if w := requestJSON(s, http.MethodPut, "/api/people/9999", body); w.Code != http.StatusNotFound {
+			t.Errorf("PUT /api/people/9999 %s returned %d: %s", body, w.Code, w.Body)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package stream
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/pion/rtp"
@@ -162,6 +163,28 @@ func TestViewerWhoJoinsAReplacedConsumerComesBack(t *testing.T) {
 	first.addClient(viewer)
 	if !viewerWasDisconnected(viewer) {
 		t.Fatal("the viewer stays on a consumer that never sends a picture")
+	}
+}
+
+// The browser can leave at the moment the consumer sends its viewers away.
+// Closing a channel twice ends the process.
+func TestViewerCanLeaveWhileItIsDisconnected(t *testing.T) {
+	for range 20000 {
+		viewer := newTestViewer()
+		mc := &mseConsumer{clients: []*mseClient{viewer}}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, leave := range []func(){viewer.close, mc.disconnectAll} {
+			wg.Go(func() {
+				<-start
+				leave()
+			})
+		}
+		close(start)
+		wg.Wait()
+		if !viewerWasDisconnected(viewer) {
+			t.Fatal("the viewer is still connected")
+		}
 	}
 }
 

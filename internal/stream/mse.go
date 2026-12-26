@@ -97,6 +97,9 @@ type mseClient struct {
 	ch   chan []byte
 	done chan struct{}
 
+	// The reader of the socket and the consumer can both end the connection.
+	closeOnce sync.Once
+
 	// dropped points at the owning MSEManager's drop counter so frames shed to
 	// a slow viewer are tallied for /metrics. nil-safe for hand-built clients.
 	dropped *atomic.Int64
@@ -153,11 +156,7 @@ func (c *mseClient) send(data []byte) {
 }
 
 func (c *mseClient) close() {
-	select {
-	case <-c.done:
-	default:
-		close(c.done)
-	}
+	c.closeOnce.Do(func() { close(c.done) })
 }
 
 // mseConsumer implements rtsp.Consumer, muxes RTP into fMP4 and broadcasts to WebSocket clients.

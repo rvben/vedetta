@@ -103,10 +103,11 @@ test('filters persist in the URL and Activity-detail links', async ({ page }) =>
   await page.evaluate(() => document.dispatchEvent(new CustomEvent('vedetta:activity', { detail: { id: 'act_today-1' } })));
   await expect(page.getByRole('button', { name: 'Activity updated — refresh view' })).toBeVisible();
 
-  const href = await page.locator('.event-card').first().getAttribute('href');
-  expect(href).toContain('label=person');
-  expect(href).toContain('camera=front_door');
-  expect(href).toContain('state=open');
+  // The links carry the filters once the filtered list has replaced the previous one.
+  const firstCard = page.locator('.event-card').first();
+  await expect(firstCard).toHaveAttribute('href', /state=open/);
+  await expect(firstCard).toHaveAttribute('href', /label=person/);
+  await expect(firstCard).toHaveAttribute('href', /camera=front_door/);
 
   await page.keyboard.press('Escape');
   await expect(page.locator('#events-filter-panel')).toBeHidden();
